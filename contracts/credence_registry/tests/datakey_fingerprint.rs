@@ -29,8 +29,14 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
             fp(DataKey::PauseApproval(0, address.clone())),
         ),
         ("PauseApprovalCount", fp(DataKey::PauseApprovalCount(0))),
-        ("IdentityToBond", fp(DataKey::IdentityToBond(address.clone()))),
-        ("BondToIdentity", fp(DataKey::BondToIdentity(address.clone()))),
+        (
+            "IdentityToBond",
+            fp(DataKey::IdentityToBond(address.clone())),
+        ),
+        (
+            "BondToIdentity",
+            fp(DataKey::BondToIdentity(address.clone())),
+        ),
         ("RegisteredIdentities", fp(DataKey::RegisteredIdentities)),
         (
             "AllowNonInterface",

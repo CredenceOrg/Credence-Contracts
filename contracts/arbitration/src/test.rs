@@ -1,7 +1,7 @@
 use super::*;
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger};
-use soroban_sdk::{Env, String, Symbol, TryFromVal};
 use soroban_sdk::{Env, String};
+use soroban_sdk::{Env, String, Symbol, TryFromVal};
 
 fn advance(e: &Env, secs: u64) {
     e.ledger().set(soroban_sdk::testutils::LedgerInfo {
@@ -1334,20 +1334,12 @@ fn test_ttl_extension() {
 
     // TTL should be extended after create_dispute
     let dispute_key = DataKey::Dispute(dispute_id);
-    let ttl = e
-        .storage()
-        .instance()
-        .get_ttl(&dispute_key)
-        .unwrap();
+    let ttl = e.storage().instance().get_ttl(&dispute_key).unwrap();
     assert!(ttl.live_until >= 15_768_000); // STORAGE_TTL_EXTEND_TO / 2
 
     // TTL should be extended after get_dispute
     client.get_dispute(&dispute_id);
-    let ttl_after_get = e
-        .storage()
-        .instance()
-        .get_ttl(&dispute_key)
-        .unwrap();
+    let ttl_after_get = e.storage().instance().get_ttl(&dispute_key).unwrap();
     assert!(ttl_after_get.live_until >= 15_768_000);
 
     // Vote and resolve
@@ -1356,11 +1348,7 @@ fn test_ttl_extension() {
     client.resolve_dispute(&dispute_id);
 
     // TTL should be extended after resolve_dispute
-    let ttl_after_resolve = e
-        .storage()
-        .instance()
-        .get_ttl(&dispute_key)
-        .unwrap();
+    let ttl_after_resolve = e.storage().instance().get_ttl(&dispute_key).unwrap();
     assert!(ttl_after_resolve.live_until >= 15_768_000);
 
     // Test cancel_dispute TTL extension
@@ -1369,10 +1357,6 @@ fn test_ttl_extension() {
     client.cancel_dispute(&creator, &dispute_id2, &Some(String::from_str(&e, "Test")));
 
     let dispute_key2 = DataKey::Dispute(dispute_id2);
-    let ttl_after_cancel = e
-        .storage()
-        .instance()
-        .get_ttl(&dispute_key2)
-        .unwrap();
+    let ttl_after_cancel = e.storage().instance().get_ttl(&dispute_key2).unwrap();
     assert!(ttl_after_cancel.live_until >= 15_768_000);
 }

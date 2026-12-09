@@ -6,13 +6,13 @@ use crate::{
     test_helpers::setup_with_token, BatchTransferItem, CredenceBond, CredenceBondClient,
     MAX_BATCH_TRANSFER_SIZE,
 };
+use credence_errors::ContractError;
+use soroban_sdk::{testutils::Address as _, token::TokenClient, Address, Env, Vec};
 use soroban_sdk::{
     testutils::{Address as _, Events as _},
     token::{StellarAssetClient, TokenClient},
     Address, Env, Symbol, TryFromVal, Vec,
 };
-use credence_errors::ContractError;
-use soroban_sdk::{testutils::Address as _, token::TokenClient, Address, Env, Vec};
 
 fn setup(env: &Env) -> (CredenceBondClient, Address, Address, Address, Address) {
     let (client, admin, identity, token_id, contract_id) = setup_with_token(env);
@@ -59,7 +59,10 @@ fn test_batch_transfer_updates_addressed_bonds_only_and_preserves_event() {
     assert_eq!(count, 2);
     assert_eq!(client.get_identity_state(&identity1).bonded_amount, 9_000);
     assert_eq!(client.get_identity_state(&identity2).bonded_amount, 18_000);
-    assert_eq!(client.get_identity_state(&unaddressed).bonded_amount, 30_000);
+    assert_eq!(
+        client.get_identity_state(&unaddressed).bonded_amount,
+        30_000
+    );
 
     let all_events = env.events().all();
     let expected_topic = Symbol::new(&env, "batch_transfer");
@@ -67,7 +70,9 @@ fn test_batch_transfer_updates_addressed_bonds_only_and_preserves_event() {
         .iter()
         .find(|ev| {
             ev.0 == contract_id
-                && ev.1.get(0)
+                && ev
+                    .1
+                    .get(0)
                     .and_then(|v| Symbol::try_from_val(&env, &v).ok())
                     .map(|topic| topic == expected_topic)
                     .unwrap_or(false)
@@ -78,8 +83,7 @@ fn test_batch_transfer_updates_addressed_bonds_only_and_preserves_event() {
     assert_eq!(event_count, 2);
     assert_eq!(event_total, 3_000);
 
-    let topic_admin =
-        Address::try_from_val(&env, &event.1.get(1).unwrap()).expect("topic admin");
+    let topic_admin = Address::try_from_val(&env, &event.1.get(1).unwrap()).expect("topic admin");
     assert_eq!(topic_admin, admin);
 }
 

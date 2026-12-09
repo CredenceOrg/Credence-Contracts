@@ -180,11 +180,8 @@ fn test_open_resolve_by_resolver_transitions_to_resolved() {
     let fixture = setup_open(&e);
 
     e.as_contract(&fixture.contract_id, || {
-        let res = DisputeResolutionContract::resolve(
-            e.clone(),
-            fixture.resolver.clone(),
-            fixture.id,
-        );
+        let res =
+            DisputeResolutionContract::resolve(e.clone(), fixture.resolver.clone(), fixture.id);
         assert_eq!(res, Ok(()));
 
         let dispute = DisputeResolutionContract::get_dispute(e.clone(), fixture.id).unwrap();
@@ -218,11 +215,7 @@ fn test_open_close_by_resolver_transitions_to_closed() {
     let fixture = setup_open(&e);
 
     e.as_contract(&fixture.contract_id, || {
-        let res = DisputeResolutionContract::close(
-            e.clone(),
-            fixture.resolver.clone(),
-            fixture.id,
-        );
+        let res = DisputeResolutionContract::close(e.clone(), fixture.resolver.clone(), fixture.id);
         assert_eq!(res, Ok(()));
 
         let dispute = DisputeResolutionContract::get_dispute(e.clone(), fixture.id).unwrap();
@@ -275,11 +268,8 @@ fn test_resolved_resolve_by_resolver_returns_already_closed() {
     let fixture = setup_resolved(&e);
 
     e.as_contract(&fixture.contract_id, || {
-        let res = DisputeResolutionContract::resolve(
-            e.clone(),
-            fixture.resolver.clone(),
-            fixture.id,
-        );
+        let res =
+            DisputeResolutionContract::resolve(e.clone(), fixture.resolver.clone(), fixture.id);
         assert_eq!(res, Err(DisputeError::AlreadyClosed));
 
         // State preserved as Resolved
@@ -314,11 +304,7 @@ fn test_resolved_close_by_resolver_transitions_to_closed() {
     let fixture = setup_resolved(&e);
 
     e.as_contract(&fixture.contract_id, || {
-        let res = DisputeResolutionContract::close(
-            e.clone(),
-            fixture.resolver.clone(),
-            fixture.id,
-        );
+        let res = DisputeResolutionContract::close(e.clone(), fixture.resolver.clone(), fixture.id);
         assert_eq!(res, Ok(()));
 
         let dispute = DisputeResolutionContract::get_dispute(e.clone(), fixture.id).unwrap();
@@ -372,11 +358,8 @@ fn test_closed_resolve_by_resolver_returns_already_closed() {
     let fixture = setup_closed(&e);
 
     e.as_contract(&fixture.contract_id, || {
-        let res = DisputeResolutionContract::resolve(
-            e.clone(),
-            fixture.resolver.clone(),
-            fixture.id,
-        );
+        let res =
+            DisputeResolutionContract::resolve(e.clone(), fixture.resolver.clone(), fixture.id);
         assert_eq!(res, Err(DisputeError::AlreadyClosed));
 
         // State preserved as Closed
@@ -411,11 +394,7 @@ fn test_closed_close_by_resolver_returns_already_closed() {
     let fixture = setup_closed(&e);
 
     e.as_contract(&fixture.contract_id, || {
-        let res = DisputeResolutionContract::close(
-            e.clone(),
-            fixture.resolver.clone(),
-            fixture.id,
-        );
+        let res = DisputeResolutionContract::close(e.clone(), fixture.resolver.clone(), fixture.id);
         assert_eq!(res, Err(DisputeError::AlreadyClosed));
 
         // State preserved as Closed
@@ -452,82 +431,138 @@ fn test_full_lifecycle_open_resolved_closed() {
     e.mock_all_auths();
     let contract_id = register(&e);
 
-    e.as_contract(&contract_id, || {
-        let creator = Address::generate(&e);
-        let resolver = Address::generate(&e);
-        let stranger = Address::generate(&e);
+    let creator = Address::generate(&e);
+    let resolver = Address::generate(&e);
+    let stranger = Address::generate(&e);
 
-        // 1. Initial creation -> Open
-        let id = DisputeResolutionContract::create_dispute(
-            e.clone(),
-            creator.clone(),
-            resolver.clone(),
-        );
-        let d0 = DisputeResolutionContract::get_dispute(e.clone(), id).unwrap();
-        assert_eq!(d0.status, DisputeStatus::Open);
-
-        // 2. Illegal operations in Open state
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), stranger.clone(), id),
-            Err(DisputeError::Unauthorized)
-        );
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), stranger.clone(), id),
-            Err(DisputeError::Unauthorized)
-        );
-
-        // 3. Open -> Resolved
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), resolver.clone(), id),
-            Ok(())
-        );
-        let d1 = DisputeResolutionContract::get_dispute(e.clone(), id).unwrap();
-        assert_eq!(d1.status, DisputeStatus::Resolved);
-
-        // 4. Illegal operations in Resolved state (resolve-after-resolve & mismatch)
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), resolver.clone(), id),
-            Err(DisputeError::AlreadyClosed)
-        );
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), stranger.clone(), id),
-            Err(DisputeError::Unauthorized)
-        );
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), stranger.clone(), id),
-            Err(DisputeError::Unauthorized)
-        );
-
-        // 5. Resolved -> Closed
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), resolver.clone(), id),
-            Ok(())
-        );
-        let d2 = DisputeResolutionContract::get_dispute(e.clone(), id).unwrap();
-        assert_eq!(d2.status, DisputeStatus::Closed);
-
-        // 6. Illegal operations in Closed state (double-close, re-resolve & mismatches)
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), resolver.clone(), id),
-            Err(DisputeError::AlreadyClosed)
-        );
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), resolver.clone(), id),
-            Err(DisputeError::AlreadyClosed)
-        );
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), stranger.clone(), id),
-            Err(DisputeError::Unauthorized)
-        );
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), stranger.clone(), id),
-            Err(DisputeError::Unauthorized)
-        );
-
-        // Terminal state preserved
-        let d3 = DisputeResolutionContract::get_dispute(e.clone(), id).unwrap();
-        assert_eq!(d3.status, DisputeStatus::Closed);
+    // 1. Initial creation -> Open
+    let id = e.as_contract(&contract_id, || {
+        DisputeResolutionContract::create_dispute(e.clone(), creator.clone(), resolver.clone())
     });
+    let d0 = e
+        .as_contract(&contract_id, || {
+            DisputeResolutionContract::get_dispute(e.clone(), id)
+        })
+        .unwrap();
+    assert_eq!(d0.status, DisputeStatus::Open);
+
+    // 2. Illegal operations in Open state
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            stranger.clone(),
+            id
+        )),
+        Err(DisputeError::Unauthorized)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            stranger.clone(),
+            id
+        )),
+        Err(DisputeError::Unauthorized)
+    );
+
+    // 3. Open -> Resolved
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Ok(())
+    );
+    let d1 = e
+        .as_contract(&contract_id, || {
+            DisputeResolutionContract::get_dispute(e.clone(), id)
+        })
+        .unwrap();
+    assert_eq!(d1.status, DisputeStatus::Resolved);
+
+    // 4. Illegal operations in Resolved state (resolve-after-resolve & mismatch)
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Err(DisputeError::AlreadyClosed)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            stranger.clone(),
+            id
+        )),
+        Err(DisputeError::Unauthorized)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            stranger.clone(),
+            id
+        )),
+        Err(DisputeError::Unauthorized)
+    );
+
+    // 5. Resolved -> Closed
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Ok(())
+    );
+    let d2 = e
+        .as_contract(&contract_id, || {
+            DisputeResolutionContract::get_dispute(e.clone(), id)
+        })
+        .unwrap();
+    assert_eq!(d2.status, DisputeStatus::Closed);
+
+    // 6. Illegal operations in Closed state (double-close, re-resolve & mismatches)
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Err(DisputeError::AlreadyClosed)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Err(DisputeError::AlreadyClosed)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            stranger.clone(),
+            id
+        )),
+        Err(DisputeError::Unauthorized)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            stranger.clone(),
+            id
+        )),
+        Err(DisputeError::Unauthorized)
+    );
+
+    // Terminal state preserved
+    let d3 = e
+        .as_contract(&contract_id, || {
+            DisputeResolutionContract::get_dispute(e.clone(), id)
+        })
+        .unwrap();
+    assert_eq!(d3.status, DisputeStatus::Closed);
 }
 
 #[test]
@@ -536,33 +571,45 @@ fn test_direct_lifecycle_open_to_closed() {
     e.mock_all_auths();
     let contract_id = register(&e);
 
-    e.as_contract(&contract_id, || {
-        let creator = Address::generate(&e);
-        let resolver = Address::generate(&e);
+    let creator = Address::generate(&e);
+    let resolver = Address::generate(&e);
 
-        // 1. Creation -> Open
-        let id = DisputeResolutionContract::create_dispute(
-            e.clone(),
-            creator.clone(),
-            resolver.clone(),
-        );
-
-        // 2. Direct close from Open -> Closed (skipping Resolved)
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), resolver.clone(), id),
-            Ok(())
-        );
-        let d = DisputeResolutionContract::get_dispute(e.clone(), id).unwrap();
-        assert_eq!(d.status, DisputeStatus::Closed);
-
-        // 3. Re-close and resolve fail
-        assert_eq!(
-            DisputeResolutionContract::close(e.clone(), resolver.clone(), id),
-            Err(DisputeError::AlreadyClosed)
-        );
-        assert_eq!(
-            DisputeResolutionContract::resolve(e.clone(), resolver.clone(), id),
-            Err(DisputeError::AlreadyClosed)
-        );
+    // 1. Creation -> Open
+    let id = e.as_contract(&contract_id, || {
+        DisputeResolutionContract::create_dispute(e.clone(), creator.clone(), resolver.clone())
     });
+
+    // 2. Direct close from Open -> Closed (skipping Resolved)
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Ok(())
+    );
+    let d = e
+        .as_contract(&contract_id, || {
+            DisputeResolutionContract::get_dispute(e.clone(), id)
+        })
+        .unwrap();
+    assert_eq!(d.status, DisputeStatus::Closed);
+
+    // 3. Re-close and resolve fail
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::close(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Err(DisputeError::AlreadyClosed)
+    );
+    assert_eq!(
+        e.as_contract(&contract_id, || DisputeResolutionContract::resolve(
+            e.clone(),
+            resolver.clone(),
+            id
+        )),
+        Err(DisputeError::AlreadyClosed)
+    );
 }

@@ -30,9 +30,7 @@ mod hostile_token {
             Self::maybe_reenter(e.clone());
             let from_balance = Self::balance(e.clone(), from.clone());
             let to_balance = Self::balance(e.clone(), to.clone());
-            e.storage()
-                .instance()
-                .set(&from, &(from_balance - amount));
+            e.storage().instance().set(&from, &(from_balance - amount));
             e.storage().instance().set(&to, &(to_balance + amount));
         }
 
@@ -44,7 +42,14 @@ mod hostile_token {
             i128::MAX
         }
 
-        pub fn approve(_e: Env, _from: Address, _spender: Address, _amount: i128, _expiration: u32) {}
+        pub fn approve(
+            _e: Env,
+            _from: Address,
+            _spender: Address,
+            _amount: i128,
+            _expiration: u32,
+        ) {
+        }
 
         pub fn mint(e: Env, to: Address, amount: i128) {
             let balance = Self::balance(e.clone(), to.clone());
@@ -54,9 +59,15 @@ mod hostile_token {
         pub fn set_authorized(_e: Env, _id: Address, _auth: bool) {}
 
         pub fn arm(e: Env, target: Address, method: Symbol, account: Address, recipient: Address) {
-            e.storage().instance().set(&Symbol::new(&e, TARGET), &target);
-            e.storage().instance().set(&Symbol::new(&e, METHOD), &method);
-            e.storage().instance().set(&Symbol::new(&e, ACCOUNT), &account);
+            e.storage()
+                .instance()
+                .set(&Symbol::new(&e, TARGET), &target);
+            e.storage()
+                .instance()
+                .set(&Symbol::new(&e, METHOD), &method);
+            e.storage()
+                .instance()
+                .set(&Symbol::new(&e, ACCOUNT), &account);
             e.storage()
                 .instance()
                 .set(&Symbol::new(&e, RECIPIENT), &recipient);
@@ -179,7 +190,10 @@ fn assert_reentry_rejected(token: &HostileTokenClient<'_>) {
 fn hostile_token_reentry_into_withdraw_is_rejected() {
     let setup = setup();
     let bond = setup.client.create_bond(&setup.owner, &1_000, &100);
-    setup.env.ledger().with_mut(|ledger| ledger.timestamp = bond.bond_expiry);
+    setup
+        .env
+        .ledger()
+        .with_mut(|ledger| ledger.timestamp = bond.bond_expiry);
     let contract_before = setup.token.balance(&setup.contract);
     arm(&setup, "withdraw", &setup.owner);
 
@@ -187,7 +201,10 @@ fn hostile_token_reentry_into_withdraw_is_rejected() {
 
     assert_reentry_rejected(&setup.token);
     assert!(!withdrawn.active);
-    assert_eq!(setup.token.balance(&setup.contract), contract_before - 1_000);
+    assert_eq!(
+        setup.token.balance(&setup.contract),
+        contract_before - 1_000
+    );
     assert_eq!(setup.token.balance(&setup.owner), 10_000);
 }
 
@@ -208,7 +225,10 @@ fn hostile_token_reentry_into_withdraw_early_is_rejected() {
     assert!(!withdrawn.active);
     assert_eq!(setup.token.balance(&setup.owner), 9_900);
     assert_eq!(setup.token.balance(&penalty_treasury), 100);
-    assert_eq!(setup.token.balance(&setup.contract), contract_before - bond.amount);
+    assert_eq!(
+        setup.token.balance(&setup.contract),
+        contract_before - bond.amount
+    );
 }
 
 #[test]

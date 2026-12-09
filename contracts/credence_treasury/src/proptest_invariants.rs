@@ -189,10 +189,8 @@ mod tests {
 
         // Invariant 4: also check the rollover-safe struct path
         let cum_t = cumulative_to_u128(&client.get_cumulative_received());
-        let cum_p =
-            cumulative_to_u128(&client.get_cumulative_by_source(&FundSource::ProtocolFee));
-        let cum_s =
-            cumulative_to_u128(&client.get_cumulative_by_source(&FundSource::SlashedFunds));
+        let cum_p = cumulative_to_u128(&client.get_cumulative_by_source(&FundSource::ProtocolFee));
+        let cum_s = cumulative_to_u128(&client.get_cumulative_by_source(&FundSource::SlashedFunds));
         assert_eq!(
             cum_p + cum_s,
             cum_t,
@@ -220,11 +218,7 @@ mod tests {
     }
 
     /// Assert Invariant 5: cumulative total did not decrease.
-    fn assert_cumulative_monotonic(
-        prev: u128,
-        client: &CredenceTreasuryClient<'_>,
-        label: &str,
-    ) {
+    fn assert_cumulative_monotonic(prev: u128, client: &CredenceTreasuryClient<'_>, label: &str) {
         let curr = cumulative_to_u128(&client.get_cumulative_received());
         assert!(
             curr >= prev,

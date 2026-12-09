@@ -49,8 +49,6 @@ pub enum DisputeStatus {
     /// Dispute has been finalized and archived by an admin.
     /// Archived disputes can be reopened by an admin via reopen_dispute().
     Archived = 6,
-    /// Voting ended without meeting the configured quorum; outcome is 0.
-    NoQuorum = 7,
     /// Voting period ended but quorum (weight or voter count) was not met.
     /// Set by no_quorum_resolve(). Appealable within the appeal window.
     NoQuorum = 7,
@@ -110,31 +108,18 @@ pub enum ArbitrationError {
     OngoingDispute = 18,
     /// Creator may not cancel after votes have been cast or the voting window ended.
     CancelNotAllowed = 19,
-    /// A dispute creator may not vote on their own dispute.
-    /// The creator may not cancel once votes have been cast or after the voting
-    /// window has closed.
-    CancelNotAllowed = 19,
     /// A dispute's creator cannot vote on their own dispute.
     ConflictOfInterest = 20,
     /// The appeal window has closed; the dispute can no longer be appealed.
-    AppealWindowClosed = 19,
+    AppealWindowClosed = 24,
     /// The dispute has already been appealed once; a second appeal is not allowed.
-    AlreadyAppealed = 20,
+    AlreadyAppealed = 25,
     /// The dispute is not in an appealable status (must be Resolved, Tied, or NoQuorum).
     NotAppealable = 21,
     /// The caller is not a party to the dispute (creator or appellant).
     NotAParty = 22,
     /// The arbitrator voted in round one and is excluded from round two.
     ArbitratorVotedInRoundOne = 23,
-    /// The creator may only cancel before any vote is cast and before
-    /// the voting deadline.
-    CancelNotAllowed = 19,
-    /// The voter is the creator of the dispute (conflict of interest).
-    /// The creator cannot cancel after votes have been cast or after the
-    /// voting window has closed. Admin moderation overrides this guard.
-    CancelNotAllowed = 19,
-    /// The dispute creator cannot vote on their own dispute.
-    ConflictOfInterest = 20,
 }
 
 /// Assert a status transition is valid, returning ArbitrationError::InvalidTransition otherwise.
@@ -153,7 +138,6 @@ pub fn require_transition(from: DisputeStatus, to: DisputeStatus) -> Result<(), 
             | (DisputeStatus::Tied, DisputeStatus::Archived)
             | (DisputeStatus::NoQuorum, DisputeStatus::Archived)
             | (DisputeStatus::Cancelled, DisputeStatus::Archived)
-            | (DisputeStatus::NoQuorum, DisputeStatus::Archived)
             | (DisputeStatus::Archived, DisputeStatus::Voting)
             | (DisputeStatus::Resolved, DisputeStatus::Appealed)
             | (DisputeStatus::Tied, DisputeStatus::Appealed)
@@ -173,7 +157,10 @@ pub fn require_transition(from: DisputeStatus, to: DisputeStatus) -> Result<(), 
 pub fn is_dispute_active(status: DisputeStatus) -> bool {
     matches!(
         status,
-        DisputeStatus::Open | DisputeStatus::Voting | DisputeStatus::Resolving | DisputeStatus::Appealed
+        DisputeStatus::Open
+            | DisputeStatus::Voting
+            | DisputeStatus::Resolving
+            | DisputeStatus::Appealed
     )
 }
 
@@ -978,7 +965,10 @@ mod tests {
             .filter(|s| is_dispute_active(**s))
             .count();
 
-            assert_eq!(active_count, 4, "Exactly 4 states should be active (Open, Voting, Resolving, Appealed)");
+            assert_eq!(
+                active_count, 4,
+                "Exactly 4 states should be active (Open, Voting, Resolving, Appealed)"
+            );
         }
     }
 
@@ -1227,7 +1217,6 @@ mod tests {
 
         #[test]
         fn all_status_values_covered() {
-            // Ensure all 8 states are defined
             // Ensure all 9 states are defined (7 original + NoQuorum + Appealed)
             let states = vec![
                 DisputeStatus::Open,
@@ -1238,9 +1227,6 @@ mod tests {
                 DisputeStatus::Tied,
                 DisputeStatus::Archived,
                 DisputeStatus::NoQuorum,
-            ];
-
-            assert_eq!(states.len(), 8, "All 8 dispute states should be tested");
                 DisputeStatus::Appealed,
             ];
 
@@ -1258,9 +1244,6 @@ mod tests {
                 DisputeStatus::Tied,
                 DisputeStatus::Archived,
                 DisputeStatus::NoQuorum,
-            ];
-
-            // Test all 64 possible transitions (8x8)
                 DisputeStatus::Appealed,
             ];
 

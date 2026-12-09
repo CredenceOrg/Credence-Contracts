@@ -7,12 +7,7 @@ use crate::{
 };
 use credence_errors::ContractError;
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::{Address, Bytes, Env, Vec};
-use crate::test_helpers::expect_contract_error_panic;
-    upgrade_auth::{UpgradeRole, UpgradeStatus},
-    CredenceBond,
-};
-use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::testutils::Ledger as _;
 use soroban_sdk::{Address, Bytes, Env, Vec};
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
@@ -50,10 +45,14 @@ mod upgrade_auth {
         })
     }
     pub fn revoke_upgrade_auth(e: &Env, admin: &Address, address: &Address) {
-        in_contract(e, || crate::upgrade_auth::revoke_upgrade_auth(e, admin, address))
+        in_contract(e, || {
+            crate::upgrade_auth::revoke_upgrade_auth(e, admin, address)
+        })
     }
     pub fn is_authorized_upgrader(e: &Env, address: &Address) -> bool {
-        in_contract(e, || crate::upgrade_auth::is_authorized_upgrader(e, address))
+        in_contract(e, || {
+            crate::upgrade_auth::is_authorized_upgrader(e, address)
+        })
     }
     pub fn get_upgrade_role(e: &Env, address: &Address) -> UpgradeRole {
         in_contract(e, || crate::upgrade_auth::get_upgrade_role(e, address))
@@ -97,7 +96,9 @@ mod upgrade_auth {
         in_contract(e, || crate::upgrade_auth::get_upgrade_auth(e, address))
     }
     pub fn get_upgrade_proposal(e: &Env, proposal_id: u64) -> UpgradeProposal {
-        in_contract(e, || crate::upgrade_auth::get_upgrade_proposal(e, proposal_id))
+        in_contract(e, || {
+            crate::upgrade_auth::get_upgrade_proposal(e, proposal_id)
+        })
     }
     pub fn get_authorized_upgraders(e: &Env) -> Vec<Address> {
         in_contract(e, || crate::upgrade_auth::get_authorized_upgraders(e))
@@ -321,7 +322,6 @@ fn test_unauthorized_upgrade_attempts() {
     expect_contract_error_panic(ContractError::RoleRequired as u32, || {
         upgrade_auth::execute_upgrade(&env, &unauthorized, &new_impl, None);
     });
-
 }
 
 #[test]

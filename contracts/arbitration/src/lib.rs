@@ -35,6 +35,8 @@ const SIGNATURE_DOMAIN: &str = "CredenceArbitration";
 pub mod pausable;
 pub mod status;
 
+use interfaces::governable::Governable;
+use status::ArbitrationError;
 use status::ArbitrationError as Error;
 use status::{require_transition, DisputeStatus};
 
@@ -102,15 +104,8 @@ pub enum DataKey {
     RoundOneVoter(u64, Address),
 }
 
-const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
 const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
-
-fn bump_instance_ttl(e: &Env) {
-    e.storage()
-        .instance()
-        .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
-}
 
 fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), ArbitrationError> {
     // Prevent a creator from re-entering the dispute lifecycle while an
@@ -176,11 +171,9 @@ fn snapshot_arbitrator_weights(e: &Env, dispute_id: u64) {
 
     let key = DataKey::DisputeWeightSnapshot(dispute_id);
     e.storage().persistent().set(&key, &snapshot);
-    e.storage().persistent().extend_ttl(
-        &key,
-        PERSISTENT_TTL_THRESHOLD,
-        PERSISTENT_TTL_EXTEND_TO,
-    );
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 /// Resolve the effective voting weight of `voter` for `dispute_id`.
@@ -456,7 +449,7 @@ impl CredenceArbitration {
             return Err(ArbitrationError::NotAuthorized);
         };
 
-        let from = dispute.status.clone();
+        let from = dispute.status;
         require_transition(from, DisputeStatus::Cancelled)?;
 
         // Creator may only cancel before any votes are cast and within the voting window.
@@ -523,8 +516,6 @@ impl CredenceArbitration {
             return Err(ArbitrationError::ConflictOfInterest);
         }
 
-        // Must be in Voting status
-        if dispute.status != DisputeStatus::Voting {
         // Must be in Voting or Appealed status
         if dispute.status != DisputeStatus::Voting && dispute.status != DisputeStatus::Appealed {
             return Err(ArbitrationError::VotingInactive);
@@ -607,8 +598,6 @@ impl CredenceArbitration {
             .get(&DataKey::Dispute(dispute_id))
             .ok_or(ArbitrationError::DisputeNotFound)?;
 
-        // Must be Voting to start resolution
-        require_transition(dispute.status, DisputeStatus::Resolving)?;
         // Must be Voting or Appealed to trigger resolution
         match dispute.status {
             DisputeStatus::Voting | DisputeStatus::Appealed => {}
@@ -626,13 +615,6 @@ impl CredenceArbitration {
             return Err(ArbitrationError::VotingNotEnded);
         }
 
-        // --- Quorum check ---
-        let min_total_weight: i128 = e
-            .storage()
-            .instance()
-            .get(&DataKey::MinTotalWeight)
-            .unwrap_or(0);
-        let min_voters: u32 = e.storage().instance().get(&DataKey::MinVoters).unwrap_or(0);
         let is_appeal_round = dispute.status == DisputeStatus::Appealed;
 
         // --- Quorum check (use appeal quorum when in Appealed round) ---
@@ -682,36 +664,6 @@ impl CredenceArbitration {
             let voters_met = voter_count >= min_voters;
 
             if !weight_met || !voters_met {
-                require_transition(DisputeStatus::Voting, DisputeStatus::Resolving)?;
-                dispute.status = DisputeStatus::Resolving;
-                e.events().publish(
-                    (Symbol::new(&e, "status_transition"), dispute_id),
-                    (
-                        DisputeStatus::Voting as u32,
-                        DisputeStatus::Resolving as u32,
-                    ),
-                );
-
-                require_transition(DisputeStatus::Resolving, DisputeStatus::NoQuorum)?;
-                dispute.status = DisputeStatus::NoQuorum;
-                dispute.outcome = 0;
-                e.storage()
-                    .instance()
-                    .set(&DataKey::Dispute(dispute_id), &dispute);
-                clear_active_dispute(&e, &dispute.creator);
-
-                e.events().publish(
-                    (Symbol::new(&e, "status_transition"), dispute_id),
-                    (
-                        DisputeStatus::Resolving as u32,
-                        DisputeStatus::NoQuorum as u32,
-                    ),
-                );
-                e.events().publish(
-                    (Symbol::new(&e, "quorum_not_met"), dispute_id),
-                    (total_weight, min_total_weight, voter_count, min_voters),
-                );
-                return Ok(0);
                 // In an appeal round, quorum failure is a final NoQuorum outcome.
                 if is_appeal_round {
                     let from = dispute.status;
@@ -729,25 +681,57 @@ impl CredenceArbitration {
                         (Symbol::new(&e, "status_transition"), dispute_id),
                         (from as u32, DisputeStatus::NoQuorum as u32),
                     );
-                    e.events().publish(
-                        (Symbol::new(&e, "dispute_no_quorum"), dispute_id),
-                        (),
-                    );
+                    e.events()
+                        .publish((Symbol::new(&e, "dispute_no_quorum"), dispute_id), ());
                     return Ok(0);
                 }
-                return Err(ArbitrationError::QuorumNotMet);
+                // Round one: quorum failure finalizes the dispute as NoQuorum.
+                require_transition(DisputeStatus::Voting, DisputeStatus::Resolving)?;
+                dispute.status = DisputeStatus::Resolving;
+                e.events().publish(
+                    (Symbol::new(&e, "status_transition"), dispute_id),
+                    (
+                        DisputeStatus::Voting as u32,
+                        DisputeStatus::Resolving as u32,
+                    ),
+                );
+
+                require_transition(DisputeStatus::Resolving, DisputeStatus::NoQuorum)?;
+                dispute.status = DisputeStatus::NoQuorum;
+                dispute.outcome = 0;
+                e.storage()
+                    .instance()
+                    .set(&DataKey::Dispute(dispute_id), &dispute);
+                clear_active_dispute(&e, &dispute.creator);
+                e.storage()
+                    .instance()
+                    .set(&DataKey::ResolvedAt(dispute_id), &now);
+
+                e.events().publish(
+                    (Symbol::new(&e, "status_transition"), dispute_id),
+                    (
+                        DisputeStatus::Resolving as u32,
+                        DisputeStatus::NoQuorum as u32,
+                    ),
+                );
+                e.events().publish(
+                    (Symbol::new(&e, "quorum_not_met"), dispute_id),
+                    (total_weight, min_total_weight, voter_count, min_voters),
+                );
+                return Ok(0);
             }
         }
         // --- End quorum check ---
-
-        let prev_status = dispute.status;
 
         // For round-one, emit the Voting → Resolving intermediate step.
         if !is_appeal_round {
             dispute.status = DisputeStatus::Resolving;
             e.events().publish(
                 (Symbol::new(&e, "status_transition"), dispute_id),
-                (DisputeStatus::Voting as u32, DisputeStatus::Resolving as u32),
+                (
+                    DisputeStatus::Voting as u32,
+                    DisputeStatus::Resolving as u32,
+                ),
             );
         }
 
@@ -945,7 +929,11 @@ impl CredenceArbitration {
             .set(&DataKey::AppealMinVoters, &appeal_min_voters);
         e.events().publish(
             (Symbol::new(&e, "appeal_config_set"),),
-            (appeal_window_secs, appeal_min_total_weight, appeal_min_voters),
+            (
+                appeal_window_secs,
+                appeal_min_total_weight,
+                appeal_min_voters,
+            ),
         );
         Ok(())
     }
@@ -1052,10 +1040,8 @@ impl CredenceArbitration {
             (Symbol::new(&e, "status_transition"), dispute_id),
             (DisputeStatus::Voting as u32, DisputeStatus::NoQuorum as u32),
         );
-        e.events().publish(
-            (Symbol::new(&e, "dispute_no_quorum"), dispute_id),
-            (),
-        );
+        e.events()
+            .publish((Symbol::new(&e, "dispute_no_quorum"), dispute_id), ());
         Ok(())
     }
 
@@ -1116,9 +1102,7 @@ impl CredenceArbitration {
             .instance()
             .get(&DataKey::AppealWindow)
             .unwrap_or(86_400);
-        let window_end = resolved_at
-            .checked_add(appeal_window)
-            .unwrap_or(u64::MAX);
+        let window_end = resolved_at.saturating_add(appeal_window);
         let now = e.ledger().timestamp();
         // Inclusive upper bound: allowed while now <= window_end.
         // The window closes one second after window_end.
@@ -1527,13 +1511,11 @@ impl CredenceArbitration {
             .instance()
             .get(&voters_key)
             .unwrap_or_else(|| Vec::new(&e));
-        for addr in registry.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, addr.clone());
         for voter in voters.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, voter);
+            let voter_casted_key = DataKey::VoterCasted(dispute_id, voter.clone());
             e.storage().instance().remove(&voter_casted_key);
             // Also clear round-one voter markers so the reopened dispute starts clean.
-            let round_one_key = DataKey::RoundOneVoter(dispute_id, addr);
+            let round_one_key = DataKey::RoundOneVoter(dispute_id, voter);
             e.storage().instance().remove(&round_one_key);
         }
 
@@ -1624,7 +1606,7 @@ mod test_events_schema;
 #[cfg(test)]
 mod test_creator_disputes;
 
+mod test_appeal;
 #[cfg(test)]
 mod test_dispute_count;
-mod test_appeal;
 mod test_unregister;

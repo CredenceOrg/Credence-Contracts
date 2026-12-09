@@ -6,12 +6,10 @@
 ///
 /// ## Key Features
 /// - `**IPFS/Hash Storage**`: Store content-addressed evidence references
-/// - `**Slash Request Linking**`
-: Evidence tied to specific slash proposals
+/// - `**Slash Request Linking**`: Evidence tied to specific slash proposals
 /// - `**Tamper Prevention**`: Immutable evidence once submitted
 /// - `**Multiple Evidence**`: Support for multiple evidence items per proposal
-/// - `**Event Emission**`
-: Track all evidence submissions
+/// - `**Event Emission**`: Track all evidence submissions
 /// - `**Query Support**`: Retrieve evidence by proposal or hash
 ///
 /// ## Security Considerations

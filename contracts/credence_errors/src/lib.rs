@@ -207,10 +207,6 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     TimestampInFuture = 118,
 
-    /// Signature deadline has expired (even with grace window).
-    /// Replaces: panic!("signature expired")
-    /// Contracts: bond
-    SignatureExpired = 109,
     /// The target admin is currently suspended (suspended_until > now).
     /// Contracts: admin
     /// Requested max-pause-signers value is zero or exceeds the hard cap.
@@ -276,7 +272,7 @@ pub enum ContractError {
     /// Replaces: panic!("address already authorized")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    UpgradeAuthorizationAlreadyExists = 128,
+    UpgradeAuthorizationAlreadyExists = 133,
 
     /// No upgrade authorization exists for the address.
     /// Replaces: panic!("address not authorized")
@@ -305,19 +301,19 @@ pub enum ContractError {
     /// Replaces: panic!("governance approver mismatch")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    GovernanceApproverMismatch = 128,
+    GovernanceApproverMismatch = 134,
 
     /// Governance approval has passed its `expires_at` timestamp.
     /// Replaces: panic!("governance approval expired")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    GovernanceApprovalExpired = 129,
+    GovernanceApprovalExpired = 135,
 
     /// Governance approval `category` does not match the parameter category.
     /// Replaces: panic!("governance approval category mismatch")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    GovernanceApprovalCategoryMismatch = 130,
+    GovernanceApprovalCategoryMismatch = 136,
 
     // --- Bond (200-299) ---
     /// No bond exists for the given address or key.
@@ -437,11 +433,6 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     BondAlreadyExists = 218,
 
-    /// Token address is not in the set of accepted tokens.
-    /// Triggered by: initialize called with a token not in the accepted tokens set
-    /// Contracts: bond
-    UnauthorizedToken = 218,
-    UnauthorizedToken = 231,
     /// An idempotency key has already been used for this operation.
     /// Contracts: bond
     // --- Shared Bond/Delegation payload mismatch errors (219-225) ---
@@ -566,7 +557,7 @@ pub enum ContractError {
     /// Replaces: panic!("amount must be non-negative") in bond safe_token helpers.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    InvalidTokenAmount = 240,
+    InvalidTokenAmount = 249,
 
     /// Token allowance is below the requested amount.
     /// Replaces: panic!("insufficient token allowance") in bond safe_token helpers.
@@ -582,17 +573,17 @@ pub enum ContractError {
     /// A claim has already been processed and cannot be paid again.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    ClaimAlreadyProcessed = 240,
+    ClaimAlreadyProcessed = 250,
 
     /// A claim's expiry time has passed.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    ClaimExpired = 241,
+    ClaimExpired = 251,
 
     /// No pending claim exists for the given user and claim ID.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    ClaimNotFound = 242,
+    ClaimNotFound = 252,
 
     /// The user has no pending claims to process.
     /// Contracts: bond
@@ -607,83 +598,83 @@ pub enum ContractError {
     /// Replaces: panic!("fee_bps out of bounds")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    InvalidFeeBps = 240,
+    InvalidFeeBps = 253,
 
     /// No slash record was found for the given identity and index.
     /// Replaces: panic!("slash record not found")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    SlashRecordNotFound = 241,
+    SlashRecordNotFound = 254,
 
     /// Slash is blocked because collateral was increased in the current ledger.
     /// Replaces: panic!("{}", SLASH_BLOCKED_REASON)
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    SameLedgerSlashBlocked = 242,
+    SameLedgerSlashBlocked = 255,
 
     /// Cooldown execution is blocked because collateral was increased in the current ledger.
     /// Replaces: panic!("{}", COOLDOWN_BLOCKED_REASON)
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    SameLedgerCooldownBlocked = 243,
+    SameLedgerCooldownBlocked = 256,
     /// Bond amount is below the minimum required normalized bound.
     /// Replaces: panic!("bond amount below minimum required: ...")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    BondAmountBelowMinimum = 240,
+    BondAmountBelowMinimum = 257,
 
     /// Bond amount exceeds the maximum allowed normalized bound.
     /// Replaces: panic!("bond amount exceeds maximum allowed: ...")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    BondAmountExceedsMaximum = 241,
+    BondAmountExceedsMaximum = 258,
 
     /// Bond duration is shorter than the minimum allowed (1 day).
     /// Replaces: panic!("bond duration too short: ...")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    BondDurationTooShort = 242,
+    BondDurationTooShort = 259,
 
     /// Bond duration exceeds the maximum allowed (365 days).
     /// Replaces: panic!("bond duration too long: ...")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    BondDurationTooLong = 243,
+    BondDurationTooLong = 260,
 
     /// Recipient address is the contract itself; self-transfers are rejected.
     /// Replaces: panic!("recipient cannot be the contract itself")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    InvalidRecipient = 244,
+    InvalidRecipient = 261,
     /// Caller holds no upgrade authorization and may not propose an upgrade.
     /// Replaces: panic!("not authorized to propose upgrade")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    UpgradeNotAuthorized = 240,
+    UpgradeNotAuthorized = 262,
 
     /// The caller's upgrade authorization exists but has been deactivated.
     /// Replaces: panic!("authorization not active")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    UpgradeAuthNotActive = 241,
+    UpgradeAuthNotActive = 263,
 
     /// The caller's upgrade authorization has passed its expiry timestamp.
     /// Replaces: panic!("authorization expired")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    UpgradeAuthExpired = 242,
+    UpgradeAuthExpired = 264,
 
     /// The upgrade proposal is not in `Pending` status.
     /// Replaces: panic!("proposal not pending")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    UpgradeProposalNotPending = 243,
+    UpgradeProposalNotPending = 265,
 
     /// The approver has already approved this upgrade proposal.
     /// Replaces: panic!("already approved")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    UpgradeProposalAlreadyApproved = 244,
+    UpgradeProposalAlreadyApproved = 266,
 
     /// The upgrade proposal has not reached `Approved` status.
     /// Replaces: panic!("proposal not approved")
@@ -713,77 +704,72 @@ pub enum ContractError {
     ///           panic!("*_threshold out of bounds"), panic!("max_leverage out of bounds")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    ParameterOutOfBounds = 240,
+    ParameterOutOfBounds = 267,
     /// A token transfer call failed.
     /// Replaces: panic!("token transfer failed") in bond safe_token helpers.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    TokenTransferFailed = 242,
+    TokenTransferFailed = 268,
 
     /// A token approve call failed.
     /// Replaces: panic!("token approve failed") in bond safe_token helpers.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    TokenApproveFailed = 243,
+    TokenApproveFailed = 269,
     /// A rolling-bond withdrawal cannot be settled before a request is made.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    WithdrawalNotRequested = 240,
+    WithdrawalNotRequested = 270,
 
     /// A bond does not meet the conditions required for liquidation.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    BondNotEligibleForLiquidation = 241,
-
-    /// Cooldown execution is blocked because collateral increased in this ledger.
-    /// Contracts: bond
-    /// Wire-stable: do not renumber this error code.
-    SameLedgerCooldownBlocked = 242,
+    BondNotEligibleForLiquidation = 271,
 
     /// A contract cannot transfer tokens to itself.
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    SelfTransferNotAllowed = 243,
+    SelfTransferNotAllowed = 272,
     /// No fees available to collect from the contract.
     /// Replaces: panic!("no fees to collect")
     /// Contracts: fixed_duration_bond
     /// Wire-stable: do not renumber this error code.
-    NoFeesToCollect = 240,
+    NoFeesToCollect = 273,
 
     /// Lock period has already elapsed; use normal withdraw instead of early exit.
     /// Replaces: panic!("lock period has already elapsed; use withdraw")
     /// Contracts: fixed_duration_bond
     /// Wire-stable: do not renumber this error code.
-    LockupAlreadyElapsed = 241,
+    LockupAlreadyElapsed = 274,
     /// Emergency fee basis points exceed 10,000 (100%).
     /// Replaces: panic!("emergency fee bps must be <= {}", math::BPS_DENOMINATOR)
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    InvalidEmergencyFeeBps = 240,
+    InvalidEmergencyFeeBps = 275,
 
     /// Emergency mode configuration has not been set.
     /// Replaces: panic!("emergency config not set")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    EmergencyConfigNotSet = 241,
+    EmergencyConfigNotSet = 276,
 
     /// No emergency withdrawal record exists for the given id.
     /// Replaces: panic!("record not found")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    EmergencyRecordNotFound = 242,
+    EmergencyRecordNotFound = 277,
 
     /// No emergency mode transition record exists for the given id.
     /// Replaces: panic!("transition not found")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    EmergencyTransitionNotFound = 243,
+    EmergencyTransitionNotFound = 278,
 
     /// No emergency drain record exists for the given id.
     /// Replaces: panic!("drain record not found")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
-    DrainRecordNotFound = 244,
+    DrainRecordNotFound = 279,
 
     // --- Attestation (300-399) ---
     /// An attestation already exists from this attester for this bond.
@@ -1230,7 +1216,7 @@ impl ErrorExt for ContractError {
             | ContractError::UpgradeSelfRoleNotAllowed
             | ContractError::LastUpgradeAdmin
             | ContractError::NotPendingUpgradeAdmin => ErrorCategory::Authorization,
-            | ContractError::GovernanceApproverMismatch
+            ContractError::GovernanceApproverMismatch
             | ContractError::GovernanceApprovalExpired
             | ContractError::GovernanceApprovalCategoryMismatch => ErrorCategory::Authorization,
 
@@ -1256,7 +1242,6 @@ impl ErrorExt for ContractError {
             | ContractError::InvalidBondDuration
             | ContractError::InvalidNoticePeriod
             | ContractError::BondAlreadyExists
-            | ContractError::UnauthorizedToken => ErrorCategory::Bond,
             | ContractError::UnauthorizedToken
             | ContractError::InvalidCurrency
             | ContractError::StorageCapReached
@@ -1265,37 +1250,34 @@ impl ErrorExt for ContractError {
             | ContractError::ContractIdMismatch
             | ContractError::SignatureExpired
             | ContractError::TreasuryNotConfigured
-            | ContractError::StorageCapReached
             | ContractError::DomainMismatch
             | ContractError::CursorOutOfRange
             | ContractError::BatchTooLarge
             | ContractError::EmptyBatch
             | ContractError::UnsupportedDecimals
             | ContractError::InvalidStringifiedBytes
-            | ContractError::UnauthorizedToken
             | ContractError::DuplicateIdempotencyKey
             | ContractError::InvariantViolation
-            | ContractError::InvalidCurrency
             | ContractError::SnapshotGenerationMismatch
             | ContractError::BytesTooLarge
             | ContractError::NegativeAmount
             | ContractError::InsufficientTokenAllowance
             | ContractError::UnsupportedStellarNetwork => ErrorCategory::Bond,
-            | ContractError::ClaimAlreadyProcessed
+            ContractError::ClaimAlreadyProcessed
             | ContractError::ClaimExpired
             | ContractError::ClaimNotFound
             | ContractError::NoPendingClaims
             | ContractError::NoValidClaimsToProcess => ErrorCategory::Bond,
-            | ContractError::InvalidFeeBps
+            ContractError::InvalidFeeBps
             | ContractError::SlashRecordNotFound
             | ContractError::SameLedgerSlashBlocked
             | ContractError::SameLedgerCooldownBlocked => ErrorCategory::Bond,
-            | ContractError::BondAmountBelowMinimum
+            ContractError::BondAmountBelowMinimum
             | ContractError::BondAmountExceedsMaximum
             | ContractError::BondDurationTooShort
             | ContractError::BondDurationTooLong
             | ContractError::InvalidRecipient => ErrorCategory::Bond,
-            | ContractError::UpgradeNotAuthorized
+            ContractError::UpgradeNotAuthorized
             | ContractError::UpgradeAuthNotActive
             | ContractError::UpgradeAuthExpired
             | ContractError::UpgradeProposalNotPending
@@ -1304,18 +1286,17 @@ impl ErrorExt for ContractError {
             | ContractError::UpgradeImplementationMismatch
             | ContractError::ImplementationNotSet
             | ContractError::SameImplementation => ErrorCategory::Bond,
-            | ContractError::ParameterOutOfBounds => ErrorCategory::Bond,
-            | ContractError::InvalidTokenAmount
-            | ContractError::InsufficientTokenAllowance
+            ContractError::ParameterOutOfBounds => ErrorCategory::Bond,
+            ContractError::InvalidTokenAmount
             | ContractError::TokenTransferFailed
             | ContractError::TokenApproveFailed => ErrorCategory::Bond,
-            | ContractError::WithdrawalNotRequested
+            ContractError::WithdrawalNotRequested
             | ContractError::BondNotEligibleForLiquidation
-            | ContractError::SameLedgerCooldownBlocked
             | ContractError::SelfTransferNotAllowed => ErrorCategory::Bond,
-            | ContractError::NoFeesToCollect
-            | ContractError::LockupAlreadyElapsed => ErrorCategory::Bond,
-            | ContractError::InvalidEmergencyFeeBps
+            ContractError::NoFeesToCollect | ContractError::LockupAlreadyElapsed => {
+                ErrorCategory::Bond
+            }
+            ContractError::InvalidEmergencyFeeBps
             | ContractError::EmergencyConfigNotSet
             | ContractError::EmergencyRecordNotFound
             | ContractError::EmergencyTransitionNotFound
@@ -1547,12 +1528,14 @@ impl ErrorExt for ContractError {
             }
             ContractError::UnsupportedStellarNetwork => {
                 "The configured Stellar network label is not supported"
+            }
             ContractError::ClaimAlreadyProcessed => "Claim has already been processed",
             ContractError::ClaimExpired => "Claim has expired",
             ContractError::ClaimNotFound => "No pending claim exists for the given user and ID",
             ContractError::NoPendingClaims => "User has no pending claims to process",
             ContractError::NoValidClaimsToProcess => {
                 "No pending claims match the processing request"
+            }
             ContractError::InvalidFeeBps => "Fee basis points value is out of bounds",
             ContractError::SlashRecordNotFound => "No slash record found for the given index",
             ContractError::SameLedgerSlashBlocked => {
@@ -1560,6 +1543,7 @@ impl ErrorExt for ContractError {
             }
             ContractError::SameLedgerCooldownBlocked => {
                 "Cooldown execution blocked: collateral increased in this ledger"
+            }
             ContractError::BondAmountBelowMinimum => {
                 "Bond amount is below the minimum required normalized bound"
             }
@@ -1585,9 +1569,6 @@ impl ErrorExt for ContractError {
             ContractError::ImplementationNotSet => "No implementation address has been set",
             ContractError::SameImplementation => "New implementation is the same as the current implementation",
             ContractError::InvalidTokenAmount => "Token amount must be non-negative",
-            ContractError::InsufficientTokenAllowance => {
-                "Token allowance is below the requested amount"
-            }
             ContractError::TokenTransferFailed => "Token transfer failed",
             ContractError::TokenApproveFailed => "Token approval failed",
             ContractError::WithdrawalNotRequested => {
@@ -1596,11 +1577,9 @@ impl ErrorExt for ContractError {
             ContractError::BondNotEligibleForLiquidation => {
                 "Bond is not fully slashed or expired without renewal"
             }
-            ContractError::SameLedgerCooldownBlocked => {
-                "Cooldown execution is blocked after a collateral increase in this ledger"
-            }
             ContractError::SelfTransferNotAllowed => {
                 "A contract cannot transfer tokens to itself"
+            }
             ContractError::NoFeesToCollect => "No fees to collect",
             ContractError::LockupAlreadyElapsed => {
                 "Lock period has already elapsed; use withdraw"
@@ -1732,6 +1711,7 @@ impl ErrorExt for ContractError {
             }
             ContractError::ParameterOutOfBounds => {
                 "Protocol parameter value is outside its allowed bounds"
+            }
             ContractError::InvalidEmergencyFeeBps => {
                 "Emergency fee basis points must be between 0 and 10,000"
             }
@@ -1866,7 +1846,6 @@ impl ErrorExt for ContractError {
             | ContractError::InvalidFeeBps         // supply fee_bps within allowed bounds
             | ContractError::SlashRecordNotFound   // query an existing slash record index
             | ContractError::SameLedgerSlashBlocked // retry in a subsequent ledger
-            | ContractError::SameLedgerCooldownBlocked // retry in a subsequent ledger
             | ContractError::BondAmountBelowMinimum // raise the amount to the minimum
             | ContractError::BondAmountExceedsMaximum // lower the amount to the maximum
             | ContractError::BondDurationTooShort  // extend duration to at least 1 day
@@ -1883,7 +1862,6 @@ impl ErrorExt for ContractError {
             | ContractError::SameImplementation  // supply a different implementation
             | ContractError::ParameterOutOfBounds  // supply a value within [min, max]
             | ContractError::InvalidTokenAmount    // supply a non-negative amount
-            | ContractError::InsufficientTokenAllowance // approve the required amount
             | ContractError::TokenTransferFailed   // retry after fixing token balance/state
             | ContractError::TokenApproveFailed   // retry after fixing token state
             | ContractError::NoFeesToCollect       // await fee accumulation before collecting
@@ -1896,7 +1874,6 @@ impl ErrorExt for ContractError {
             => true,
 
             // FATAL Bond: caller cannot directly fix any of these.
-            ContractError::ReentrancyDetected => false,       // SECURITY HALT: investigate, do not retry
             ContractError::UpgradeNotAuthorized => false, // admin must grant upgrade authorization
             ContractError::UpgradeAuthNotActive => false, // admin must reactivate authorization
             ContractError::UpgradeAuthExpired => false, // admin must renew authorization
@@ -2211,7 +2188,7 @@ pub fn require_within_business_hours(e: &Env, t: u64) {
     let time_of_day = t % 86_400;
     // 09:00:00 = 32_400
     // 17:00:00 = 61_200
-    let is_business_time = time_of_day >= 32_400 && time_of_day < 61_200;
+    let is_business_time = (32_400..61_200).contains(&time_of_day);
 
     if is_weekend || !is_business_time {
         panic_with_error!(e, ContractError::OutsideBusinessHours);

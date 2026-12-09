@@ -65,7 +65,7 @@ pub const ALL_VARIANTS: &[(&str, ContractError)] = &[
     (
         "UpgradeAuthorizationAlreadyExists",
         ContractError::UpgradeAuthorizationAlreadyExists,
-    ), // 128
+    ), // 133
     (
         "UpgradeAuthorizationNotFound",
         ContractError::UpgradeAuthorizationNotFound,
@@ -82,15 +82,15 @@ pub const ALL_VARIANTS: &[(&str, ContractError)] = &[
     (
         "GovernanceApproverMismatch",
         ContractError::GovernanceApproverMismatch,
-    ), // 128
+    ), // 134
     (
         "GovernanceApprovalExpired",
         ContractError::GovernanceApprovalExpired,
-    ), // 129
+    ), // 135
     (
         "GovernanceApprovalCategoryMismatch",
         ContractError::GovernanceApprovalCategoryMismatch,
-    ), // 130
+    ), // 136
     ("RoleRequired", ContractError::RoleRequired), // 127
     // --- Bond (200-299) ---
     ("BondNotFound", ContractError::BondNotFound), // 200
@@ -163,52 +163,53 @@ pub const ALL_VARIANTS: &[(&str, ContractError)] = &[
     (
         "ClaimAlreadyProcessed",
         ContractError::ClaimAlreadyProcessed,
-    ), // 240
-    ("ClaimExpired", ContractError::ClaimExpired), // 241
-    ("ClaimNotFound", ContractError::ClaimNotFound), // 242
+    ), // 250
+    ("ClaimExpired", ContractError::ClaimExpired), // 251
+    ("ClaimNotFound", ContractError::ClaimNotFound), // 252
     ("NoPendingClaims", ContractError::NoPendingClaims), // 243
     (
         "NoValidClaimsToProcess",
         ContractError::NoValidClaimsToProcess,
     ), // 244
+    (
         "BondAmountBelowMinimum",
         ContractError::BondAmountBelowMinimum,
-    ), // 240
+    ), // 257
     (
         "BondAmountExceedsMaximum",
         ContractError::BondAmountExceedsMaximum,
-    ), // 241
+    ), // 258
     (
         "BondDurationTooShort",
         ContractError::BondDurationTooShort,
-    ), // 242
-    ("BondDurationTooLong", ContractError::BondDurationTooLong), // 243
-    ("InvalidRecipient", ContractError::InvalidRecipient), // 244
-    ("UpgradeNotAuthorized", ContractError::UpgradeNotAuthorized), // 240
-    ("UpgradeAuthNotActive", ContractError::UpgradeAuthNotActive), // 241
-    ("UpgradeAuthExpired", ContractError::UpgradeAuthExpired), // 242
-    ("UpgradeProposalNotPending", ContractError::UpgradeProposalNotPending), // 243
-    ("UpgradeProposalAlreadyApproved", ContractError::UpgradeProposalAlreadyApproved), // 244
+    ), // 259
+    ("BondDurationTooLong", ContractError::BondDurationTooLong), // 260
+    ("InvalidRecipient", ContractError::InvalidRecipient), // 261
+    ("UpgradeNotAuthorized", ContractError::UpgradeNotAuthorized), // 262
+    ("UpgradeAuthNotActive", ContractError::UpgradeAuthNotActive), // 263
+    ("UpgradeAuthExpired", ContractError::UpgradeAuthExpired), // 264
+    ("UpgradeProposalNotPending", ContractError::UpgradeProposalNotPending), // 265
+    ("UpgradeProposalAlreadyApproved", ContractError::UpgradeProposalAlreadyApproved), // 266
     ("UpgradeProposalNotApproved", ContractError::UpgradeProposalNotApproved), // 245
     ("UpgradeImplementationMismatch", ContractError::UpgradeImplementationMismatch), // 246
     ("ImplementationNotSet", ContractError::ImplementationNotSet), // 247
     ("SameImplementation", ContractError::SameImplementation), // 248
-    ("ParameterOutOfBounds", ContractError::ParameterOutOfBounds), // 240
-    ("NoFeesToCollect", ContractError::NoFeesToCollect), // 240
+    ("ParameterOutOfBounds", ContractError::ParameterOutOfBounds), // 267
+    ("NoFeesToCollect", ContractError::NoFeesToCollect), // 273
     (
         "LockupAlreadyElapsed",
         ContractError::LockupAlreadyElapsed,
-    ), // 241
-    ("InvalidFeeBps", ContractError::InvalidFeeBps), // 240
-    ("SlashRecordNotFound", ContractError::SlashRecordNotFound), // 241
+    ), // 274
+    ("InvalidFeeBps", ContractError::InvalidFeeBps), // 253
+    ("SlashRecordNotFound", ContractError::SlashRecordNotFound), // 254
     (
         "SameLedgerSlashBlocked",
         ContractError::SameLedgerSlashBlocked,
-    ), // 242
+    ), // 255
     (
         "SameLedgerCooldownBlocked",
         ContractError::SameLedgerCooldownBlocked,
-    ), // 243
+    ), // 256
     // --- Attestation (300-399) ---
     ("DuplicateAttestation", ContractError::DuplicateAttestation), // 300
     ("AttestationNotFound", ContractError::AttestationNotFound),   // 301

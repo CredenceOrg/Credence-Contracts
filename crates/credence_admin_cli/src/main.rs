@@ -1320,6 +1320,9 @@ mod tests {
         let cli = parse_cli(&["credence-admin", "arbitration-pause", "--caller", VALID_G])
             .expect("parse ok");
         assert!(matches!(cli.command, Commands::ArbitrationPause { .. }));
+    }
+
+    #[test]
     fn cli_accepts_bps_boundary_values() {
         for bps in ["0", "10000"] {
             let cli = parse_cli(&[
@@ -1590,8 +1593,9 @@ mod tests {
             self.get_account_calls.set(self.get_account_calls.get() + 1);
             *self.seen_source.borrow_mut() = Some(public_key.to_string());
             match &self.account_seq {
-                Ok(seq) => Account::new(public_key, seq)
-                    .map_err(|e| anyhow!("mock account error: {e:?}")),
+                Ok(seq) => {
+                    Account::new(public_key, seq).map_err(|e| anyhow!("mock account error: {e:?}"))
+                }
                 Err(msg) => Err(anyhow!("{msg}")),
             }
         }
@@ -1660,7 +1664,10 @@ mod tests {
         assert_eq!(mock.get_account_calls.get(), 1);
         assert_eq!(mock.prepare_calls.get(), 1);
         assert_eq!(mock.send_calls.get(), 1);
-        assert_eq!(mock.seen_source.borrow().as_deref(), Some(public_key.as_str()));
+        assert_eq!(
+            mock.seen_source.borrow().as_deref(),
+            Some(public_key.as_str())
+        );
         assert_eq!(mock.seen_sequence.get(), Some(42));
         assert_eq!(mock.seen_signature_count.get(), 1);
 
@@ -1763,8 +1770,8 @@ mod tests {
         let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
         let mut mock_err = MockRpc::succeeding("10", "unused");
         mock_err.send_result = Err("send_transaction failed: tx_bad_seq".to_string());
-        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock_err))
-            .unwrap_err();
+        let err =
+            run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock_err)).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("tx_bad_seq"), "unexpected error: {msg}");
         assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
@@ -1815,7 +1822,10 @@ mod tests {
         let mock = MockRpc::succeeding("0", "unused");
         let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock)).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("invalid signer key"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("invalid signer key"),
+            "unexpected error: {msg}"
+        );
         assert!(
             !msg.contains(bad_secret),
             "bad signer key must not be echoed in error: {msg}"

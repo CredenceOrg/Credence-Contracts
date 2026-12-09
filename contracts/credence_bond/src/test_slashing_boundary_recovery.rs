@@ -845,7 +845,6 @@ fn slash_non_admin_typed_error() {
         err,
         Err(Ok(soroban_sdk::Error::from_contract_error(
             ContractError::NotAdmin as u32
-        )))
         ))),
         "non-admin must get ContractError::NotAdmin"
     );
@@ -867,7 +866,6 @@ fn slash_zero_and_overflow_typed_errors() {
         err,
         Err(Ok(soroban_sdk::Error::from_contract_error(
             ContractError::AmountMustBePositive as u32
-        )))
         ))),
         "zero amount must get ContractError::AmountMustBePositive"
     );
@@ -879,7 +877,6 @@ fn slash_zero_and_overflow_typed_errors() {
         err,
         Err(Ok(soroban_sdk::Error::from_contract_error(
             ContractError::SlashExceedsBond as u32
-        )))
         ))),
         "overflow amount must get ContractError::SlashExceedsBond"
     );
@@ -893,7 +890,6 @@ fn set_slash_treasury(e: &Env, client: &CredenceBondClient, admin: &Address) {
 
 /// Return the slash treasury's token balance via the contract's stored token.
 fn token_balance(e: &Env, contract_id: &Address, _client: &CredenceBondClient) -> i128 {
-    
     e.as_contract(contract_id, || {
         let token: Address = e
             .storage()

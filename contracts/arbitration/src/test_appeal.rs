@@ -253,11 +253,11 @@ fn appeal_rejected_on_second_attempt() {
     // Let round two expire and resolve.
     advance(&s.env, 3601);
     s.client.vote(&s.arb3, &id, &1); // This would fail because voting ended
-    // Actually arb3 can't vote after period expired. Just resolve with no votes → Tied.
-    // Note: appeal_dispute was called, dispute is now Appealed. resolve_dispute
-    // would transition Appealed → Tied (no votes, so tie/no-quorum from appeal round).
-    // With appeal quorum of weight≥2, voters≥2: 0 voters → NoQuorum from appeal.
-    // We call resolve_dispute which will use appeal quorum.
+                                     // Actually arb3 can't vote after period expired. Just resolve with no votes → Tied.
+                                     // Note: appeal_dispute was called, dispute is now Appealed. resolve_dispute
+                                     // would transition Appealed → Tied (no votes, so tie/no-quorum from appeal round).
+                                     // With appeal quorum of weight≥2, voters≥2: 0 voters → NoQuorum from appeal.
+                                     // We call resolve_dispute which will use appeal quorum.
     s.client.resolve_dispute(&id);
     // Dispute is now either Tied or NoQuorum (second round final).
     let d = s.client.get_dispute(&id);
@@ -288,11 +288,7 @@ fn round_one_voter_cannot_vote_in_round_two() {
     assert_eq!(s.client.get_dispute(&id).status, DisputeStatus::Appealed);
 
     // arb1 voted in round one → rejected.
-    let err = s
-        .client
-        .try_vote(&s.arb1, &id, &1)
-        .unwrap_err()
-        .unwrap();
+    let err = s.client.try_vote(&s.arb1, &id, &1).unwrap_err().unwrap();
     assert_eq!(err, ArbitrationError::ArbitratorVotedInRoundOne);
 }
 
@@ -317,11 +313,7 @@ fn round_one_voter_arb2_excluded_in_round_two() {
     s.client.appeal_dispute(&s.creator, &id, &3600);
 
     // arb2 voted in round one → rejected.
-    let err = s
-        .client
-        .try_vote(&s.arb2, &id, &1)
-        .unwrap_err()
-        .unwrap();
+    let err = s.client.try_vote(&s.arb2, &id, &1).unwrap_err().unwrap();
     assert_eq!(err, ArbitrationError::ArbitratorVotedInRoundOne);
     // arb3 is fresh → admitted.
     s.client.vote(&s.arb3, &id, &1);
@@ -454,7 +446,10 @@ fn appeal_emits_dispute_appealed_event() {
     let after = s.env.events().all();
 
     // At least one new event must be emitted after the appeal call.
-    assert!(after.len() > before, "expected at least one event after appeal");
+    assert!(
+        after.len() > before,
+        "expected at least one event after appeal"
+    );
 
     // The 'dispute_appealed' event must be present.
     let found = after.iter().any(|(topics, _data)| {

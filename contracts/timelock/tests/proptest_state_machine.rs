@@ -47,30 +47,27 @@ impl Arbitrary for TimelockAction {
                 prop_oneof![
                     Just(0u64),
                     Just(1u64),
-                    Just(86_399u64),      // strictly below min_delay
-                    Just(86_400u64),      // exact min_delay
-                    Just(86_401u64),      // 1 sec above min_delay
+                    Just(86_399u64),       // strictly below min_delay
+                    Just(86_400u64),       // exact min_delay
+                    Just(86_401u64),       // 1 sec above min_delay
                     86_400u64..200_000u64, // normal delay range
                 ]
             )
                 .prop_map(|(hash_id, delay)| TimelockAction::Queue { hash_id, delay }),
-
             // AdvanceTime action: combinations of small, boundary, and large jumps
             prop_oneof![
                 Just(0u64),
                 Just(1u64),
                 Just(3600u64),
                 Just(86_399u64),
-                Just(86_400u64),          // min_delay / grace period
+                Just(86_400u64), // min_delay / grace period
                 Just(86_401u64),
-                Just(172_800u64),         // min_delay + grace period
+                Just(172_800u64), // min_delay + grace period
                 1u64..200_000u64,
             ]
-                .prop_map(|seconds| TimelockAction::AdvanceTime { seconds }),
-
+            .prop_map(|seconds| TimelockAction::AdvanceTime { seconds }),
             // Execute action targeting existing or hypothetical op_ids
             (0..8u8).prop_map(|target_op| TimelockAction::Execute { target_op }),
-
             // Cancel action targeting existing or hypothetical op_ids
             (0..8u8).prop_map(|target_op| TimelockAction::Cancel { target_op }),
         ]
@@ -137,8 +134,8 @@ fn run_state_machine(actions: &[TimelockAction]) {
                 let op_hash = [*hash_id; 32];
                 let hash_bytes = BytesN::from_array(&env, &op_hash);
 
-                let will_succeed = *delay >= min_delay_seconds()
-                    && !model.executed_hashes.contains(&op_hash);
+                let will_succeed =
+                    *delay >= min_delay_seconds() && !model.executed_hashes.contains(&op_hash);
 
                 let res = client.try_queue_operation(&admin, &hash_bytes, delay);
                 assert_eq!(
@@ -153,7 +150,8 @@ fn run_state_machine(actions: &[TimelockAction]) {
                     assert_eq!(
                         op_id,
                         model.operations.len() as u64,
-                        "[Step {}] Operation ID mismatch", step_idx
+                        "[Step {}] Operation ID mismatch",
+                        step_idx
                     );
 
                     let eta = model.current_time.checked_add(*delay).unwrap();
@@ -173,7 +171,8 @@ fn run_state_machine(actions: &[TimelockAction]) {
 
             TimelockAction::AdvanceTime { seconds } => {
                 model.current_time = model.current_time.saturating_add(*seconds);
-                env.ledger().with_mut(|li| li.timestamp = model.current_time);
+                env.ledger()
+                    .with_mut(|li| li.timestamp = model.current_time);
             }
 
             TimelockAction::Execute { target_op } => {
@@ -196,7 +195,10 @@ fn run_state_machine(actions: &[TimelockAction]) {
                     res.is_ok(),
                     will_succeed,
                     "[Step {}] Execute success mismatch for op_id={}: expected {}, got {:?}",
-                    step_idx, op_id, will_succeed, res
+                    step_idx,
+                    op_id,
+                    will_succeed,
+                    res
                 );
 
                 if will_succeed {
@@ -221,7 +223,10 @@ fn run_state_machine(actions: &[TimelockAction]) {
                     res.is_ok(),
                     will_succeed,
                     "[Step {}] Cancel success mismatch for op_id={}: expected {}, got {:?}",
-                    step_idx, op_id, will_succeed, res
+                    step_idx,
+                    op_id,
+                    will_succeed,
+                    res
                 );
 
                 if will_succeed {
@@ -250,7 +255,8 @@ fn assert_invariants(
         client.get_operation_count(),
         model.operations.len() as u64,
         "[Step {}] get_operation_count mismatch after {:?}",
-        step, action
+        step,
+        action
     );
 
     for op in &model.operations {
@@ -262,13 +268,18 @@ fn assert_invariants(
         assert!(
             chain_op.eta >= op.queued_at + min_delay_seconds(),
             "[Step {}] ETA {} earlier than queued_at {} + min_delay {} for op {}",
-            step, chain_op.eta, op.queued_at, min_delay_seconds(), op.id
+            step,
+            chain_op.eta,
+            op.queued_at,
+            min_delay_seconds(),
+            op.id
         );
         assert_eq!(
             chain_op.expires_at,
             chain_op.eta + GRACE_PERIOD,
             "[Step {}] expires_at mismatch for op {}",
-            step, op.id
+            step,
+            op.id
         );
         assert_eq!(chain_op.eta, op.eta);
         assert_eq!(chain_op.expires_at, op.expires_at);
@@ -291,7 +302,8 @@ fn assert_invariants(
             assert!(
                 client.try_execute_operation(&op.id).is_err(),
                 "[Step {}] re-executing already executed op {} succeeded",
-                step, op.id
+                step,
+                op.id
             );
         }
 
@@ -301,7 +313,8 @@ fn assert_invariants(
             assert!(
                 client.try_cancel_operation(admin, &op.id).is_err(),
                 "[Step {}] cancelling executed op {} succeeded",
-                step, op.id
+                step,
+                op.id
             );
         }
         // If cancelled, execute MUST fail and re-cancelling MUST fail
@@ -309,12 +322,14 @@ fn assert_invariants(
             assert!(
                 client.try_execute_operation(&op.id).is_err(),
                 "[Step {}] executing cancelled op {} succeeded",
-                step, op.id
+                step,
+                op.id
             );
             assert!(
                 client.try_cancel_operation(admin, &op.id).is_err(),
                 "[Step {}] re-cancelling cancelled op {} succeeded",
-                step, op.id
+                step,
+                op.id
             );
         }
     }

@@ -203,9 +203,6 @@ fn test_u64_overflow_on_end_timestamp() {
     let e = Env::default();
     e.mock_all_auths();
 
-    // Set current timestamp to near max
-    e.ledger().with_mut(|li| {
-        li.timestamp = u64::MAX - 1000;
     e.ledger().with_mut(|li| {
         // Set current timestamp to a very high value
         li.timestamp = u64::MAX - credence_math::SECONDS_PER_DAY;

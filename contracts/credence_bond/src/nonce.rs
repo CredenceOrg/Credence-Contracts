@@ -129,10 +129,7 @@ fn bump_nonce_ttl(e: &Env, _key: &DataKey, _ttl: u32) {
 
 /// Test-only helpers for nonce manipulation and simulation.
 #[cfg(any(test, feature = "testutils"))]
-mod testutils_helpers {
-    
-
-}
+mod testutils_helpers {}
 
 // [pre-broken on main] — fails to compile against the current
 // contract API; gate kept so the rest of the crate builds.

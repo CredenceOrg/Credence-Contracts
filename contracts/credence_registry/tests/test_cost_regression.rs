@@ -116,7 +116,12 @@ fn measure_all() -> BTreeMap<String, EntryCost> {
 #[test]
 fn test_cost_regression() {
     let current = measure_all();
-    assert_cost_baseline(env!("CARGO_MANIFEST_DIR"), ENTRYPOINTS, &current, UPDATE_CMD);
+    assert_cost_baseline(
+        env!("CARGO_MANIFEST_DIR"),
+        ENTRYPOINTS,
+        &current,
+        UPDATE_CMD,
+    );
 }
 
 #[test]

@@ -77,10 +77,10 @@ use crate::safe_token::{
 };
 use crate::test_helpers::expect_contract_error_panic;
 use credence_errors::ContractError;
+use credence_errors::ContractError;
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
 use soroban_sdk::{contract, contractimpl, Address, Env, IntoVal, Symbol, Val, Vec};
-use credence_errors::ContractError;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::string::{String, ToString};
 
@@ -304,14 +304,19 @@ fn panic_message<F: FnOnce()>(f: F) -> String {
         s.clone()
     } else if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
-    } else { "<typed Soroban error>".to_string() }
+    } else {
+        "<typed Soroban error>".to_string()
+    }
 }
 
 /// Assert that the operation fails. Typed safe-token errors are checked through
 /// `expect_safe_token_error`, because the host error is not a Rust string panic.
 #[track_caller]
 fn expect_panic_with<F: FnOnce()>(_expected: &str, f: F) {
-    assert!(catch_unwind(AssertUnwindSafe(f)).is_err(), "expected failure");
+    assert!(
+        catch_unwind(AssertUnwindSafe(f)).is_err(),
+        "expected failure"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -341,7 +346,10 @@ fn amount_domain_boundaries() {
                 "zero amount must short-circuit, but it panicked"
             );
         } else {
-            assert!(verdict.is_err(), "amount {accepted} should reach the token call");
+            assert!(
+                verdict.is_err(),
+                "amount {accepted} should reach the token call"
+            );
         }
     }
 }

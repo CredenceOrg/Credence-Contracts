@@ -37,9 +37,7 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
         ("CumulativeReceived", fp(DataKey::CumulativeReceived)),
         (
             "CumulativeReceivedBySource",
-            fp(DataKey::CumulativeReceivedBySource(
-                FundSource::ProtocolFee,
-            )),
+            fp(DataKey::CumulativeReceivedBySource(FundSource::ProtocolFee)),
         ),
         ("Depositor", fp(DataKey::Depositor(address.clone()))),
         ("Signer", fp(DataKey::Signer(address.clone()))),

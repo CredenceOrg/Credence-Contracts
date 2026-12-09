@@ -333,7 +333,10 @@ fn panic_message<F: FnOnce()>(f: F) -> String {
 
 #[track_caller]
 fn expect_panic_with<F: FnOnce()>(_expected: &str, f: F) {
-    assert!(catch_unwind(AssertUnwindSafe(f)).is_err(), "expected failure");
+    assert!(
+        catch_unwind(AssertUnwindSafe(f)).is_err(),
+        "expected failure"
+    );
 }
 
 #[track_caller]

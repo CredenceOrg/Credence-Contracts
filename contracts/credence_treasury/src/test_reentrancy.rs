@@ -32,9 +32,7 @@ mod hostile_token {
             Self::maybe_reenter(e.clone());
             let from_balance = Self::balance(e.clone(), from.clone());
             let to_balance = Self::balance(e.clone(), to.clone());
-            e.storage()
-                .instance()
-                .set(&from, &(from_balance - amount));
+            e.storage().instance().set(&from, &(from_balance - amount));
             e.storage().instance().set(&to, &(to_balance + amount));
         }
 
@@ -46,7 +44,14 @@ mod hostile_token {
             i128::MAX
         }
 
-        pub fn approve(_e: Env, _from: Address, _spender: Address, _amount: i128, _expiration: u32) {}
+        pub fn approve(
+            _e: Env,
+            _from: Address,
+            _spender: Address,
+            _amount: i128,
+            _expiration: u32,
+        ) {
+        }
 
         pub fn mint(e: Env, to: Address, amount: i128) {
             let balance = Self::balance(e.clone(), to.clone());
@@ -64,8 +69,12 @@ mod hostile_token {
             proposal_id: u64,
             amount: i128,
         ) {
-            e.storage().instance().set(&Symbol::new(&e, TARGET), &target);
-            e.storage().instance().set(&Symbol::new(&e, METHOD), &method);
+            e.storage()
+                .instance()
+                .set(&Symbol::new(&e, TARGET), &target);
+            e.storage()
+                .instance()
+                .set(&Symbol::new(&e, METHOD), &method);
             e.storage().instance().set(&Symbol::new(&e, ADMIN), &admin);
             e.storage()
                 .instance()
@@ -119,11 +128,7 @@ mod hostile_token {
                 .instance()
                 .get(&Symbol::new(&e, METHOD))
                 .unwrap();
-            let admin: Address = e
-                .storage()
-                .instance()
-                .get(&Symbol::new(&e, ADMIN))
-                .unwrap();
+            let admin: Address = e.storage().instance().get(&Symbol::new(&e, ADMIN)).unwrap();
             let destination: Address = e
                 .storage()
                 .instance()
@@ -142,11 +147,14 @@ mod hostile_token {
             let args = if method == Symbol::new(&e, "execute_withdrawal") {
                 Vec::from_array(&e, [proposal_id.into_val(&e), 0_i128.into_val(&e)])
             } else {
-                Vec::from_array(&e, [
-                    admin.into_val(&e),
-                    destination.into_val(&e),
-                    amount.into_val(&e),
-                ])
+                Vec::from_array(
+                    &e,
+                    [
+                        admin.into_val(&e),
+                        destination.into_val(&e),
+                        amount.into_val(&e),
+                    ],
+                )
             };
             let rejected = !matches!(
                 e.try_invoke_contract::<Val, soroban_sdk::Error>(&target, &method, args),
@@ -189,13 +197,7 @@ fn setup() -> Setup<'static> {
     }
 }
 
-fn arm(
-    setup: &Setup<'_>,
-    method: &str,
-    destination: &Address,
-    proposal_id: u64,
-    amount: i128,
-) {
+fn arm(setup: &Setup<'_>, method: &str, destination: &Address, proposal_id: u64, amount: i128) {
     setup.token.arm(
         &setup.contract,
         &Symbol::new(&setup.env, method),
@@ -218,9 +220,7 @@ fn hostile_token_reentry_into_execute_withdrawal_is_rejected() {
     let recipient = Address::generate(&setup.env);
     setup.client.add_signer(&signer);
     setup.client.set_threshold(&1);
-    let proposal_id = setup
-        .client
-        .propose_withdrawal(&signer, &recipient, &1_000);
+    let proposal_id = setup.client.propose_withdrawal(&signer, &recipient, &1_000);
     setup.client.approve_withdrawal(&signer, &proposal_id);
     arm(&setup, "execute_withdrawal", &recipient, proposal_id, 0);
 
@@ -240,7 +240,10 @@ fn hostile_token_reentry_into_settle_is_rejected() {
     setup.client.register_corridor(&setup.admin, &destination);
     arm(&setup, "settle", &destination, 0, 1_000);
 
-    assert_eq!(setup.client.settle(&setup.admin, &destination, &1_000), 1_000);
+    assert_eq!(
+        setup.client.settle(&setup.admin, &destination, &1_000),
+        1_000
+    );
 
     assert_reentry_rejected(&setup.token);
     assert_eq!(setup.client.get_balance(), 9_000);
@@ -255,9 +258,7 @@ fn hostile_token_reentry_into_rescue_native_is_rejected() {
     setup.token.mint(&setup.contract, &1_000);
     arm(&setup, "rescue_native", &destination, 0, 500);
 
-    setup
-        .client
-        .rescue_native(&setup.admin, &destination, &500);
+    setup.client.rescue_native(&setup.admin, &destination, &500);
 
     assert_reentry_rejected(&setup.token);
     assert_eq!(setup.client.get_balance(), 10_000);

@@ -251,14 +251,6 @@ pub const MAX_BOND_AMOUNT: i128 = 100_000_000_000_000_000_000_000_000;
 /// * `ContractError::BondAmountBelowMinimum` if amount is less than MIN_BOND_AMOUNT
 /// * `ContractError::BondAmountExceedsMaximum` if amount is greater than MAX_BOND_AMOUNT
 pub fn validate_bond_amount(e: &Env, amount: i128) {
-/// * `e` - Soroban environment (used to read governed parameters)
-/// * `amount` - The bond amount to validate
-///
-/// # Panics
-/// * If amount is less than the governed minimum
-/// * If amount is greater than the governed maximum
-/// * If amount is negative
-pub fn validate_bond_amount(e: &Env, amount: i128) {
     let min = crate::parameters::get_min_bond_amount(e);
     let max = crate::parameters::get_max_bond_amount(e);
 
@@ -266,24 +258,12 @@ pub fn validate_bond_amount(e: &Env, amount: i128) {
         panic_with_error!(e, ContractError::InvalidBondAmount);
     }
 
-    if amount < MIN_BOND_AMOUNT {
+    if amount < min {
         panic_with_error!(e, ContractError::BondAmountBelowMinimum);
     }
 
-    if amount > MAX_BOND_AMOUNT {
-        panic_with_error!(e, ContractError::BondAmountExceedsMaximum);
-    if amount < min {
-        panic!(
-            "bond amount below minimum required: {} (minimum: {})",
-            amount, min
-        );
-    }
-
     if amount > max {
-        panic!(
-            "bond amount exceeds maximum allowed: {} (maximum: {})",
-            amount, max
-        );
+        panic_with_error!(e, ContractError::BondAmountExceedsMaximum);
     }
 }
 

@@ -108,7 +108,6 @@ fn derive_proposal_id(e: &Env, action: PauseAction) -> u64 {
     u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
-
 fn require_admin_auth(e: &Env, admin: &Address) {
     credence_errors::require_admin!(e, admin, DataKey::Admin);
 }
@@ -331,7 +330,11 @@ fn propose_action(e: &Env, caller: &Address, action: PauseAction) -> Option<u64>
 pub fn approve_pause_proposal(e: &Env, signer: &Address, proposal_id: u64) {
     require_pause_signer(e, signer);
 
-    let action: u32 = match e.storage().instance().get(&DataKey::PauseProposal(proposal_id)) {
+    let action: u32 = match e
+        .storage()
+        .instance()
+        .get(&DataKey::PauseProposal(proposal_id))
+    {
         Some(action) => action,
         None => panic_with_error!(e, ContractError::ProposalNotFound),
     };
@@ -354,7 +357,11 @@ pub fn approve_pause_proposal(e: &Env, signer: &Address, proposal_id: u64) {
 }
 
 pub fn execute_pause_proposal(e: &Env, proposal_id: u64) {
-    let action: u32 = match e.storage().instance().get(&DataKey::PauseProposal(proposal_id)) {
+    let action: u32 = match e
+        .storage()
+        .instance()
+        .get(&DataKey::PauseProposal(proposal_id))
+    {
         Some(action) => action,
         None => panic_with_error!(e, ContractError::ProposalNotFound),
     };

@@ -138,7 +138,7 @@ pub fn is_used(e: &Env, actor: &Address, operation: &Symbol, salt: &Bytes) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     use soroban_sdk::testutils::Address as _;
 
     #[test]

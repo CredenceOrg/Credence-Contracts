@@ -1804,6 +1804,8 @@ mod tests {
         let treasury_2 = Address::generate(&e);
         client.set_penalty_config(&admin, &treasury_2, &0_u32);
         assert_eq!(client.get_penalty_config(), Some((treasury_2, 0_u32)));
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
     // Penalty Rounding & Fund Conservation Table Tests
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1968,7 +1970,11 @@ mod tests {
 
             // Conservation of funds: non-negative, bounded by principal, exact sum, zero dust.
             assert!(payout >= 0, "case {}: negative payout", case.name);
-            assert!(penalty_received >= 0, "case {}: negative penalty", case.name);
+            assert!(
+                penalty_received >= 0,
+                "case {}: negative penalty",
+                case.name
+            );
             assert!(fee_received >= 0, "case {}: negative fee", case.name);
             assert!(
                 payout <= case.principal,

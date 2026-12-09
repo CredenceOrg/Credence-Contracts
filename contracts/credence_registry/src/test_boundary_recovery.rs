@@ -171,7 +171,11 @@ fn zero_limit_is_a_valid_empty_read() {
 }
 
 /// Helper: register `n` entries and return their `RegistryEntry` structs in registration order.
-fn register_test_entries(env: &Env, client: &CredenceRegistryClient<'_>, n: u32) -> Vec<RegistryEntry> {
+fn register_test_entries(
+    env: &Env,
+    client: &CredenceRegistryClient<'_>,
+    n: u32,
+) -> Vec<RegistryEntry> {
     let mut entries = Vec::new(env);
     for _ in 0..n {
         let identity = Address::generate(env);
@@ -196,8 +200,14 @@ fn entries_page_limit_is_clamped_to_the_documented_cap() {
     for i in 0..PAGE_CAP {
         let entry = first.get(i).unwrap();
         let expected = registered.get(i).unwrap();
-        assert_eq!(entry.identity, expected.identity, "page 1 identity ordering");
-        assert_eq!(entry.bond_contract, expected.bond_contract, "page 1 bond contract");
+        assert_eq!(
+            entry.identity, expected.identity,
+            "page 1 identity ordering"
+        );
+        assert_eq!(
+            entry.bond_contract, expected.bond_contract,
+            "page 1 bond contract"
+        );
         assert_eq!(entry.registered_at, expected.registered_at);
         assert_eq!(entry.active, expected.active);
     }
@@ -234,7 +244,10 @@ fn entries_page_offsets_at_or_past_the_end_return_an_empty_page() {
     let full = client.get_entries_page(&0, &10);
     assert_eq!(full.len(), 3);
     for i in 0..3 {
-        assert_eq!(full.get(i).unwrap().identity, registered.get(i).unwrap().identity);
+        assert_eq!(
+            full.get(i).unwrap().identity,
+            registered.get(i).unwrap().identity
+        );
     }
 }
 

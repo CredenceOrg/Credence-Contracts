@@ -563,7 +563,11 @@ mod tests {
             ContractError::NotEscrowParty,
         ];
         for v in &escrow_variants {
-            assert_eq!(v.category(), ErrorCategory::Escrow, "{v:?} should be Escrow");
+            assert_eq!(
+                v.category(),
+                ErrorCategory::Escrow,
+                "{v:?} should be Escrow"
+            );
         }
     }
 
@@ -1529,18 +1533,18 @@ mod tests {
             ContractError::NoValidClaimsToProcess => true,
             ContractError::BondAmountBelowMinimum => true, // raise the amount to the minimum
             ContractError::BondAmountExceedsMaximum => true, // lower the amount to the maximum
-            ContractError::BondDurationTooShort => true,  // extend duration to at least 1 day
-            ContractError::BondDurationTooLong => true,   // shorten duration to at most 365 days
-            ContractError::InvalidRecipient => true,      // supply a non-self recipient
-            ContractError::UpgradeNotAuthorized => false, // admin must grant upgrade authorization
-            ContractError::UpgradeAuthNotActive => false, // admin must reactivate authorization
-            ContractError::UpgradeAuthExpired => false, // admin must renew authorization
+            ContractError::BondDurationTooShort => true,   // extend duration to at least 1 day
+            ContractError::BondDurationTooLong => true,    // shorten duration to at most 365 days
+            ContractError::InvalidRecipient => true,       // supply a non-self recipient
+            ContractError::UpgradeNotAuthorized => false,  // admin must grant upgrade authorization
+            ContractError::UpgradeAuthNotActive => false,  // admin must reactivate authorization
+            ContractError::UpgradeAuthExpired => false,    // admin must renew authorization
             ContractError::UpgradeProposalNotPending => false, // proposal already left Pending
             ContractError::UpgradeProposalAlreadyApproved => false, // approval already recorded
             ContractError::UpgradeProposalNotApproved => true, // wait for approvals then retry
             ContractError::UpgradeImplementationMismatch => true, // resubmit with the proposed implementation
             ContractError::ImplementationNotSet => false, // implementation must be initialized first
-            ContractError::SameImplementation => true, // supply a different implementation
+            ContractError::SameImplementation => true,    // supply a different implementation
             ContractError::NoFeesToCollect => true,       // await fee accumulation
             ContractError::LockupAlreadyElapsed => true,  // use normal withdraw
             ContractError::InvalidFeeBps => true,         // supply fee_bps within allowed bounds
@@ -1649,133 +1653,6 @@ mod tests {
         // documented expectation. The match in `expected_is_recoverable`
         // already forces compile-time exhaustiveness for the expectation
         // table.
-        // Canonical list of all 110 variants, one entry each, in numeric wire-code
-        // order matching `variant_table.rs`. No duplicates. Adding a new variant
-        // to `lib.rs` requires adding it here AND in `expected_is_recoverable`.
-        let cases: std::vec::Vec<ContractError> = std::vec![
-            ContractError::NotInitialized,
-            ContractError::AlreadyInitialized,
-            ContractError::NotAdmin,
-            ContractError::NotBondOwner,
-            ContractError::UnauthorizedAttester,
-            ContractError::NotOriginalAttester,
-            ContractError::NotSigner,
-            ContractError::UnauthorizedDepositor,
-            ContractError::ContractPaused,
-            ContractError::BorrowFrozen,
-            ContractError::InvalidPauseAction,
-            ContractError::InsufficientSignatures,
-            ContractError::AdminSuspended,
-            ContractError::NoPendingAdmin,
-            ContractError::InvalidAdminAddress,
-            ContractError::AdminUnchanged,
-            ContractError::TimelockNotReady,
-            ContractError::EmergencyDrainNotPermitted,
-            ContractError::RoleNotHeldAtLedger,
-            ContractError::ZeroBytes32,
-            ContractError::RoleRequired,
-            ContractError::UpgradeAuthorizationAlreadyExists,
-            ContractError::UpgradeAuthorizationNotFound,
-            ContractError::UpgradeSelfRoleNotAllowed,
-            ContractError::LastUpgradeAdmin,
-            ContractError::NotPendingUpgradeAdmin,
-            ContractError::LeaseSignerMismatch,
-            ContractError::BondNotFound,
-            ContractError::BondNotActive,
-            ContractError::InsufficientBalance,
-            ContractError::SlashExceedsBond,
-            ContractError::LockupNotExpired,
-            ContractError::NotRollingBond,
-            ContractError::WithdrawalAlreadyRequested,
-            ContractError::ReentrancyDetected,
-            ContractError::InvalidNonce,
-            ContractError::SignatureExpired,
-            ContractError::NegativeStake,
-            ContractError::EarlyExitConfigNotSet,
-            ContractError::InvalidPenaltyBps,
-            ContractError::LeverageExceeded,
-            ContractError::UnsupportedToken,
-            ContractError::UnsupportedDecimals,
-            ContractError::InvalidBondAmount,
-            ContractError::AmountExplicitlyZero,
-            ContractError::InvalidBondDuration,
-            ContractError::InvalidNoticePeriod,
-            ContractError::BondAlreadyExists,
-            ContractError::UnauthorizedToken,
-            ContractError::DuplicateIdempotencyKey,
-            ContractError::BatchTooLarge,
-            ContractError::EmptyBatch,
-            ContractError::StorageCapReached,
-            ContractError::TreasuryNotConfigured,
-            ContractError::InvariantViolation,
-            ContractError::DomainMismatch,
-            ContractError::OwnerMismatch,
-            ContractError::TargetMismatch,
-            ContractError::ContractIdMismatch,
-            ContractError::DuplicateAttestation,
-            ContractError::AttestationNotFound,
-            ContractError::AttestationAlreadyRevoked,
-            ContractError::InvalidAttestationWeight,
-            ContractError::AttestationWeightExceedsMax,
-            ContractError::IdentityAlreadyRegistered,
-            ContractError::BondContractAlreadyRegistered,
-            ContractError::IdentityNotRegistered,
-            ContractError::BondContractNotRegistered,
-            ContractError::AlreadyDeactivated,
-            ContractError::AlreadyActive,
-            ContractError::InvalidContractAddress,
-            ContractError::ContractCodeVerificationFailed,
-            ContractError::UnsupportedInterface,
-            ContractError::ExpiryInPast,
-            ContractError::DelegationNotFound,
-            ContractError::AlreadyRevoked,
-            ContractError::DelegationExpiryTooLong,
-            ContractError::UnknownScheme,
-            ContractError::VerifierAlreadyRegistered,
-            ContractError::VerifierNotRegistered,
-            ContractError::VerificationFailed,
-            ContractError::RevocationGraceExpired,
-            ContractError::DelegationNotExpired,
-            ContractError::DelegationInactive,
-            ContractError::PromiseNotKept,
-            ContractError::AmountMustBePositive,
-            ContractError::ThresholdExceedsSigners,
-            ContractError::InsufficientTreasuryBalance,
-            ContractError::ProposalNotFound,
-            ContractError::ProposalAlreadyExecuted,
-            ContractError::InsufficientApprovals,
-            ContractError::InvalidFlashLoanCallback,
-            ContractError::FlashLoanRepaymentFailed,
-            ContractError::ProposalExpired,
-            ContractError::SlippageExceeded,
-            ContractError::TreasuryBeneficiaryMismatch,
-            ContractError::CursorOutOfRange,
-            ContractError::InvalidCurrency,
-            ContractError::PayloadTooOld,
-            ContractError::PromiseNotKept,
-            ContractError::Overflow,
-            ContractError::Underflow,
-            ContractError::DivisionByZero,
-            ContractError::TimestampInFuture,
-            ContractError::BorrowFrozen,
-            ContractError::PayloadTooOld,
-            ContractError::InvalidCurrency,
-            ContractError::StaleEpoch,
-            ContractError::MigrationInProgress,
-            ContractError::OutsideBusinessHours,
-            ContractError::BondAmountBelowMinimum,
-            ContractError::BondAmountExceedsMaximum,
-            ContractError::BondDurationTooShort,
-            ContractError::BondDurationTooLong,
-            ContractError::InvalidRecipient,
-        ];
-        assert_eq!(
-            cases.len(),
-            110,
-            "Add the new variant to ALL THREE places: \
-             (1) lib.rs is_recoverable() match, \
-             (2) expected_is_recoverable() below, \
-             (3) this `cases` list."
         let cases = all_variants();
         assert_eq!(
             cases.len(),
@@ -1790,7 +1667,6 @@ mod tests {
                 e
             );
         }
-    }
     }
 
     /// Metadata guarantees: must not panic, must not allocate, must be

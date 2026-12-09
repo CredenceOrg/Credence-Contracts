@@ -23,11 +23,7 @@ fn setup() -> Fixture {
     let client = BountyEscrowClient::new(&env, &contract_id);
     client.initialize(&admin, &token_addr);
 
-    Fixture {
-        env,
-        client,
-        admin,
-    }
+    Fixture { env, client, admin }
 }
 
 fn contract_error(e: ContractError) -> soroban_sdk::Error {

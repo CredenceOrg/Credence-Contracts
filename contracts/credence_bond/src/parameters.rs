@@ -905,7 +905,10 @@ fn validate_governance_approval(
     expected_category: Symbol,
 ) {
     if approval.approver != *admin {
-        crate::panic_with_error!(e, credence_errors::ContractError::GovernanceApproverMismatch);
+        crate::panic_with_error!(
+            e,
+            credence_errors::ContractError::GovernanceApproverMismatch
+        );
     }
     if approval.expires_at > 0 && e.ledger().timestamp() > approval.expires_at {
         crate::panic_with_error!(e, credence_errors::ContractError::GovernanceApprovalExpired);

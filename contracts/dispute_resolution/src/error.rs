@@ -9,10 +9,10 @@ pub enum DisputeError {
     Paused = 4,
     /// The bound arbitration dispute has not reached a final `Resolved` ruling
     /// (still voting/resolving, cancelled, archived, or an inconsistent outcome).
-    ArbitrationNotResolved = 4,
+    ArbitrationNotResolved = 5,
     /// The bound arbitration dispute ended in a tie, so there is no winning
     /// outcome to apply.
-    ArbitrationTied = 5,
+    ArbitrationTied = 6,
     /// The bound arbitration dispute ended without meeting quorum.
-    ArbitrationNoQuorum = 6,
+    ArbitrationNoQuorum = 7,
 }

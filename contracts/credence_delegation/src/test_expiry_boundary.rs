@@ -849,8 +849,7 @@ fn test_expiry_boundary_saturation_at_u64_max_ledger_time() {
     let (e, client) = setup();
 
     // Set ledger to near u64::MAX
-    e.ledger()
-        .with_mut(|li| li.timestamp = u64::MAX - 1000);
+    e.ledger().with_mut(|li| li.timestamp = u64::MAX - 1000);
 
     let owner = Address::generate(&e);
     let delegate = Address::generate(&e);

@@ -890,7 +890,9 @@ mod tests {
         // Escrow 4: Depositor, 4000, Refunded (inactive)
         let id4 = f.client.lock(&f.depositor, &f.beneficiary, &4_000, &2_000);
         // Escrow 5: Other depositor, 5000, Locked
-        let _id5 = f.client.lock(&other_depositor, &f.beneficiary, &5_000, &2_000);
+        let _id5 = f
+            .client
+            .lock(&other_depositor, &f.beneficiary, &5_000, &2_000);
         // Escrow 6: Depositor, 6000, Locked
         let _id6 = f.client.lock(&f.depositor, &f.beneficiary, &6_000, &2_000);
 
