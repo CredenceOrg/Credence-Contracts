@@ -12,6 +12,10 @@ const PERSISTENT_TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
 const MAX_SCAN_LIMIT: u32 = 200;
 
+fn effective_limit(limit: u32) -> u32 {
+    limit.min(MAX_SCAN_LIMIT)
+}
+
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -82,10 +86,10 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
         .get(&DataKey::EscrowIndex)
         .unwrap_or(Vec::new(&env));
     let mut results = Vec::new(&env);
-    let mut count = 0u32;
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let end = start.saturating_add(effective_limit(limit)).min(len);
+    let mut i = start.min(len);
+    while i < end {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -97,7 +101,6 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
                 && escrow.remaining_amount >= min_amount
             {
                 results.push_back(bounty_id);
-                count += 1;
             }
         }
         i += 1;
@@ -114,10 +117,10 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
     let now = env.ledger().timestamp();
     let deadline = now.saturating_add(window_seconds);
     let mut results = Vec::new(&env);
-    let mut count = 0u32;
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let end = start.saturating_add(effective_limit(limit)).min(len);
+    let mut i = start.min(len);
+    while i < end {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -130,7 +133,6 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
                 && escrow.expires_at >= now
             {
                 results.push_back(bounty_id);
-                count += 1;
             }
         }
         i += 1;
@@ -148,7 +150,7 @@ pub fn get_depositor_stats(env: Env, depositor: Address, start: u32, limit: u32)
     let mut total_remaining: i128 = 0;
     let mut active_count: u32 = 0;
     let len = index.len();
-    let end = start.saturating_add(limit).min(len);
+    let end = start.saturating_add(effective_limit(limit)).min(len);
     let mut i = start.min(len);
     while i < end {
         let bounty_id = index.get(i).unwrap();
@@ -184,7 +186,7 @@ pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> Aggreg
     let mut total_value_locked: i128 = 0;
     let mut total_original_amount: i128 = 0;
     let mut active_count: u32 = 0;
-    let capped_limit = limit.min(MAX_SCAN_LIMIT);
+    let capped_limit = effective_limit(limit);
     let len = index.len();
     let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
@@ -396,10 +398,14 @@ impl BountyEscrow {
         escrow
     }
 
+    /// Returns up to `min(limit, 200)` matching bounty IDs. At most
+    /// `min(limit, 200)` index entries are examined.
     pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u32) -> Vec<u64> {
         get_high_value_bounties(env, min_amount, start, limit)
     }
 
+    /// Returns up to `min(limit, 200)` matching bounty IDs. At most
+    /// `min(limit, 200)` index entries are examined.
     pub fn query_expiring_bounties(
         env: Env,
         window_seconds: u64,
@@ -409,6 +415,7 @@ impl BountyEscrow {
         query_expiring_bounties(env, window_seconds, start, limit)
     }
 
+    /// Aggregates depositor statistics over at most `min(limit, 200)` index entries.
     pub fn get_depositor_stats(
         env: Env,
         depositor: Address,
@@ -418,6 +425,7 @@ impl BountyEscrow {
         get_depositor_stats(env, depositor, start, limit)
     }
 
+    /// Aggregates global statistics over at most `min(limit, 200)` index entries.
     pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> AggregateStats {
         get_aggregate_stats_full_scan(env, start, limit)
     }
@@ -825,6 +833,92 @@ mod tests {
         assert_eq!(agg_max.active_count, 200);
         assert_eq!(agg_max.total_original_amount, 20_000);
         assert_eq!(agg_max.total_value_locked, 20_000);
+    }
+
+    #[test]
+    fn every_paginated_view_caps_limit_at_max_scan_limit() {
+        let f = setup();
+        for _ in 0..250 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        f.env.cost_estimate().budget().reset_default();
+        let high_value = f.client.get_high_value_bounties(&0, &0, &u32::MAX);
+        assert_eq!(high_value.len(), 200);
+        assert_eq!(high_value.get(0), Some(1));
+        assert_eq!(high_value.get(199), Some(200));
+
+        f.env.cost_estimate().budget().reset_default();
+        let expiring = f.client.query_expiring_bounties(&5_000, &0, &u32::MAX);
+        assert_eq!(expiring.len(), 200);
+
+        f.env.cost_estimate().budget().reset_default();
+        let stats = f.client.get_depositor_stats(&f.depositor, &0, &u32::MAX);
+        assert_eq!(stats.active_count, 200);
+        assert_eq!(stats.total_deposited, 20_000);
+        assert_eq!(stats.total_remaining, 20_000);
+
+        f.env.cost_estimate().budget().reset_default();
+        let second_page = f.client.get_depositor_stats(&f.depositor, &200, &u32::MAX);
+        assert_eq!(second_page.active_count, 50);
+        assert_eq!(second_page.total_deposited, 5_000);
+        assert_eq!(second_page.total_remaining, 5_000);
+    }
+
+    #[test]
+    fn paginated_views_scan_at_most_max_scan_limit_index_entries() {
+        let f = setup();
+        for _ in 0..200 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        // Advance past the first 200 expiries, then add 50 matching escrows
+        // from another depositor at the end of the index.
+        f.env.ledger().with_mut(|li| li.timestamp = 2_500);
+        let other_depositor = Address::generate(&f.env);
+        token::StellarAssetClient::new(&f.env, &f.token.address).mint(&other_depositor, &100_000);
+        for _ in 0..50 {
+            f.client
+                .lock(&other_depositor, &f.beneficiary, &500, &3_500);
+        }
+
+        // The matching entries sit after the 200 scanned entries, so the
+        // first page must not return any of them.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&500, &0, &u32::MAX),
+            vec![&f.env]
+        );
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+        let other_stats = f
+            .client
+            .get_depositor_stats(&other_depositor, &0, &u32::MAX);
+        assert_eq!(other_stats.active_count, 0);
+        assert_eq!(other_stats.total_deposited, 0);
+        assert_eq!(other_stats.total_remaining, 0);
+
+        // Starting at index 200 reaches the matching entries.
+        assert_eq!(
+            f.client
+                .get_high_value_bounties(&500, &200, &u32::MAX)
+                .len(),
+            50
+        );
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
+        let other_stats = f
+            .client
+            .get_depositor_stats(&other_depositor, &200, &u32::MAX);
+        assert_eq!(other_stats.active_count, 50);
+        assert_eq!(other_stats.total_deposited, 25_000);
+        assert_eq!(other_stats.total_remaining, 25_000);
     }
 
     #[test]
