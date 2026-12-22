@@ -124,10 +124,10 @@ exists, `resolve` reads the arbitration dispute through the cross-contract clien
 | Arbitration status | Outcome               | `dispute_resolution` result          |
 | ------------------ | --------------------- | ------------------------------------ |
 | `Resolved`         | non-zero (a winner)   | dispute → `Resolved`                 |
-| `Resolved`         | `0` (inconsistent)    | `DisputeError::ArbitrationNotResolved` (4) |
-| `Tied`             | `0`                   | `DisputeError::ArbitrationTied` (5)   |
-| `NoQuorum`         | `0`                   | `DisputeError::ArbitrationNoQuorum` (6) |
-| anything else      | –                     | `DisputeError::ArbitrationNotResolved` (4) |
+| `Resolved`         | `0` (inconsistent)    | `DisputeError::ArbitrationNotResolved` (5) |
+| `Tied`             | `0`                   | `DisputeError::ArbitrationTied` (6)   |
+| `NoQuorum`         | `0`                   | `DisputeError::ArbitrationNoQuorum` (7) |
+| anything else      | –                     | `DisputeError::ArbitrationNotResolved` (5) |
 
 A rejected ruling leaves the dispute `Open`, so the same call can be retried once
 the arbitration dispute reaches a final ruling. A dispute with no binding keeps
@@ -144,6 +144,6 @@ the original behaviour exactly: its plain address resolver resolves it as before
 
 | Error                     | Code | Description                                              |
 | ------------------------- | ---- | -------------------------------------------------------- |
-| `ArbitrationNotResolved`  | 4    | Bound arbitration dispute has no final `Resolved` ruling. |
-| `ArbitrationTied`         | 5    | Bound arbitration dispute ended in a tie.                 |
-| `ArbitrationNoQuorum`     | 6    | Bound arbitration dispute ended without meeting quorum.   |
+| `ArbitrationNotResolved`  | 5    | Bound arbitration dispute has no final `Resolved` ruling. |
+| `ArbitrationTied`         | 6    | Bound arbitration dispute ended in a tie.                 |
+| `ArbitrationNoQuorum`     | 7    | Bound arbitration dispute ended without meeting quorum.   |
