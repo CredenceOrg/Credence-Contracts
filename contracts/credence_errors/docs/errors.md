@@ -7,7 +7,7 @@ For the full error taxonomy, wire-code layout, recoverability table, and
 integration guide see:
 
 - **[`docs/errors.md`](../../../../docs/errors.md)** — workspace-level reference
-  (all 110 variants, categories, recoverability, entry-point matrix)
+  (all 160 variants, categories, recoverability, entry-point matrix)
 - **[`docs/error-codes-wire.md`](../../../../docs/error-codes-wire.md)** — wire
   stability contract and bump procedure
 
@@ -24,7 +24,7 @@ integration guide see:
 | Treasury       | 600–699  | 13    |
 | Arithmetic     | 700–799  | 4     |
 | Escrow         | 800–899  | 7     |
-| **Total**      |          | **128** |
+| **Total**      |          | **160** |
 
 ## Single source of truth
 

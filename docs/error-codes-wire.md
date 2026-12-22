@@ -38,3 +38,45 @@ codes are reused wherever their semantics already match.
 The package includes a dedicated wire-stability assertion test in `contracts/credence_errors/tests/error_codes_wire.rs`.
 
 > If the numeric value of an existing `ContractError` variant changes, these assertions must fail.
+
+## Renumbered codes
+
+The merge repair assigned unique discriminants to colliding error variants across `ContractError`, `DisputeError`, and `ArbitrationError`. This is a **breaking wire change** for indexers and off-chain clients that decode errors by numeric code.
+
+### `ContractError`
+
+| Variant | Old | New |
+|---------|----:|----:|
+| `ZeroBytes32` | 109 | 127 |
+| `UpgradeAuthorizationAlreadyExists` | 128 | 133 |
+| `ClaimAlreadyProcessed` | 240 | 250 |
+| `ClaimExpired` | 241 | 251 |
+| `ClaimNotFound` | 242 | 252 |
+| `SameLedgerCooldownBlocked` | 242 | 256 |
+| `BondAmountBelowMinimum` | 240 | 257 |
+| `BondAmountExceedsMaximum` | 241 | 258 |
+| `BondDurationTooShort` | 242 | 259 |
+| `BondDurationTooLong` | 243 | 260 |
+| `InvalidRecipient` | 244 | 261 |
+| `UpgradeNotAuthorized` | 240 | 262 |
+| `UpgradeAuthNotActive` | 241 | 263 |
+| `UpgradeAuthExpired` | 242 | 264 |
+| `UpgradeProposalNotPending` | 243 | 265 |
+| `UpgradeProposalAlreadyApproved` | 244 | 266 |
+| `NoFeesToCollect` | 240 | 273 |
+| `LockupAlreadyElapsed` | 241 | 274 |
+
+### `DisputeError`
+
+| Variant | Old | New |
+|---------|----:|----:|
+| `ArbitrationNotResolved` | 4 | 5 |
+| `ArbitrationTied` | 5 | 6 |
+| `ArbitrationNoQuorum` | 6 | 7 |
+
+### `ArbitrationError`
+
+| Variant | Old | New |
+|---------|----:|----:|
+| `AppealWindowClosed` | 19 | 24 |
+| `AlreadyAppealed` | 20 | 25 |
