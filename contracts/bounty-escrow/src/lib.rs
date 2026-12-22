@@ -89,7 +89,7 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
         .unwrap_or(Vec::new(&env));
     let mut results = Vec::new(&env);
     let mut count = 0u32;
-    let capped_limit = effective_limit(limit);
+let capped_limit = effective_limit(limit);
     let len = index.len();
     let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
     let mut i = start.min(len);
@@ -109,6 +109,7 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
             }
         }
         i += 1;
+        scanned += 1;
     }
     results
 }
@@ -123,7 +124,7 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
     let deadline = now.saturating_add(window_seconds);
     let mut results = Vec::new(&env);
     let mut count = 0u32;
-    let capped_limit = effective_limit(limit);
+let capped_limit = effective_limit(limit);
     let len = index.len();
     let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
     let mut i = start.min(len);
@@ -144,6 +145,7 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
             }
         }
         i += 1;
+        scanned += 1;
     }
     results
 }
@@ -157,8 +159,9 @@ pub fn get_depositor_stats(env: Env, depositor: Address, start: u32, limit: u32)
     let mut total_deposited: i128 = 0;
     let mut total_remaining: i128 = 0;
     let mut active_count: u32 = 0;
-    let len = index.len();
     let capped_limit = effective_limit(limit);
+    let len = index.len();
+
     let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
     while i < end {
@@ -1091,5 +1094,66 @@ mod tests {
             25_000
         );
         assert_eq!(agg_page1.active_count + agg_page2.active_count, 250);
+    }
+
+    #[test]
+    fn pagination_limit_u32_max_capped_at_scan_limit() {
+        let f = setup();
+        // Create 250 escrows
+        for _ in 0..250 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        // Each filtering view must return or count at most 200 items (MAX_SCAN_LIMIT)
+        // even when limit = u32::MAX is passed.
+        let high_val = f.client.get_high_value_bounties(&0, &0, &u32::MAX);
+        assert_eq!(high_val.len(), 200);
+
+        let expiring = f.client.query_expiring_bounties(&5_000, &0, &u32::MAX);
+        assert_eq!(expiring.len(), 200);
+
+        let dep_stats = f.client.get_depositor_stats(&f.depositor, &0, &u32::MAX);
+        assert_eq!(dep_stats.active_count, 200);
+
+        // get_aggregate_stats_full_scan is already tested in pagination_limit_larger_than_cap,
+        // but verify it here too.
+        let agg_stats = f.client.get_aggregate_stats_full_scan(&0, &u32::MAX);
+        assert_eq!(agg_stats.active_count, 200);
+    }
+
+    #[test]
+    fn pagination_scan_limit_sparse_match() {
+        let f = setup();
+        // Create 250 escrows:
+        // - first 200 are Released (not active)
+        // - last 50 are Locked (active)
+        for _ in 0..200 {
+            let id = f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+            f.client.release(&f.depositor, &id);
+        }
+        for _ in 0..50 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        // Total 250 items. Filtering views scan from index 0.
+        // They should stop after scanning 200 items (the inactive ones).
+        // Results should be empty because they hit the scan limit before reaching the active items.
+        assert_eq!(f.client.get_high_value_bounties(&0, &0, &u32::MAX).len(), 0);
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &0, &u32::MAX).len(),
+            0
+        );
+
+        // get_depositor_stats also stops after 200 items scanned (via capped end index)
+        let dep_stats = f.client.get_depositor_stats(&f.depositor, &0, &u32::MAX);
+        assert_eq!(dep_stats.active_count, 0);
+
+        // If we start from 200, we should get the 50 active items
+        assert_eq!(
+            f.client.get_high_value_bounties(&0, &200, &u32::MAX).len(),
+            50
+        );
+        let dep_stats_200 = f.client.get_depositor_stats(&f.depositor, &200, &u32::MAX);
+        assert_eq!(dep_stats_200.active_count, 50);
     }
 }
