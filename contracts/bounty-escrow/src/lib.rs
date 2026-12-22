@@ -7,6 +7,8 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, panic_with_error, token, Address, Env, Symbol, Vec,
 };
 
+pub mod pausable;
+
 const DAY_IN_LEDGERS: u32 = 17_280;
 const PERSISTENT_TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
@@ -243,6 +245,16 @@ impl BountyEscrow {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::NextId, &1u64);
+        env.storage().instance().set(&DataKey::Paused, &false);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseSignerCount, &0_u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseThreshold, &0_u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseProposalCounter, &0_u32);
     }
 
     pub fn lock(
@@ -252,6 +264,7 @@ impl BountyEscrow {
         amount: i128,
         expires_at: u64,
     ) -> u64 {
+        pausable::require_not_paused(&env);
         depositor.require_auth();
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
@@ -312,6 +325,7 @@ impl BountyEscrow {
     /// Pays the full remaining balance to the beneficiary. `caller` must be the
     /// escrow's depositor or the contract admin and must authorize the call.
     pub fn release(env: Env, caller: Address, id: u64) {
+        pausable::require_not_paused(&env);
         caller.require_auth();
         let key = DataKey::Escrow(id);
         let mut escrow = load_escrow(&env, &key);
@@ -348,6 +362,7 @@ impl BountyEscrow {
     /// Returns `amount` to the depositor once the escrow has expired. Leaves the
     /// escrow `PartiallyRefunded` until the remaining balance reaches zero.
     pub fn refund(env: Env, id: u64, amount: i128) {
+        // Refund stays available during pauses so depositors can recover expired funds.
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
         }
@@ -429,6 +444,31 @@ impl BountyEscrow {
             .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized))
     }
 
+    pub fn pause(e: Env, caller: Address) -> Option<u32> {
+        pausable::pause(&e, &caller)
+    }
+    pub fn unpause(e: Env, caller: Address) -> Option<u32> {
+        pausable::unpause(&e, &caller)
+    }
+    pub fn is_paused(e: Env) -> bool {
+        pausable::is_paused(&e)
+    }
+    pub fn get_pause_state(e: Env) -> pausable::PauseState {
+        pausable::get_pause_state(&e)
+    }
+    pub fn set_pause_signer(e: Env, admin: Address, signer: Address, enabled: bool) {
+        pausable::set_pause_signer(&e, &admin, &signer, enabled)
+    }
+    pub fn set_pause_threshold(e: Env, admin: Address, threshold: u32) {
+        pausable::set_pause_threshold(&e, &admin, threshold)
+    }
+    pub fn approve_pause_proposal(e: Env, signer: Address, proposal_id: u32) {
+        pausable::approve_pause_proposal(&e, &signer, proposal_id)
+    }
+    pub fn execute_pause_proposal(e: Env, proposal_id: u32) {
+        pausable::execute_pause_proposal(&e, proposal_id)
+    }
+
     pub fn get_pending_admin(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::PendingAdmin)
     }
@@ -500,6 +540,9 @@ mod test_ttl;
 
 #[cfg(test)]
 mod test_admin;
+
+#[cfg(test)]
+mod test_pausable;
 
 #[cfg(test)]
 mod tests {
