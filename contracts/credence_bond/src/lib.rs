@@ -234,6 +234,10 @@ use soroban_sdk::{
 
 pub use soroban_sdk;
 
+/// Unique signature domain for cross-contract replay protection.
+#[allow(dead_code)]
+const SIGNATURE_DOMAIN: &str = "CredenceBond";
+
 /// Identity tier based on bonded amount.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]

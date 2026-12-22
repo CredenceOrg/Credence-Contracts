@@ -23,6 +23,10 @@ const BPS_DENOMINATOR: i128 = 10_000;
 const STORAGE_TTL_EXTEND_TO: u32 = 6_312_000;
 const STORAGE_TTL_THRESHOLD: u32 = STORAGE_TTL_EXTEND_TO / 2;
 
+/// Unique signature domain for cross-contract replay protection.
+#[allow(dead_code)]
+const SIGNATURE_DOMAIN: &str = "FixedDurationBond";
+
 // ─── Storage Key ────────────────────────────────────────────────────────────
 
 #[contracttype]
