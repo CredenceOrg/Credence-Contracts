@@ -97,6 +97,8 @@ pub enum DataKey {
     Approval(u64, Address),
     /// Approval count per proposal (cached for execution check).
     ApprovalCount(u64),
+    /// Approvers tracked per proposal.
+    ProposalApprovers(u64),
     /// Minimum liquidity that must remain in the treasury after a withdrawal.
     MinLiquidity,
     /// The token address managed by the treasury.
