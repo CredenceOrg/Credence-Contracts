@@ -111,6 +111,9 @@ pub enum DataKey {
 /// Hard cap on max_iter for proposal pruning to prevent out-of-gas.
 pub const MAX_ITER_HARD_CAP: u32 = 200;
 
+/// Maximum byte length allowed for proposal descriptions and metadata.
+pub const MAX_DESCRIPTION_LEN: u32 = 256;
+
 /// Default page size for proposal pruning if the caller passes 0.
 pub const DEFAULT_MAX_ITER: u32 = 50;
 
@@ -340,7 +343,19 @@ impl CredenceMultiSig {
         Self::require_signer(&e, &proposer);
 
         if description.len() == 0 {
-            panic_with_error!(&e, ContractError::InvalidPauseAction);
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
+        if description.len() > MAX_DESCRIPTION_LEN {
+            panic_with_error!(&e, ContractError::BytesTooLarge);
+        }
+        if let Some(ref m) = metadata {
+            if m.len() > MAX_DESCRIPTION_LEN {
+                panic_with_error!(&e, ContractError::BytesTooLarge);
+            }
+        }
+        let now = e.ledger().timestamp();
+        if expires_at != 0 && expires_at <= now {
+            panic_with_error!(&e, ContractError::ExpiryInPast);
         }
 
         let op_hash = Self::compute_op_hash(
@@ -371,7 +386,7 @@ impl CredenceMultiSig {
             function_name: function_name.clone(),
             arguments: arguments.clone(),
             description: description.clone(),
-            proposed_at: e.ledger().timestamp(),
+            proposed_at: now,
             proposer: proposer.clone(),
             status: ProposalStatus::Pending,
             expires_at,

@@ -386,7 +386,7 @@ fn test_submit_proposal_non_signer() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #107)")]
+#[should_panic(expected = "Error(Contract, #267)")]
 fn test_submit_proposal_empty_description() {
     let e = Env::default();
     let (client, admin, signers) = setup(&e);
@@ -406,6 +406,207 @@ fn test_submit_proposal_empty_description() {
         &None,
         &BytesN::from_array(&e, &[3; 32]),
     );
+}
+
+#[test]
+fn test_submit_proposal_rejects_past_expiry_and_preserves_counter() {
+    let e = Env::default();
+    e.ledger().set_timestamp(1000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "Valid description");
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &999_u64,
+        &None,
+        &BytesN::from_array(&e, &[10; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::ExpiryInPast.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_rejects_expiry_equal_now_and_preserves_counter() {
+    let e = Env::default();
+    e.ledger().set_timestamp(1000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "Valid description");
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &1000_u64,
+        &None,
+        &BytesN::from_array(&e, &[11; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::ExpiryInPast.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_allows_zero_expiry() {
+    let e = Env::default();
+    e.ledger().set_timestamp(1000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "No expiry proposal");
+
+    let id = client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[12; 32]),
+    );
+    assert_eq!(id, 0);
+    assert_eq!(client.get_proposal_count(), 1);
+    assert_eq!(client.get_proposal(&id).expires_at, 0);
+}
+
+#[test]
+fn test_submit_proposal_description_at_cap_succeeds() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let max_str = std::vec![b'a'; crate::MAX_DESCRIPTION_LEN as usize];
+    let description = String::from_str(&e, core::str::from_utf8(&max_str).unwrap());
+
+    let id = client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[13; 32]),
+    );
+    assert_eq!(id, 0);
+    assert_eq!(client.get_proposal_count(), 1);
+}
+
+#[test]
+fn test_submit_proposal_description_over_cap_rejected_and_preserves_counter() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let over_str = std::vec![b'a'; (crate::MAX_DESCRIPTION_LEN + 1) as usize];
+    let description = String::from_str(&e, core::str::from_utf8(&over_str).unwrap());
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[14; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::BytesTooLarge.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_metadata_over_cap_rejected_and_preserves_counter() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "Valid description");
+    let over_str = std::vec![b'm'; (crate::MAX_DESCRIPTION_LEN + 1) as usize];
+    let metadata = Some(String::from_str(
+        &e,
+        core::str::from_utf8(&over_str).unwrap(),
+    ));
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &metadata,
+        &BytesN::from_array(&e, &[15; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::BytesTooLarge.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_empty_description_preserves_counter() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "");
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[16; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(
+            credence_errors::ContractError::ParameterOutOfBounds.into()
+        ))
+    );
+    assert_eq!(client.get_proposal_count(), before);
 }
 
 #[test]
