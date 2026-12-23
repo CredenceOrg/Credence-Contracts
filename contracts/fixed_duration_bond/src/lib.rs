@@ -38,6 +38,7 @@ pub enum DataKey {
     FeeConfig,
     PenaltyConfig,
     AccumulatedFees,
+    PendingAdmin,
 }
 
 // ─── Configuration Types ────────────────────────────────────────────────────
@@ -478,7 +479,12 @@ impl FixedDurationBond {
             .map(|cfg| (cfg.treasury, cfg.base_penalty_bps))
     }
 
-    pub fn transfer_admin(e: Env, new_admin: Address) {
+    /// Propose a new admin. The current admin calls this; control does not
+    /// move until the pending admin calls `accept_admin`.
+    ///
+    /// Replaces the old one-step `transfer_admin`. Both `transfer_admin` and
+    /// `Governable::set_admin` now delegate here.
+    pub fn propose_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
         let admin: Address = e
             .storage()
@@ -487,12 +493,89 @@ impl FixedDurationBond {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         admin.require_auth();
 
-        e.storage().instance().set(&DataKey::Admin, &new_admin);
+        if new_admin == admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+        if new_admin == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidAdminAddress);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+
+        e.events().publish(
+            (soroban_sdk::Symbol::new(&e, "admin_proposed"),),
+            (admin, new_admin),
+        );
+    }
+
+    /// Accept a pending admin proposal. Must be called by the pending admin.
+    ///
+    /// On success the pending admin becomes the active admin, the
+    /// `PendingAdmin` key is cleared, and an `admin_transferred` event is
+    /// emitted.
+    pub fn accept_admin(e: Env) {
+        bump_instance_ttl(&e);
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+        pending.require_auth();
+
+        let current_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+
+        e.storage().instance().set(&DataKey::Admin, &pending);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
 
         e.events().publish(
             (soroban_sdk::Symbol::new(&e, "admin_transferred"),),
-            (admin, new_admin),
+            (current_admin, pending),
         );
+    }
+
+    /// Cancel an outstanding admin proposal. Must be called by the current admin.
+    ///
+    /// Panics with `NoPendingAdmin` if no proposal is active.
+    pub fn cancel_admin_proposal(e: Env) {
+        bump_instance_ttl(&e);
+        let admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        admin.require_auth();
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (soroban_sdk::Symbol::new(&e, "admin_proposal_cancelled"),),
+            (admin, pending),
+        );
+    }
+
+    /// Return the pending admin candidate, or `None` if no proposal is active.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Kept for backward compatibility. Now creates a proposal instead of
+    /// transferring immediately. The new admin must call `accept_admin` to
+    /// complete the handover.
+    pub fn transfer_admin(e: Env, new_admin: Address) {
+        Self::propose_admin(e, new_admin);
     }
 }
 
@@ -506,9 +589,11 @@ impl interfaces::governable::Governable for FixedDurationBond {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized))
     }
 
+    /// Creates a proposal instead of transferring immediately. The new admin
+    /// must call `accept_admin` to complete the handover.
     fn set_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
-        Self::transfer_admin(e, new_admin);
+        Self::propose_admin(e, new_admin);
     }
 }
 
@@ -1577,28 +1662,178 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // Admin transfer
+    // Two-step admin transfer tests
     // ═══════════════════════════════════════════════════════════════════════════
 
+    /// Happy path: propose then accept transfers admin correctly.
     #[test]
-    fn test_transfer_admin_updates_admin() {
+    fn test_two_step_admin_happy_path() {
         let (e, admin, _token, client) = setup();
         let new_admin = Address::generate(&e);
-        client.transfer_admin(&new_admin);
+
+        // Before proposal, pending admin is None.
+        assert_eq!(client.get_pending_admin(), None);
+
+        // Propose.
+        client.propose_admin(&new_admin);
+        assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+        // Admin has NOT changed yet.
+        assert_eq!(client.get_admin(), admin);
+
+        // Accept.
+        client.accept_admin();
         assert_eq!(client.get_admin(), new_admin);
-        // Old admin no longer authorized.
-        let treasury = Address::generate(&e);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.set_penalty_config(&admin, &treasury, &100_u32);
-        }));
-        assert!(result.is_err());
+        // Pending slot cleared.
+        assert_eq!(client.get_pending_admin(), None);
     }
 
+    /// transfer_admin (backward-compat shim) also creates a proposal, not an
+    /// immediate transfer.
     #[test]
-    fn test_set_admin_via_governable() {
+    fn test_transfer_admin_creates_proposal_not_immediate_transfer() {
+        let (e, admin, _token, client) = setup();
+        let new_admin = Address::generate(&e);
+
+        client.transfer_admin(&new_admin);
+
+        // Admin has NOT changed — proposal only.
+        assert_eq!(client.get_admin(), admin);
+        assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+        // Complete the transfer.
+        client.accept_admin();
+        assert_eq!(client.get_admin(), new_admin);
+    }
+
+    /// set_admin via Governable also creates a proposal only.
+    #[test]
+    fn test_set_admin_via_governable_creates_proposal() {
+        let (e, admin, _token, client) = setup();
+        let new_admin = Address::generate(&e);
+
+        client.set_admin(&new_admin);
+
+        // Admin has NOT changed — proposal only.
+        assert_eq!(client.get_admin(), admin);
+        assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+        client.accept_admin();
+        assert_eq!(client.get_admin(), new_admin);
+    }
+
+    /// Wrong acceptor is rejected: a stranger cannot accept the proposal.
+    #[test]
+    fn test_wrong_acceptor_cannot_accept() {
         let (e, _admin, _token, client) = setup();
         let new_admin = Address::generate(&e);
+        let stranger = Address::generate(&e);
+
+        client.propose_admin(&new_admin);
+
+        // Temporarily switch mock auths so only `stranger` is authorized.
+        e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &stranger,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "accept_admin",
+                args: soroban_sdk::vec![&e].into(),
+                sub_invokes: &[],
+            },
+        }]);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.accept_admin();
+        }));
+        assert!(result.is_err(), "stranger should not be able to accept");
+    }
+
+    /// Cancel clears the pending proposal and prevents the old pending admin
+    /// from accepting afterward.
+    #[test]
+    fn test_cancel_admin_proposal() {
+        let (e, _admin, _token, client) = setup();
+        let new_admin = Address::generate(&e);
+
+        client.propose_admin(&new_admin);
+        assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+        client.cancel_admin_proposal();
+        assert_eq!(client.get_pending_admin(), None);
+
+        // Trying to accept after cancel panics (NoPendingAdmin).
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.accept_admin();
+        }));
+        assert!(result.is_err(), "accept after cancel must fail");
+    }
+
+    /// Proposing the current admin as new admin is rejected with AdminUnchanged.
+    #[test]
+    #[should_panic(expected = "HostError: Error(Contract, #111)")]
+    fn test_propose_current_admin_rejected() {
+        let (e, admin, _token, client) = setup();
+        client.propose_admin(&admin);
+    }
+
+    /// The old admin retains set_fee_config access up until acceptance.
+    #[test]
+    fn test_old_admin_retains_access_before_acceptance() {
+        let (e, admin, _token, client) = setup();
+        let new_admin = Address::generate(&e);
+        let treasury = Address::generate(&e);
+
+        client.propose_admin(&new_admin);
+
+        // Old admin can still configure fees — no transfer yet.
+        client.set_fee_config(&admin, &treasury, &100_u32);
+        assert_eq!(client.get_fee_config(), Some((treasury, 100_u32)));
+    }
+
+    /// After acceptance the old admin can no longer call set_fee_config.
+    #[test]
+    fn test_old_admin_loses_access_after_acceptance() {
+        let (e, admin, _token, client) = setup();
+        let new_admin = Address::generate(&e);
+        let treasury = Address::generate(&e);
+
+        client.propose_admin(&new_admin);
+        client.accept_admin();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.set_fee_config(&admin, &treasury, &100_u32);
+        }));
+        assert!(
+            result.is_err(),
+            "old admin must not be able to set fee config after handover"
+        );
+    }
+
+    /// accept_admin panics with NoPendingAdmin when no proposal is active.
+    #[test]
+    #[should_panic(expected = "HostError: Error(Contract, #115)")]
+    fn test_accept_admin_no_proposal_panics() {
+        let (_e, _admin, _token, client) = setup();
+        client.accept_admin();
+    }
+
+    /// cancel_admin_proposal panics with NoPendingAdmin when no proposal is active.
+    #[test]
+    #[should_panic(expected = "HostError: Error(Contract, #115)")]
+    fn test_cancel_no_proposal_panics() {
+        let (_e, _admin, _token, client) = setup();
+        client.cancel_admin_proposal();
+    }
+
+    /// governable round-trip: propose + accept via set_admin / get_admin.
+    #[test]
+    fn governable_roundtrip() {
+        let (e, _admin, _token, client) = setup();
+        let new_admin = Address::generate(&e);
+
         client.set_admin(&new_admin);
+        // Admin not yet transferred.
+        assert_ne!(client.get_admin(), new_admin);
+
+        client.accept_admin();
         assert_eq!(client.get_admin(), new_admin);
     }
 
@@ -1761,16 +1996,6 @@ mod tests {
             err,
             soroban_sdk::Error::from_contract_error(ContractError::NotAdmin as u32)
         );
-    }
-
-    /// `set_admin`/`get_admin` round-trip through the Governable impl.
-    #[test]
-    fn governable_roundtrip() {
-        let (e, _admin, _token, client) = setup();
-        let new_admin = Address::generate(&e);
-
-        client.set_admin(&new_admin);
-        assert_eq!(client.get_admin(), new_admin);
     }
 
     /// `get_fee_config` returns `None` before configuration and reflects updates after `set_fee_config`.
