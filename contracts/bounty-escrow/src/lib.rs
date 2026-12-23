@@ -14,6 +14,10 @@ const PERSISTENT_TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
 const MAX_SCAN_LIMIT: u32 = 200;
 
+fn effective_limit(limit: u32) -> u32 {
+    limit.min(MAX_SCAN_LIMIT)
+}
+
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -85,9 +89,11 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
         .unwrap_or(Vec::new(&env));
     let mut results = Vec::new(&env);
     let mut count = 0u32;
+    let capped_limit = effective_limit(limit);
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
+    let mut i = start.min(len);
+    while i < scan_end && count < capped_limit {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -117,9 +123,11 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
     let deadline = now.saturating_add(window_seconds);
     let mut results = Vec::new(&env);
     let mut count = 0u32;
+    let capped_limit = effective_limit(limit);
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
+    let mut i = start.min(len);
+    while i < scan_end && count < capped_limit {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -150,7 +158,8 @@ pub fn get_depositor_stats(env: Env, depositor: Address, start: u32, limit: u32)
     let mut total_remaining: i128 = 0;
     let mut active_count: u32 = 0;
     let len = index.len();
-    let end = start.saturating_add(limit).min(len);
+    let capped_limit = effective_limit(limit);
+    let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
     while i < end {
         let bounty_id = index.get(i).unwrap();
@@ -186,7 +195,7 @@ pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> Aggreg
     let mut total_value_locked: i128 = 0;
     let mut total_original_amount: i128 = 0;
     let mut active_count: u32 = 0;
-    let capped_limit = limit.min(MAX_SCAN_LIMIT);
+    let capped_limit = effective_limit(limit);
     let len = index.len();
     let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
@@ -411,10 +420,14 @@ impl BountyEscrow {
         escrow
     }
 
+    /// Returns up to `limit` matching bounty IDs, with `limit` capped at
+    /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u32) -> Vec<u64> {
         get_high_value_bounties(env, min_amount, start, limit)
     }
 
+    /// Returns up to `limit` expiring bounty IDs, with `limit` capped at
+    /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn query_expiring_bounties(
         env: Env,
         window_seconds: u64,
@@ -424,6 +437,8 @@ impl BountyEscrow {
         query_expiring_bounties(env, window_seconds, start, limit)
     }
 
+    /// Aggregates depositor stats over up to `limit` index entries, with
+    /// `limit` capped at `MAX_SCAN_LIMIT` (200).
     pub fn get_depositor_stats(
         env: Env,
         depositor: Address,
@@ -433,6 +448,8 @@ impl BountyEscrow {
         get_depositor_stats(env, depositor, start, limit)
     }
 
+    /// Aggregates stats over up to `limit` index entries, with `limit` capped
+    /// at `MAX_SCAN_LIMIT` (200).
     pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> AggregateStats {
         get_aggregate_stats_full_scan(env, start, limit)
     }
@@ -868,6 +885,74 @@ mod tests {
         assert_eq!(agg_max.active_count, 200);
         assert_eq!(agg_max.total_original_amount, 20_000);
         assert_eq!(agg_max.total_value_locked, 20_000);
+    }
+
+    #[test]
+    fn pagination_u32_max_capped_on_all_views() {
+        let f = setup();
+        for _ in 0..250 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&0, &0, &u32::MAX).len(),
+            200
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &0, &u32::MAX)
+                .len(),
+            200
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        let stats = f.client.get_depositor_stats(&f.depositor, &0, &u32::MAX);
+        assert_eq!(stats.active_count, 200);
+        assert_eq!(stats.total_deposited, 20_000);
+        assert_eq!(stats.total_remaining, 20_000);
+    }
+
+    #[test]
+    fn pagination_sparse_filters_stop_after_max_scan() {
+        let f = setup();
+        for _ in 0..200 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &9_000);
+        }
+        for _ in 0..50 {
+            f.client.lock(&f.depositor, &f.beneficiary, &1_000, &3_000);
+        }
+
+        // Matching entries exist only after the first MAX_SCAN_LIMIT slots.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&1_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+
+        // The same data is still reachable by starting at the next slot.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .get_high_value_bounties(&1_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
     }
 
     #[test]
