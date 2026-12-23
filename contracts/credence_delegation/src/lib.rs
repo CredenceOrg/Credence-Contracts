@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
 use credence_errors::ContractError;
+use interfaces::governable::Governable;
 use soroban_sdk::panic_with_error;
 use soroban_sdk::{
     contract, contractimpl, contracttype, Address, Env, String, Symbol, TryFromVal, Val, Vec,
@@ -214,6 +215,8 @@ pub enum DataKey {
     OwnerDelegationCount(Address),
     /// Dense per-owner index entry: maps (owner, idx) to `(delegate, delegation_type)`.
     OwnerDelegationAt(Address, u32),
+    /// Admin candidate awaiting acceptance of a two-step admin transfer.
+    PendingAdmin,
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +314,77 @@ impl CredenceDelegation {
         e.storage()
             .instance()
             .set(&DataKey::PauseProposalCounter, &0_u64);
+    }
+
+    /// Propose a new admin. The current admin remains active until the
+    /// proposed admin accepts the transfer.
+    pub fn propose_admin(e: Env, current_admin: Address, new_admin: Address) {
+        bump_instance_ttl(&e);
+        current_admin.require_auth();
+        Self::require_admin(&e, &current_admin);
+
+        if new_admin == current_admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposed"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    /// Accept the pending admin proposal. The proposed address must
+    /// authenticate this call.
+    pub fn accept_admin(e: Env, new_admin: Address) {
+        bump_instance_ttl(&e);
+        let pending_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+        new_admin.require_auth();
+        if new_admin != pending_admin {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        let current_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        e.storage().instance().set(&DataKey::Admin, &new_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        e.events().publish(
+            (Symbol::new(&e, "admin_transferred"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    /// Cancel an outstanding admin transfer proposal.
+    pub fn cancel_admin_proposal(e: Env, current_admin: Address) {
+        bump_instance_ttl(&e);
+        current_admin.require_auth();
+        Self::require_admin(&e, &current_admin);
+        let pending_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (current_admin, pending_admin),
+        );
+    }
+
+    /// Return the pending admin candidate, if a transfer is in progress.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     // -----------------------------------------------------------------------
@@ -1373,8 +1447,31 @@ impl CredenceDelegation {
     }
 }
 
+#[contractimpl]
+impl Governable for CredenceDelegation {
+    fn get_admin(e: Env) -> Address {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized))
+    }
+
+    fn set_admin(e: Env, new_admin: Address) {
+        let current_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        Self::propose_admin(e, current_admin, new_admin);
+    }
+}
+
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_admin_transfer;
 
 #[cfg(test)]
 mod test_pausable;

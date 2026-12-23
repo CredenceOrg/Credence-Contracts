@@ -88,6 +88,24 @@ The aggregated read-only view returned by `get_pause_proposal_state`.
 Sets the contract administrator. 
 * **Guard**: Panics with `"already initialized"` if called more than once.
 
+## Admin Transfer
+
+Admin rotation uses a two-step proposal and acceptance flow:
+
+- `propose_admin(current_admin, new_admin)` requires the current admin's
+  authorization and records a pending candidate. The current admin remains
+  active until acceptance.
+- `accept_admin(new_admin)` requires authorization from the pending address,
+  transfers administration, and clears the pending proposal.
+- `cancel_admin_proposal(current_admin)` lets the current admin cancel an
+  outstanding proposal.
+- `get_admin()` and `get_pending_admin()` expose the active and pending
+  addresses.
+
+The contract implements `interfaces::governable::Governable`. Its
+`set_admin(new_admin)` method creates a proposal; it does not transfer
+administration immediately.
+
 ---
 
 ## Delegation Workflows
