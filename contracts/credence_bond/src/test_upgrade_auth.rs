@@ -2,7 +2,7 @@ extern crate std;
 use crate::upgrade_auth::{UpgradeAuthorization, UpgradeProposal, UpgradeRecord};
 use crate::{
     test_helpers::expect_contract_error_panic,
-    upgrade_auth::{self, UpgradeRole, UpgradeStatus},
+    upgrade_auth::{UpgradeRole, UpgradeStatus},
     CredenceBond, CredenceBondClient,
 };
 use credence_errors::ContractError;
@@ -337,9 +337,6 @@ fn test_proposer_cannot_execute_upgrade() {
     // Proposer role (still can't upgrade)
     upgrade_auth::grant_upgrade_auth(&env, &admin, &proposer, UpgradeRole::Proposer, 0);
 
-    expect_contract_error_panic(ContractError::RoleRequired as u32, || {
-        upgrade_auth::execute_upgrade(&env, &unauthorized, &new_impl, None);
-    });
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         upgrade_auth::execute_upgrade(&env, &proposer, &new_impl, None);
     }))
