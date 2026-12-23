@@ -268,10 +268,16 @@ fn test_admin_success_on_all_privileged_entrypoints() {
     let entry = client.get_bond_contract(&identity);
     assert!(entry.active);
 
-    // transfer_admin (admin)
+    // transfer_admin (admin) starts a two-step proposal; accept to complete
     let new_admin = Address::generate(&env);
     client.transfer_admin(&new_admin);
+    // Admin has NOT changed yet — proposal is pending
+    assert_eq!(client.get_admin(), _admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    // new_admin accepts to complete the handover
+    client.accept_admin();
     assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(client.get_pending_admin(), None);
 
     // set_bond_code_hash (admin)
     let hash = soroban_sdk::Bytes::from_array(&env, &[1u8; 32]);
