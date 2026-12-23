@@ -32,6 +32,7 @@ pub mod invariants;
 pub mod iter_chunks;
 mod leverage;
 mod lifecycle;
+pub mod liquidation_scanner;
 mod math;
 mod migration;
 mod nonce;
@@ -152,6 +153,12 @@ mod test_slashing_boundary_recovery;
 /// Tests for the bounded claim expiry sweep (permissionless keeper).
 #[cfg(test)]
 mod test_claim_expiry_sweep;
+/// Rounding regressions for liquidation candidate classification.
+#[cfg(test)]
+mod test_liquidation_rounding;
+/// Tests for bounded liquidation candidate scans.
+#[cfg(test)]
+mod test_liquidation_scanner;
 
 /// Boundary-case coverage for `safe_token.rs` (issue #1346).
 #[cfg(test)]
@@ -1148,6 +1155,7 @@ impl CredenceBond {
         }
         let key = DataKey::Bond(identity.clone());
         e.storage().instance().set(&key, &bond);
+        liquidation_scanner::register_bond_holder(&e, &identity);
         bump_instance_ttl(&e);
         events::emit_bond_created(&e, &identity, amount, duration, is_rolling);
         events::emit_bond_created_v2(&e, &identity, amount, duration, is_rolling, bond.bond_start);
@@ -1196,6 +1204,39 @@ impl CredenceBond {
         migration::migrate_v1_to_v2(&e, &identity);
         let bond: IdentityBond = guards::load_bond(&e, &identity);
         bond
+    }
+
+    /// Scan a bounded page for bonds eligible for liquidation.
+    ///
+    /// The keeper must authorize each page. `generation` must match the value
+    /// returned by the first page for all continuation pages; registry changes
+    /// invalidate the current pass. The requested `limit` is capped at
+    /// `liquidation_scanner::MAX_ITER_HARD_CAP`.
+    pub fn scan_liquidation_candidates(
+        e: Env,
+        keeper: Address,
+        cursor: u32,
+        limit: u32,
+        generation: u32,
+    ) -> liquidation_scanner::ScanResult {
+        liquidation_scanner::scan_liquidation_candidates(
+            &e,
+            &keeper,
+            cursor,
+            limit,
+            math::BPS_DENOMINATOR as u32,
+            generation,
+        )
+    }
+
+    /// Return the stored continuation cursor for a keeper.
+    pub fn get_keeper_cursor(e: Env, keeper: Address) -> u32 {
+        liquidation_scanner::get_keeper_cursor(&e, &keeper)
+    }
+
+    /// Return the number of active holders in the liquidation registry.
+    pub fn get_bond_holder_count(e: Env) -> u32 {
+        liquidation_scanner::get_registry_size(&e)
     }
 
     /// Add a weighted attestation for a subject.
@@ -2136,6 +2177,7 @@ impl CredenceBond {
         tiered_bond::emit_tier_change_if_needed(&e, &bond.identity, old_tier, new_tier.clone());
 
         e.storage().instance().set(&key, &bond);
+        liquidation_scanner::register_bond_holder(&e, &identity);
         bump_instance_ttl(&e);
 
         events::emit_bond_increased(&e, &bond.identity, amount, bond.bonded_amount);
@@ -2298,6 +2340,7 @@ impl CredenceBond {
             notice_period_duration: bond.notice_period_duration,
         };
         e.storage().instance().set(&bond_key, &updated);
+        liquidation_scanner::deregister_bond_holder(&e, &identity);
         bump_instance_ttl(&e);
         invariants::assert_self_consistent(&e);
 
@@ -2926,6 +2969,7 @@ impl CredenceBond {
         e.storage()
             .instance()
             .set(&DataKey::Liquidated(bond.identity.clone()), &true);
+        liquidation_scanner::deregister_bond_holder(&e, &bond.identity);
         bump_instance_ttl(&e);
         invariants::assert_self_consistent(&e);
 

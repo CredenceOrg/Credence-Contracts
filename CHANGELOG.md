@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Bounded bond liquidation scans** (`credence_bond`): Exposed keeper pagination over registered bond holders with generation-checked cursors, lifecycle registry maintenance, and scan-budget coverage (closes #1925).
 - **DataKey fingerprint snapshots**: Added pinned XDR fingerprints for every `DataKey` variant in `credence_registry`, `credence_treasury`, `timelock`, `credence_multisig`, `fixed_duration_bond`, and `bounty-escrow` so storage-key changes cannot silently orphan ledger entries (closes #1758).
 - **Dispute-resolution event schema tests**: Pin the topic order and data types for `created`, `resolved`, and `closed`, and verify failed transitions emit no events (closes #1746).
 - **Dispute-resolution pause controls**: Added admin-configured pause administration with signer-threshold proposals; `create_dispute`, `resolve`, and `close` now reject writes while paused, while reads remain available (closes #1747).
