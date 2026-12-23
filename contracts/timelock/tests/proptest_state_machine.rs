@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use timelock::{
     min_delay_seconds, OperationStatus, TimelockContract, TimelockContractClient,
     GRACE_PERIOD,
+    min_delay_seconds, OperationStatus, TimelockContract, TimelockContractClient, GRACE_PERIOD,
 };
 
 /// Actions that can be performed in the timelock state machine.
