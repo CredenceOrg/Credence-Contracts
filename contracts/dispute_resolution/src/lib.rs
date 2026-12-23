@@ -145,6 +145,8 @@ impl DisputeResolutionContract {
             env.panic_with_error(ContractError::AlreadyInitialized);
         }
 
+        admin.require_auth();
+
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Paused, &false);
         env.storage()
