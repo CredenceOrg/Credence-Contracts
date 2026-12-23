@@ -15,7 +15,7 @@ For the full call-bound lifecycle, hash pre-image specification, state machine, 
 | `initialize(admin)` | Admin | Stores the timelock admin for the deployment. Must be called once. |
 | `queue_call(proposer, target, func, args, salt, delay) -> u64` | Admin | Queues a call-bound operation; computes `op_hash` via `hash_call` and stores the call in persistent storage. |
 | `queue_operation(proposer, op_hash, delay) -> u64` | Admin | Legacy hash-only variant; records an `eta` and expiry without binding a contract call. |
-| `hash_call(target, func, args, salt) -> BytesN<32>` | None | Public view function that computes `sha256(xdr(timelock_address) \|\| xdr(target) \|\| xdr(func) \|\| xdr(args) \|\| xdr(salt))`. |
+| `hash_call(target, func, args, salt) -> BytesN<32>` | None | Public view function that computes `sha256(xdr(network_id) \|\| xdr(timelock_address) \|\| xdr(target) \|\| xdr(func) \|\| xdr(args) \|\| xdr(salt))`. |
 | `execute_operation(op_id)` | Public | Executes a pending operation once `eta <= now <= expires_at`; invokes `(target, func, args)` for call-bound operations. |
 | `cancel_operation(admin, op_id)` | Admin | Cancels a pending operation before execution. |
 | `get_operation(op_id) -> Option<QueuedOperation>` | None | Read-only helper for retrieving queued operation metadata. |

@@ -562,3 +562,96 @@ The transfer uses `token_integration::transfer_from_contract`, which includes th
 - [Security Analysis](../SECURITY_ANALYSIS.md)
 - [Contract Tests](../contracts/credence_bond/src/test_slashing.rs)
 - [Slashing Module](../contracts/credence_bond/src/slashing.rs)
+
+## Evidence Storage (Issue #1926)
+
+### Overview
+
+Evidence can be submitted and stored on-chain to provide auditable proof supporting slash decisions. Evidence is keyed by proposal ID (typically the slash ID) and can be queried with pagination.
+
+### Endpoints
+
+#### submit_evidence(submitter, proposal_id, hash, hash_type, description) → u64
+
+Submits evidence for a slash proposal.
+
+**Arguments:**
+- `submitter: Address` — Authority submitting evidence (must have auth)
+- `proposal_id: u64` — ID of the slash proposal (typically slash ID)
+- `hash: String` — Content hash (IPFS CID, SHA-256, etc., max 128 bytes)
+- `hash_type: EvidenceType` — Type of hash (IPFS, SHA256, Other)
+- `description: Option<String>` — Optional description (max 500 chars)
+
+**Returns:**
+- Evidence ID (u64) for reference
+
+**Panics:**
+- If hash is empty
+- If hash exceeds 128 bytes
+- If hash already exists (prevents duplicates)
+- If description exceeds 500 characters
+
+#### get_evidence(evidence_id) → Evidence
+
+Retrieves a single evidence record by ID.
+
+#### get_proposal_evidence(proposal_id) → Vec<u64>
+
+Returns all evidence IDs for a proposal (not paginated—use `get_slash_evidence` for large result sets).
+
+#### get_slash_evidence(proposal_id, start, limit) → Vec<Evidence>
+
+Paginated retrieval of full evidence records for a proposal.
+
+**Arguments:**
+- `proposal_id: u64` — Slash proposal ID
+- `start: u32` — Starting index (0-based)
+- `limit: u32` — Maximum records (clamped to MAX_QUERY_LIMIT)
+
+**Returns:**
+- Vec of Evidence records (at most `limit` entries)
+
+#### evidence_hash_exists(hash) → bool
+
+Checks if a hash has been submitted (prevents duplicates).
+
+#### get_evidence_count() → u64
+
+Total number of evidence records in the system.
+
+#### get_proposal_evidence_details(proposal_id) → Vec<Evidence>
+
+Convenience function—returns all evidence records for a proposal (all at once, not paginated).
+
+### Evidence Type
+
+```rust
+pub enum EvidenceType {
+    IPFS,     // IPFS content identifier (CID)
+    SHA256,   // SHA-256 hash
+    Other,    // Other hash type
+}
+```
+
+### Evidence Record
+
+```rust
+pub struct Evidence {
+    pub id: u64,                           // Unique evidence ID
+    pub proposal_id: u64,                  // Associated slash proposal/ID
+    pub hash: String,                      // Content hash
+    pub hash_type: EvidenceType,           // Type of hash
+    pub description: Option<String>,       // Optional metadata
+    pub submitted_by: Address,             // Submitter address
+    pub submitted_at: u64,                 // Submission timestamp
+}
+```
+
+### Best Practices
+
+1. **Use IPFS for large documents** — Submit hash of full document, store content on IPFS
+2. **Paginate large result sets** — Use `get_slash_evidence` with pagination for identities with many evidence items
+3. **Keep hashes unique** — System rejects duplicate hashes; ensure different evidence uses different hashes
+4. **Document evidence type** — Use description field to explain why evidence supports the slash
+
+
