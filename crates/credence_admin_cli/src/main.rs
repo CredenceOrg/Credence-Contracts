@@ -70,13 +70,12 @@ struct Cli {
     command: Commands,
 }
 
-#[derive(Debug, Subcommand)]
 /// Maximum basis-points value accepted on-chain (100%).
 const MAX_BPS: i64 = 10_000;
 /// Maximum attestation weight cap accepted on-chain (`MAX_ATTESTATION_WEIGHT`).
 const MAX_WEIGHT: i64 = 1_000_000;
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Commands {
     /// Set early-exit penalty configuration on a credence_bond contract.
     ///
@@ -213,6 +212,123 @@ enum Commands {
         #[arg(long)]
         caller: String,
     },
+
+    // ── fixed_duration_bond admin subcommands ───────────────────────────
+
+    /// Set the bond-creation fee configuration on a fixed_duration_bond contract.
+    ///
+    /// Maps to: set_fee_config(admin, treasury, fee_bps)
+    FixedBondSetFeeConfig {
+        /// Admin Stellar address (G…).
+        #[arg(long)]
+        admin: String,
+        /// Treasury Stellar address (G…) that receives creation fees.
+        #[arg(long)]
+        treasury: String,
+        /// Fee in basis points (0–10 000). 0 disables the creation fee.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=MAX_BPS))]
+        fee_bps: u32,
+    },
+
+    /// Set the early-exit penalty configuration on a fixed_duration_bond contract.
+    ///
+    /// Maps to: set_penalty_config(admin, treasury, base_penalty_bps)
+    FixedBondSetPenaltyConfig {
+        /// Admin Stellar address (G…).
+        #[arg(long)]
+        admin: String,
+        /// Treasury Stellar address (G…) that receives early-exit penalties.
+        #[arg(long)]
+        treasury: String,
+        /// Base penalty in basis points (0–10 000). 0 disables early exit.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=MAX_BPS))]
+        base_penalty_bps: u32,
+    },
+
+    /// Collect accumulated creation fees on a fixed_duration_bond contract.
+    ///
+    /// Maps to: collect_fees(admin, recipient)
+    FixedBondCollectFees {
+        /// Admin Stellar address (G…).
+        #[arg(long)]
+        admin: String,
+        /// Recipient Stellar address (G…) for the collected fees.
+        #[arg(long)]
+        recipient: String,
+    },
+
+    /// Transfer admin authority on a fixed_duration_bond contract.
+    ///
+    /// Maps to: transfer_admin(new_admin)
+    FixedBondTransferAdmin {
+        /// New admin Stellar address (G…).
+        #[arg(long)]
+        new_admin: String,
+    },
+
+    // ── credence_delegation admin subcommands ───────────────────────────
+
+    /// Register a verifier contract for a signature scheme on a credence_delegation contract.
+    ///
+    /// Maps to: register_verifier(admin, scheme, verifier_id)
+    ///
+    /// Schemes: 0 = Ed25519, 1 = Secp256r1, 2 = MLDSA44.
+    DelegationRegisterVerifier {
+        /// Admin Stellar address (G…).
+        #[arg(long)]
+        admin: String,
+        /// Signature scheme index (0 = Ed25519, 1 = Secp256r1, 2 = MLDSA44).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=2))]
+        scheme: u32,
+        /// Verifier contract address (C…).
+        #[arg(long)]
+        verifier_id: String,
+    },
+
+    /// Set the pause threshold on a credence_delegation contract.
+    ///
+    /// Maps to: set_pause_threshold(admin, threshold)
+    DelegationSetPauseThreshold {
+        /// Admin Stellar address (G…).
+        #[arg(long)]
+        admin: String,
+        /// Minimum number of approvals required to execute a pause proposal.
+        #[arg(long)]
+        threshold: u32,
+    },
+
+    /// Set the revocation grace period on a credence_delegation contract.
+    ///
+    /// Maps to: set_revocation_grace_period(admin, grace_seconds)
+    DelegationSetRevocationGracePeriod {
+        /// Admin Stellar address (G…).
+        #[arg(long)]
+        admin: String,
+        /// Post-expiry grace window in seconds. 0 restores legacy hard-cliff behaviour.
+        #[arg(long)]
+        grace_seconds: u64,
+    },
+
+    /// Approve a pending pause proposal on a credence_delegation contract.
+    ///
+    /// Maps to: approve_pause_proposal(signer, proposal_id)
+    DelegationApprovePauseProposal {
+        /// Pause-signer Stellar address (G…).
+        #[arg(long)]
+        signer: String,
+        /// Proposal ID to approve.
+        #[arg(long)]
+        proposal_id: u64,
+    },
+
+    /// Execute a pause proposal that has reached threshold on a credence_delegation contract.
+    ///
+    /// Maps to: execute_pause_proposal(proposal_id)
+    DelegationExecutePauseProposal {
+        /// Proposal ID to execute.
+        #[arg(long)]
+        proposal_id: u64,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +415,62 @@ fn main() -> Result<()> {
         Commands::ArbitrationPause { caller } => {
             let args = build_caller_args(caller)?;
             run(&cli, contract_id, "pause", args)
+        }
+        Commands::FixedBondSetFeeConfig {
+            admin,
+            treasury,
+            fee_bps,
+        } => {
+            let args = build_fixed_bond_set_fee_config_args(admin, treasury, *fee_bps)?;
+            run(&cli, contract_id, "set_fee_config", args)
+        }
+        Commands::FixedBondSetPenaltyConfig {
+            admin,
+            treasury,
+            base_penalty_bps,
+        } => {
+            let args =
+                build_fixed_bond_set_penalty_config_args(admin, treasury, *base_penalty_bps)?;
+            run(&cli, contract_id, "set_penalty_config", args)
+        }
+        Commands::FixedBondCollectFees { admin, recipient } => {
+            let args = build_fixed_bond_collect_fees_args(admin, recipient)?;
+            run(&cli, contract_id, "collect_fees", args)
+        }
+        Commands::FixedBondTransferAdmin { new_admin } => {
+            let args = build_fixed_bond_transfer_admin_args(new_admin)?;
+            run(&cli, contract_id, "transfer_admin", args)
+        }
+        Commands::DelegationRegisterVerifier {
+            admin,
+            scheme,
+            verifier_id,
+        } => {
+            let args = build_delegation_register_verifier_args(admin, *scheme, verifier_id)?;
+            run(&cli, contract_id, "register_verifier", args)
+        }
+        Commands::DelegationSetPauseThreshold { admin, threshold } => {
+            let args = build_delegation_set_pause_threshold_args(admin, *threshold)?;
+            run(&cli, contract_id, "set_pause_threshold", args)
+        }
+        Commands::DelegationSetRevocationGracePeriod {
+            admin,
+            grace_seconds,
+        } => {
+            let args =
+                build_delegation_set_revocation_grace_period_args(admin, *grace_seconds)?;
+            run(&cli, contract_id, "set_revocation_grace_period", args)
+        }
+        Commands::DelegationApprovePauseProposal {
+            signer,
+            proposal_id,
+        } => {
+            let args = build_delegation_approve_pause_proposal_args(signer, *proposal_id)?;
+            run(&cli, contract_id, "approve_pause_proposal", args)
+        }
+        Commands::DelegationExecutePauseProposal { proposal_id } => {
+            let args = build_delegation_execute_pause_proposal_args(*proposal_id)?;
+            run(&cli, contract_id, "execute_pause_proposal", args)
         }
     }
 }
@@ -396,6 +568,89 @@ fn build_set_quorum_args(
 /// Encode args for `pause(caller: Address)`.
 fn build_caller_args(caller: &str) -> Result<Vec<ScVal>> {
     Ok(vec![addr_to_sc_val(caller)?])
+}
+
+// ---------------------------------------------------------------------------
+// fixed_duration_bond argument builders
+// ---------------------------------------------------------------------------
+
+/// Encode args for `set_fee_config(admin: Address, treasury: Address, fee_bps: u32)`.
+fn build_fixed_bond_set_fee_config_args(
+    admin: &str,
+    treasury: &str,
+    fee_bps: u32,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        addr_to_sc_val(treasury)?,
+        ScVal::U32(fee_bps),
+    ])
+}
+
+/// Encode args for `set_penalty_config(admin: Address, treasury: Address, base_penalty_bps: u32)`.
+fn build_fixed_bond_set_penalty_config_args(
+    admin: &str,
+    treasury: &str,
+    base_penalty_bps: u32,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        addr_to_sc_val(treasury)?,
+        ScVal::U32(base_penalty_bps),
+    ])
+}
+
+/// Encode args for `collect_fees(admin: Address, recipient: Address)`.
+fn build_fixed_bond_collect_fees_args(admin: &str, recipient: &str) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, addr_to_sc_val(recipient)?])
+}
+
+/// Encode args for `transfer_admin(new_admin: Address)`.
+fn build_fixed_bond_transfer_admin_args(new_admin: &str) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(new_admin)?])
+}
+
+// ---------------------------------------------------------------------------
+// credence_delegation argument builders
+// ---------------------------------------------------------------------------
+
+/// Encode args for `register_verifier(admin: Address, scheme: u32, verifier_id: Address)`.
+fn build_delegation_register_verifier_args(
+    admin: &str,
+    scheme: u32,
+    verifier_id: &str,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        ScVal::U32(scheme),
+        addr_to_sc_val(verifier_id)?,
+    ])
+}
+
+/// Encode args for `set_pause_threshold(admin: Address, threshold: u32)`.
+fn build_delegation_set_pause_threshold_args(admin: &str, threshold: u32) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, ScVal::U32(threshold)])
+}
+
+/// Encode args for `set_revocation_grace_period(admin: Address, grace_seconds: u64)`.
+fn build_delegation_set_revocation_grace_period_args(
+    admin: &str,
+    grace_seconds: u64,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, ScVal::U64(grace_seconds)])
+}
+
+/// Encode args for `approve_pause_proposal(signer: Address, proposal_id: u64)`.
+fn build_delegation_approve_pause_proposal_args(
+    signer: &str,
+    proposal_id: u64,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(signer)?, ScVal::U64(proposal_id)])
+}
+
+/// Encode args for `execute_pause_proposal(proposal_id: u64)`.
+fn build_delegation_execute_pause_proposal_args(proposal_id: u64) -> Result<Vec<ScVal>> {
+    Ok(vec![ScVal::U64(proposal_id)])
 }
 
 /// Parse a typed `--arg TYPE:VALUE` specification into an `ScVal`.
@@ -1869,5 +2124,395 @@ mod tests {
         assert_eq!(mock.get_account_calls.get(), 0);
         assert_eq!(mock.prepare_calls.get(), 0);
         assert_eq!(mock.send_calls.get(), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // fixed_duration_bond argument builder tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fixed_bond_set_fee_config_args_are_encoded_in_contract_order() {
+        let args = build_fixed_bond_set_fee_config_args(VALID_G, VALID_G, 150)
+            .expect("valid set_fee_config args");
+        assert_eq!(args.len(), 3);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be admin address");
+        assert!(matches!(args[1], ScVal::Address(_)), "arg[1] must be treasury address");
+        assert!(matches!(args[2], ScVal::U32(150)), "arg[2] must be fee_bps");
+    }
+
+    #[test]
+    fn fixed_bond_set_fee_config_args_boundary_zero_and_max() {
+        let zero = build_fixed_bond_set_fee_config_args(VALID_G, VALID_G, 0).unwrap();
+        assert!(matches!(zero[2], ScVal::U32(0)));
+        let max = build_fixed_bond_set_fee_config_args(VALID_G, VALID_G, 10_000).unwrap();
+        assert!(matches!(max[2], ScVal::U32(10_000)));
+    }
+
+    #[test]
+    fn fixed_bond_set_fee_config_args_reject_bad_address() {
+        let err = build_fixed_bond_set_fee_config_args("bad", VALID_G, 0).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+        let err2 = build_fixed_bond_set_fee_config_args(VALID_G, "bad", 0).unwrap_err();
+        assert!(err2.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn fixed_bond_set_penalty_config_args_are_encoded_in_contract_order() {
+        let args = build_fixed_bond_set_penalty_config_args(VALID_G, VALID_G, 300)
+            .expect("valid set_penalty_config args");
+        assert_eq!(args.len(), 3);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be admin address");
+        assert!(matches!(args[1], ScVal::Address(_)), "arg[1] must be treasury address");
+        assert!(matches!(args[2], ScVal::U32(300)), "arg[2] must be base_penalty_bps");
+    }
+
+    #[test]
+    fn fixed_bond_set_penalty_config_args_boundary_zero_and_max() {
+        let zero = build_fixed_bond_set_penalty_config_args(VALID_G, VALID_G, 0).unwrap();
+        assert!(matches!(zero[2], ScVal::U32(0)));
+        let max = build_fixed_bond_set_penalty_config_args(VALID_G, VALID_G, 10_000).unwrap();
+        assert!(matches!(max[2], ScVal::U32(10_000)));
+    }
+
+    #[test]
+    fn fixed_bond_set_penalty_config_args_reject_bad_address() {
+        let err = build_fixed_bond_set_penalty_config_args("bad", VALID_G, 0).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+        let err2 = build_fixed_bond_set_penalty_config_args(VALID_G, "bad", 0).unwrap_err();
+        assert!(err2.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn fixed_bond_collect_fees_args_are_encoded_in_contract_order() {
+        let args = build_fixed_bond_collect_fees_args(VALID_G, VALID_C)
+            .expect("valid collect_fees args");
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be admin address");
+        assert!(matches!(args[1], ScVal::Address(_)), "arg[1] must be recipient address");
+    }
+
+    #[test]
+    fn fixed_bond_collect_fees_args_reject_bad_address() {
+        let err = build_fixed_bond_collect_fees_args("bad", VALID_G).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+        let err2 = build_fixed_bond_collect_fees_args(VALID_G, "bad").unwrap_err();
+        assert!(err2.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn fixed_bond_transfer_admin_args_are_encoded() {
+        let args = build_fixed_bond_transfer_admin_args(VALID_G)
+            .expect("valid transfer_admin args");
+        assert_eq!(args.len(), 1);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be new_admin address");
+    }
+
+    #[test]
+    fn fixed_bond_transfer_admin_args_reject_bad_address() {
+        let err = build_fixed_bond_transfer_admin_args("bad").unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+    }
+
+    // -----------------------------------------------------------------------
+    // credence_delegation argument builder tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn delegation_register_verifier_args_are_encoded_in_contract_order() {
+        let args = build_delegation_register_verifier_args(VALID_G, 1, VALID_C)
+            .expect("valid register_verifier args");
+        assert_eq!(args.len(), 3);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be admin address");
+        assert!(matches!(args[1], ScVal::U32(1)), "arg[1] must be scheme");
+        assert!(matches!(args[2], ScVal::Address(_)), "arg[2] must be verifier_id address");
+    }
+
+    #[test]
+    fn delegation_register_verifier_args_scheme_boundary() {
+        // All three valid schemes
+        for scheme in [0u32, 1, 2] {
+            let args = build_delegation_register_verifier_args(VALID_G, scheme, VALID_C).unwrap();
+            assert!(matches!(args[1], ScVal::U32(s) if s == scheme));
+        }
+    }
+
+    #[test]
+    fn delegation_register_verifier_args_reject_bad_address() {
+        let err = build_delegation_register_verifier_args("bad", 0, VALID_C).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+        let err2 = build_delegation_register_verifier_args(VALID_G, 0, "bad").unwrap_err();
+        assert!(err2.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn delegation_set_pause_threshold_args_are_encoded_in_contract_order() {
+        let args = build_delegation_set_pause_threshold_args(VALID_G, 3)
+            .expect("valid set_pause_threshold args");
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be admin address");
+        assert!(matches!(args[1], ScVal::U32(3)), "arg[1] must be threshold");
+    }
+
+    #[test]
+    fn delegation_set_pause_threshold_args_reject_bad_address() {
+        let err = build_delegation_set_pause_threshold_args("bad", 1).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn delegation_set_revocation_grace_period_args_are_encoded_in_contract_order() {
+        let args = build_delegation_set_revocation_grace_period_args(VALID_G, 600)
+            .expect("valid set_revocation_grace_period args");
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be admin address");
+        assert!(matches!(args[1], ScVal::U64(600)), "arg[1] must be grace_seconds");
+    }
+
+    #[test]
+    fn delegation_set_revocation_grace_period_args_zero_restores_legacy() {
+        let args = build_delegation_set_revocation_grace_period_args(VALID_G, 0).unwrap();
+        assert!(matches!(args[1], ScVal::U64(0)));
+    }
+
+    #[test]
+    fn delegation_set_revocation_grace_period_args_reject_bad_address() {
+        let err = build_delegation_set_revocation_grace_period_args("bad", 300).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn delegation_approve_pause_proposal_args_are_encoded_in_contract_order() {
+        let args = build_delegation_approve_pause_proposal_args(VALID_G, 42)
+            .expect("valid approve_pause_proposal args");
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0], ScVal::Address(_)), "arg[0] must be signer address");
+        assert!(matches!(args[1], ScVal::U64(42)), "arg[1] must be proposal_id");
+    }
+
+    #[test]
+    fn delegation_approve_pause_proposal_args_reject_bad_address() {
+        let err = build_delegation_approve_pause_proposal_args("bad", 1).unwrap_err();
+        assert!(err.to_string().contains("invalid address"));
+    }
+
+    #[test]
+    fn delegation_execute_pause_proposal_args_are_encoded() {
+        let args = build_delegation_execute_pause_proposal_args(99)
+            .expect("valid execute_pause_proposal args");
+        assert_eq!(args.len(), 1);
+        assert!(matches!(args[0], ScVal::U64(99)), "arg[0] must be proposal_id");
+    }
+
+    // -----------------------------------------------------------------------
+    // CLI parsing tests for new subcommands
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn cli_parses_fixed_bond_set_fee_config() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "fixed-bond-set-fee-config",
+            "--admin",
+            VALID_G,
+            "--treasury",
+            VALID_G,
+            "--fee-bps",
+            "200",
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::FixedBondSetFeeConfig {
+                fee_bps: 200,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cli_rejects_fixed_bond_set_fee_config_out_of_range_bps() {
+        let err = parse_cli(&[
+            "credence-admin",
+            "fixed-bond-set-fee-config",
+            "--admin",
+            VALID_G,
+            "--treasury",
+            VALID_G,
+            "--fee-bps",
+            "10001",
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn cli_parses_fixed_bond_set_penalty_config() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "fixed-bond-set-penalty-config",
+            "--admin",
+            VALID_G,
+            "--treasury",
+            VALID_G,
+            "--base-penalty-bps",
+            "500",
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::FixedBondSetPenaltyConfig {
+                base_penalty_bps: 500,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cli_rejects_fixed_bond_set_penalty_config_out_of_range_bps() {
+        let err = parse_cli(&[
+            "credence-admin",
+            "fixed-bond-set-penalty-config",
+            "--admin",
+            VALID_G,
+            "--treasury",
+            VALID_G,
+            "--base-penalty-bps",
+            "10001",
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn cli_parses_fixed_bond_collect_fees() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "fixed-bond-collect-fees",
+            "--admin",
+            VALID_G,
+            "--recipient",
+            VALID_G,
+        ])
+        .expect("parse ok");
+        assert!(matches!(cli.command, Commands::FixedBondCollectFees { .. }));
+    }
+
+    #[test]
+    fn cli_parses_fixed_bond_transfer_admin() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "fixed-bond-transfer-admin",
+            "--new-admin",
+            VALID_G,
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::FixedBondTransferAdmin { .. }
+        ));
+    }
+
+    #[test]
+    fn cli_parses_delegation_register_verifier() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "delegation-register-verifier",
+            "--admin",
+            VALID_G,
+            "--scheme",
+            "1",
+            "--verifier-id",
+            VALID_C,
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::DelegationRegisterVerifier { scheme: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn cli_rejects_delegation_register_verifier_out_of_range_scheme() {
+        let err = parse_cli(&[
+            "credence-admin",
+            "delegation-register-verifier",
+            "--admin",
+            VALID_G,
+            "--scheme",
+            "3",
+            "--verifier-id",
+            VALID_C,
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn cli_parses_delegation_set_pause_threshold() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "delegation-set-pause-threshold",
+            "--admin",
+            VALID_G,
+            "--threshold",
+            "2",
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::DelegationSetPauseThreshold { threshold: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn cli_parses_delegation_set_revocation_grace_period() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "delegation-set-revocation-grace-period",
+            "--admin",
+            VALID_G,
+            "--grace-seconds",
+            "600",
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::DelegationSetRevocationGracePeriod {
+                grace_seconds: 600,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cli_parses_delegation_approve_pause_proposal() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "delegation-approve-pause-proposal",
+            "--signer",
+            VALID_G,
+            "--proposal-id",
+            "7",
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::DelegationApprovePauseProposal { proposal_id: 7, .. }
+        ));
+    }
+
+    #[test]
+    fn cli_parses_delegation_execute_pause_proposal() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "delegation-execute-pause-proposal",
+            "--proposal-id",
+            "99",
+        ])
+        .expect("parse ok");
+        assert!(matches!(
+            cli.command,
+            Commands::DelegationExecutePauseProposal { proposal_id: 99 }
+        ));
     }
 }
