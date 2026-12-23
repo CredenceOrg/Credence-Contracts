@@ -1,5 +1,6 @@
-/// Seconds in a standard day.
-pub const SECONDS_PER_DAY: u64 = 86_400;
+use credence_errors::ContractError;
+
+pub use crate::time::SECONDS_PER_DAY;
 
 /// A utility struct for timestamp manipulation.
 pub struct Timestamp;
@@ -24,11 +25,14 @@ impl Timestamp {
     /// If `t` falls on a weekend, adding 1 business day will advance the timestamp
     /// to the upcoming Monday. If `n = 0`, the timestamp is returned unchanged, even
     /// if it falls on a weekend.
+    /// Checked version of [`add_business_days`](Self::add_business_days).
+    ///
+    /// Returns [`ContractError::Overflow`] if any intermediate calculation or
+    /// the final timestamp exceeds `u64::MAX`.
     #[inline]
-    #[must_use]
-    pub fn add_business_days(t: u64, n: u64) -> u64 {
+    pub fn checked_add_business_days(t: u64, n: u64) -> Result<u64, ContractError> {
         if n == 0 {
-            return t;
+            return Ok(t);
         }
 
         let time_of_day = t % SECONDS_PER_DAY;
@@ -37,33 +41,56 @@ impl Timestamp {
         // 1970-01-01 was a Thursday.
         // 0 = Thursday, 1 = Friday, 2 = Saturday, 3 = Sunday, 4 = Monday, 5 = Tuesday, 6 = Wednesday
         let day_of_week = days_since_epoch % 7;
-
-        // Map to standard 0-6 where 0 = Monday, ..., 5 = Saturday, 6 = Sunday
-        // Thursday (0) -> 3
         let standard_dow = (day_of_week + 3) % 7;
 
         let weeks = n / 5;
         let extra_days = n % 5;
-
-        let mut actual_days = weeks * 7;
+        let mut actual_days = weeks.checked_mul(7).ok_or(ContractError::Overflow)?;
         let mut current_dow = standard_dow;
 
         for _ in 0..extra_days {
-            actual_days += 1;
+            actual_days = actual_days.checked_add(1).ok_or(ContractError::Overflow)?;
             current_dow = (current_dow + 1) % 7;
             while current_dow >= 5 {
-                // Skip Saturday and Sunday
-                actual_days += 1;
+                actual_days = actual_days.checked_add(1).ok_or(ContractError::Overflow)?;
                 current_dow = (current_dow + 1) % 7;
             }
         }
 
-        let new_days = days_since_epoch + actual_days;
-        new_days * SECONDS_PER_DAY + time_of_day
+        let new_days = days_since_epoch
+            .checked_add(actual_days)
+            .ok_or(ContractError::Overflow)?;
+        new_days
+            .checked_mul(SECONDS_PER_DAY)
+            .and_then(|seconds| seconds.checked_add(time_of_day))
+            .ok_or(ContractError::Overflow)
+    }
+
+    /// Adds `n` business days to the given timestamp `t` (in seconds since the UNIX epoch).
+    ///
+    /// # Assumptions
+    /// * **Business calendar**: Monday through Friday are considered business days.
+    /// * **Weekends**: Saturdays and Sundays are skipped.
+    /// * **Holidays**: Public holidays are *not* accounted for.
+    /// * **Time of day**: The time of day in the timestamp is preserved exactly.
+    /// * **Epoch**: `t` is based on the UNIX epoch (1970-01-01), which was a Thursday.
+    ///
+    /// If `t` falls on a weekend, adding 1 business day will advance the timestamp
+    /// to the upcoming Monday. If `n = 0`, the timestamp is returned unchanged, even
+    /// if it falls on a weekend.
+    ///
+    /// This legacy wrapper overflows by trapping; prefer
+    /// [`checked_add_business_days`](Self::checked_add_business_days).
+    #[inline]
+    #[must_use]
+    #[deprecated(note = "use checked_add_business_days instead")]
+    pub fn add_business_days(t: u64, n: u64) -> u64 {
+        crate::unwrap_legacy(Self::checked_add_business_days(t, n))
     }
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -226,5 +253,61 @@ mod tests {
     #[should_panic]
     fn test_add_business_days_overflow_large_n_panics() {
         let _ = Timestamp::add_business_days(0, u64::MAX);
+    }
+
+    #[test]
+    fn checked_add_business_days_zero_and_weekend_starts() {
+        assert_eq!(Timestamp::checked_add_business_days(0, 0), Ok(0));
+        assert_eq!(
+            Timestamp::checked_add_business_days(u64::MAX, 0),
+            Ok(u64::MAX)
+        );
+
+        let saturday = 2 * SECONDS_PER_DAY;
+        let sunday = 3 * SECONDS_PER_DAY;
+        assert_eq!(
+            Timestamp::checked_add_business_days(saturday, 1),
+            Ok(4 * SECONDS_PER_DAY)
+        );
+        assert_eq!(
+            Timestamp::checked_add_business_days(sunday, 1),
+            Ok(4 * SECONDS_PER_DAY)
+        );
+    }
+
+    #[test]
+    fn checked_add_business_days_reports_overflow() {
+        assert_eq!(
+            Timestamp::checked_add_business_days(u64::MAX, 1),
+            Err(ContractError::Overflow)
+        );
+        assert_eq!(
+            Timestamp::checked_add_business_days(0, u64::MAX),
+            Err(ContractError::Overflow)
+        );
+        let near_max = u64::MAX - SECONDS_PER_DAY;
+        // near_max falls on a Wednesday; one business day later is exactly u64::MAX.
+        assert_eq!(
+            Timestamp::checked_add_business_days(near_max, 1),
+            Ok(u64::MAX)
+        );
+        // Two business days skip past u64::MAX and must report overflow.
+        assert_eq!(
+            Timestamp::checked_add_business_days(near_max, 2),
+            Err(ContractError::Overflow)
+        );
+    }
+
+    #[test]
+    fn checked_add_business_days_matches_legacy_on_normal_inputs() {
+        for start_day in 0..7u64 {
+            for n in [0u64, 1, 2, 5, 7, 10, 14, 23, 42] {
+                let t = start_day * SECONDS_PER_DAY + 12 * 3_600 + 34 * 60 + 56;
+                assert_eq!(
+                    Timestamp::checked_add_business_days(t, n),
+                    Ok(Timestamp::add_business_days(t, n))
+                );
+            }
+        }
     }
 }
