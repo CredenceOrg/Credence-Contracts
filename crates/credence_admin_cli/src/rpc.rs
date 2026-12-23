@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use soroban_client::{account::Account, transaction::Transaction, Options, Server};
+use stellar_baselib::xdr::{Limits, ReadXdr, ScVal};
 
 /// Outcome of submitting a signed transaction to a Soroban RPC endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub trait SorobanRpc {
 
     /// Submit a signed transaction to the RPC endpoint.
     fn send_transaction(&self, tx: Transaction) -> Result<SubmitResult>;
+
+    /// Simulate a transaction without signing or submitting, returning the decoded `ScVal`.
+    fn simulate_transaction(&self, tx: &Transaction) -> Result<ScVal>;
 }
 
 /// Live Soroban RPC client backed by [`soroban_client::Server`].
@@ -80,6 +84,28 @@ impl SorobanRpc for LiveRpc {
                 status,
                 hash: resp.hash,
             })
+        })
+    }
+
+    fn simulate_transaction(&self, tx: &Transaction) -> Result<ScVal> {
+        self.runtime.block_on(async {
+            let resp = self
+                .server
+                .simulate_transaction(tx, None)
+                .await
+                .map_err(|e| anyhow!("simulation failed: {e:?}"))?;
+            if let Some(err) = resp.error {
+                return Err(anyhow!("simulation failed: {err}"));
+            }
+            let result = resp
+                .results
+                .and_then(|mut r| r.pop())
+                .ok_or_else(|| anyhow!("simulation returned no results"))?;
+            let xdr_b64 = result
+                .xdr
+                .ok_or_else(|| anyhow!("simulation result missing XDR"))?;
+            ScVal::from_xdr_base64(xdr_b64, Limits::none())
+                .map_err(|e| anyhow!("failed to decode simulation result XDR: {e}"))
         })
     }
 }

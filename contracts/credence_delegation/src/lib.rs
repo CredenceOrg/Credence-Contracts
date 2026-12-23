@@ -6,7 +6,11 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
 use credence_errors::ContractError;
+use interfaces::governable::Governable;
 use soroban_sdk::panic_with_error;
+use soroban_sdk::{
+    contract, contractimpl, contracttype, Address, Env, String, Symbol, TryFromVal, Val, Vec,
+};
 use soroban_sdk::{contract, contractimpl, contracttype, Address, Bytes, Env, Symbol, Vec};
 
 use soroban_sdk::String;
@@ -104,6 +108,9 @@ pub struct Delegation {
     pub revoked: bool,
     /// Ledger timestamp when revocation occurred; `0` while not revoked.
     pub revoked_at: u64,
+    /// Signature scheme tag recorded when the delegation was created;
+    /// `0` = Ed25519 (legacy default).
+    pub scheme: u32,
 }
 
 /// Aggregated view of a delegation's state for indexers and off-chain tools.
@@ -189,6 +196,8 @@ pub enum DataKey {
     OwnerDelegationCount(Address),
     /// Dense per-owner index entry: maps (owner, idx) to `(delegate, delegation_type)`.
     OwnerDelegationAt(Address, u32),
+    /// Admin candidate awaiting acceptance of a two-step admin transfer.
+    PendingAdmin,
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +295,77 @@ impl CredenceDelegation {
         e.storage()
             .instance()
             .set(&DataKey::PauseProposalCounter, &0_u64);
+    }
+
+    /// Propose a new admin. The current admin remains active until the
+    /// proposed admin accepts the transfer.
+    pub fn propose_admin(e: Env, current_admin: Address, new_admin: Address) {
+        bump_instance_ttl(&e);
+        current_admin.require_auth();
+        Self::require_admin(&e, &current_admin);
+
+        if new_admin == current_admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposed"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    /// Accept the pending admin proposal. The proposed address must
+    /// authenticate this call.
+    pub fn accept_admin(e: Env, new_admin: Address) {
+        bump_instance_ttl(&e);
+        let pending_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+        new_admin.require_auth();
+        if new_admin != pending_admin {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        let current_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        e.storage().instance().set(&DataKey::Admin, &new_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        e.events().publish(
+            (Symbol::new(&e, "admin_transferred"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    /// Cancel an outstanding admin transfer proposal.
+    pub fn cancel_admin_proposal(e: Env, current_admin: Address) {
+        bump_instance_ttl(&e);
+        current_admin.require_auth();
+        Self::require_admin(&e, &current_admin);
+        let pending_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (current_admin, pending_admin),
+        );
+    }
+
+    /// Return the pending admin candidate, if a transfer is in progress.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     // -----------------------------------------------------------------------
@@ -563,7 +643,7 @@ impl CredenceDelegation {
             time_to_expiry: d.expires_at.saturating_sub(now),
             delegation_type: d.delegation_type,
             revoked_at: d.revoked_at,
-            scheme: 0, // Placeholder: defaults to Ed25519 (0)
+            scheme: d.scheme,
         }
     }
 
@@ -1037,13 +1117,30 @@ impl CredenceDelegation {
     /// Returns `Some(Delegation)` if the entry exists, `None` if absent.
     ///
     /// ## Legacy entries (v1 → v2 migration)
-    /// [`LegacyDelegation`] documents the pre-v2 on-disk layout. In a live
-    /// upgrade scenario, an admin should call a migration entry point that reads
-    /// each entry as `LegacyDelegation`, fills `revoked_at = 0` and `scheme = 0`,
-    /// and re-persists it as `Delegation`.  All *new* entries are written in v2
-    /// format, so this hot path only calls `get::<_, Delegation>`.
+    /// [`LegacyDelegation`] documents the pre-v2 on-disk layout. Entries written
+    /// before `revoked_at` and `scheme` were added are decoded as
+    /// `LegacyDelegation`, upgraded with `revoked_at = 0` and `scheme = 0`, and
+    /// re-saved in the current `Delegation` layout so subsequent reads take the
+    /// fast path.
     fn load_delegation(e: &Env, key: &DataKey) -> Option<Delegation> {
-        e.storage().persistent().get::<_, Delegation>(key)
+        let raw: Val = e.storage().persistent().get::<_, Val>(key)?;
+        if let Ok(d) = Delegation::try_from_val(e, &raw) {
+            return Some(d);
+        }
+        let legacy: LegacyDelegation = LegacyDelegation::try_from_val(e, &raw)
+            .unwrap_or_else(|_| panic!("delegation record has unrecognised layout"));
+        let upgraded = Delegation {
+            owner: legacy.owner,
+            delegate: legacy.delegate,
+            delegation_type: legacy.delegation_type,
+            expires_at: legacy.expires_at,
+            revoked: legacy.revoked,
+            revoked_at: 0,
+            scheme: 0,
+        };
+        e.storage().persistent().set(key, &upgraded);
+        nonce::bump_delegation_ttl(e, key, upgraded.expires_at);
+        Some(upgraded)
     }
 
     fn validate_delegation_expiry(e: &Env, expires_at: u64) {
@@ -1077,6 +1174,7 @@ impl CredenceDelegation {
             expires_at,
             revoked: false,
             revoked_at: 0,
+            scheme,
         };
         Self::index_delegation(e, &owner, &delegate, &delegation_type, expires_at);
         e.storage().persistent().set(&key, &d);
@@ -1321,8 +1419,31 @@ impl CredenceDelegation {
     }
 }
 
+#[contractimpl]
+impl Governable for CredenceDelegation {
+    fn get_admin(e: Env) -> Address {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized))
+    }
+
+    fn set_admin(e: Env, new_admin: Address) {
+        let current_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        Self::propose_admin(e, current_admin, new_admin);
+    }
+}
+
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_admin_transfer;
 
 #[cfg(test)]
 mod test_pausable;
@@ -1368,3 +1489,10 @@ mod test_operator_epoch_guard;
 
 #[cfg(test)]
 mod test_boundary_recovery;
+
+#[cfg(test)]
+mod test_summary;
+mod test_budget_helper;
+
+#[cfg(test)]
+mod test_budget_ceilings;

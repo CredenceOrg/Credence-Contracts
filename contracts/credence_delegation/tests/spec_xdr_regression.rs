@@ -31,6 +31,8 @@ const EXPECTED_SPEC_XDR_HEX: &str = include_str!("spec_xdr/credence_delegation.v
 
 /// `{CONTRACT_SPEC_VERSION}:{spec_xdr_hex}` — ties the snapshot to an explicit bump.
 const EXPECTED_VERSIONED_MANIFEST: &str =
+    concat!("2:", include_str!("spec_xdr/credence_delegation.v2.hex"));
+    concat!("3:", include_str!("spec_xdr/credence_delegation.v1.hex"));
     concat!("3:", include_str!("spec_xdr/credence_delegation.v3.hex"));
 
 fn workspace_root() -> PathBuf {

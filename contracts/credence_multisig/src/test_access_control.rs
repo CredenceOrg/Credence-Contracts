@@ -17,6 +17,7 @@
 //! | `transfer_admin`          | admin (current)    | Admin-gated                    |
 //! | `submit_proposal`         | signer             | Signer-gated                   |
 //! | `sign_proposal`           | signer             | Signer-gated                   |
+//! | `revoke_signature`        | signer             | Signer-gated                   |
 //! | `execute_proposal`        | anyone             | Permissionless (threshold-gated) |
 //! | `prune_expired_proposals` | anyone             | Permissionless                 |
 //! | `set_pause_signer`        | admin              | Admin-gated via pausable       |

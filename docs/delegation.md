@@ -24,6 +24,12 @@ The `CredenceDelegation` contract stores delegations keyed by `(owner, delegate,
 | delegation_type  | DelegationType  | Kind of delegation               |
 | expires_at       | u64             | Ledger timestamp when delegation expires; must be in the allowed lifetime window |
 | revoked          | bool            | Whether the delegation was revoked |
+| revoked_at       | u64             | Ledger timestamp of revocation; `0` while not revoked |
+| scheme           | u32             | Signature scheme stored from the delegated payload (`0` = Ed25519) |
+
+Pre-v2 entries stored in the `LegacyDelegation` layout are lazily upgraded on
+read: `revoked_at = 0` and `scheme = 0` are filled in and the record is re-saved
+in the current layout.
 
 ## Contract Functions
 
