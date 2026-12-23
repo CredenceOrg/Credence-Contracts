@@ -22,7 +22,7 @@ pub fn get_delegation_summary(
 | `time_to_expiry` | `u64` | The remaining lifetime of the delegation in seconds (`expires_at - now`). Returns 0 if expired. |
 | `delegation_type` | `DelegationType` | The type of delegation (`Attestation` or `Management`). |
 | `revoked_at` | `u64` | The ledger timestamp when the delegation was revoked; `0` while not revoked. Persisted on the `Delegation` record — see [Revocation timestamp semantics](#revocation-timestamp-semantics). |
-| `scheme` | `u8` | The signature scheme used to create the delegation (`0` = Ed25519). Persisted from the delegated-action payload; the direct `delegate()` path always stores `0`. |
+| `scheme` | `u32` | The signature scheme used to create the delegation (`0` = Ed25519). Persisted from the delegated-action payload; the direct `delegate()` path always stores `0`. |
 
 ## Grace window and authority semantics
 
@@ -71,7 +71,7 @@ timestamp without an extra read.
 
 `revoked_at` (and `scheme`) were added in the v2 `Delegation` layout. Entries
 persisted before the upgrade are read back through the legacy decoder, which fills
-`revoked_at = 0` and `scheme = 0`. Therefore:
+`revoked_at = 0` and `scheme = 0`, then re-saves the upgraded record in place. Therefore:
 
 - A pre-v2 entry that was **never revoked** reads `revoked_at = 0` — correct.
 - A pre-v2 entry that **was revoked** before the upgrade also reads `revoked_at = 0`.

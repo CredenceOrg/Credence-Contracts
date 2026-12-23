@@ -7,9 +7,9 @@
 
 use credence_errors::ContractError;
 use soroban_sdk::panic_with_error;
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, Symbol, Vec};
-
-use soroban_sdk::String;
+use soroban_sdk::{
+    contract, contractimpl, contracttype, Address, Env, String, Symbol, TryFromVal, Val, Vec,
+};
 
 /// Signature domain identifier for the CredenceDelegation contract.
 ///
@@ -48,7 +48,7 @@ pub use verifier::SchemeTag;
 /// Increment this whenever the pinned spec snapshot in
 /// `tests/spec_xdr_regression.rs` is refreshed so CI can distinguish deliberate
 /// interface bumps from accidental drift.
-pub const CONTRACT_SPEC_VERSION: u32 = 2;
+pub const CONTRACT_SPEC_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------------------
 // Contract types
@@ -126,6 +126,9 @@ pub struct Delegation {
     pub revoked: bool,
     /// Ledger timestamp when revocation occurred; `0` while not revoked.
     pub revoked_at: u64,
+    /// Signature scheme tag recorded when the delegation was created;
+    /// `0` = Ed25519 (legacy default).
+    pub scheme: u32,
 }
 
 /// Aggregated view of a delegation's state for indexers and off-chain tools.
@@ -594,7 +597,7 @@ impl CredenceDelegation {
             time_to_expiry: d.expires_at.saturating_sub(now),
             delegation_type: d.delegation_type,
             revoked_at: d.revoked_at,
-            scheme: 0, // Placeholder: defaults to Ed25519 (0)
+            scheme: d.scheme,
         }
     }
 
@@ -1068,13 +1071,30 @@ impl CredenceDelegation {
     /// Returns `Some(Delegation)` if the entry exists, `None` if absent.
     ///
     /// ## Legacy entries (v1 → v2 migration)
-    /// [`LegacyDelegation`] documents the pre-v2 on-disk layout. In a live
-    /// upgrade scenario, an admin should call a migration entry point that reads
-    /// each entry as `LegacyDelegation`, fills `revoked_at = 0` and `scheme = 0`,
-    /// and re-persists it as `Delegation`.  All *new* entries are written in v2
-    /// format, so this hot path only calls `get::<_, Delegation>`.
+    /// [`LegacyDelegation`] documents the pre-v2 on-disk layout. Entries written
+    /// before `revoked_at` and `scheme` were added are decoded as
+    /// `LegacyDelegation`, upgraded with `revoked_at = 0` and `scheme = 0`, and
+    /// re-saved in the current `Delegation` layout so subsequent reads take the
+    /// fast path.
     fn load_delegation(e: &Env, key: &DataKey) -> Option<Delegation> {
-        e.storage().persistent().get::<_, Delegation>(key)
+        let raw: Val = e.storage().persistent().get::<_, Val>(key)?;
+        if let Ok(d) = Delegation::try_from_val(e, &raw) {
+            return Some(d);
+        }
+        let legacy: LegacyDelegation = LegacyDelegation::try_from_val(e, &raw)
+            .unwrap_or_else(|_| panic!("delegation record has unrecognised layout"));
+        let upgraded = Delegation {
+            owner: legacy.owner,
+            delegate: legacy.delegate,
+            delegation_type: legacy.delegation_type,
+            expires_at: legacy.expires_at,
+            revoked: legacy.revoked,
+            revoked_at: 0,
+            scheme: 0,
+        };
+        e.storage().persistent().set(key, &upgraded);
+        nonce::bump_delegation_ttl(e, key, upgraded.expires_at);
+        Some(upgraded)
     }
 
     fn validate_delegation_expiry(e: &Env, expires_at: u64) {
@@ -1108,6 +1128,7 @@ impl CredenceDelegation {
             expires_at,
             revoked: false,
             revoked_at: 0,
+            scheme,
         };
         Self::index_delegation(e, &owner, &delegate, &delegation_type, expires_at);
         e.storage().persistent().set(&key, &d);
@@ -1399,3 +1420,6 @@ mod test_operator_epoch_guard;
 
 #[cfg(test)]
 mod test_boundary_recovery;
+
+#[cfg(test)]
+mod test_summary;
