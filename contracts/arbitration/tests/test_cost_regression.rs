@@ -104,7 +104,7 @@ fn measure_all() -> BTreeMap<String, EntryCost> {
         let desc = SorobanString::from_str(&env, "bond slash dispute");
         let dispute_id = client.create_dispute(&creator, &desc, &1_000_u64);
         let reason = SorobanString::from_str(&env, "withdrawn by creator");
-        client.cancel_dispute(&creator, &dispute_id, &reason);
+        client.cancel_dispute(&creator, &dispute_id, &Some(reason));
         out.insert("cancel_dispute".into(), measure(&env));
     }
 
