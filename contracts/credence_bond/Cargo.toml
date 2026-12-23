@@ -20,7 +20,7 @@ name = "test_bond_pausable"
 path = "tests/test_bond_pausable.rs"
 
 [[test]]
-name = "datakey_fingerprint"
+name = "datakey_fingerprint_dup"
 path = "tests/datakey_fingerprint.rs"
 
 [[test]]
