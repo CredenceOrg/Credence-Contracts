@@ -26,9 +26,25 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 | Function             | Parameters                               | Description                                                                                |
 | -------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `initialize`         | `admin: Address, token: Address`         | One-time setup. Stores admin and token. Panics if called again.                            |
-| `set_fee_config`     | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled.                               |
+| `set_fee_config`     | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled; capped at `MAX_FEE_BPS` (1,000 = 10%). Values above panic with `InvalidFeeBps`. |
 | `set_penalty_config` | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled. |
 | `collect_fees`       | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                      |
+| Function                   | Parameters                               | Description                                                                                                                      |
+| -------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`               | `admin: Address, token: Address`         | One-time setup. Stores admin and token. Panics if called again.                                                                  |
+| `propose_admin`            | `new_admin: Address`                     | Propose a new admin. Auth by the current admin. The transfer does not take effect until `accept_admin` is called.               |
+| `accept_admin`             | _(none)_                                 | Finalise the pending admin transfer. Auth by the pending admin. Clears `PendingAdmin` and emits `admin_transferred`.            |
+| `cancel_admin_proposal`    | _(none)_                                 | Cancel an outstanding admin proposal. Auth by the current admin. Panics with `NoPendingAdmin` if no proposal exists.            |
+| `get_pending_admin`        | _(none)_ → `Option<Address>`             | Return the pending admin candidate, or `None` if no proposal is active.                                                         |
+| `transfer_admin`           | `new_admin: Address`                     | Backward-compat shim — now delegates to `propose_admin`. The new admin must call `accept_admin` to complete the handover.       |
+| `set_fee_config`           | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled.                                                                    |
+| `set_penalty_config`       | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled.                                      |
+| `collect_fees`             | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                                                            |
+| `pause`              | `admin: Address`                         | Block the entrypoints listed under [Emergency Pause](#emergency-pause). Idempotent.        |
+| `unpause`            | `admin: Address`                         | Resume normal operation. Idempotent.                                                       |
+| `set_fee_config`     | `admin, treasury: Address, fee_bps: u32`        | Set optional bond-creation fee (basis points). 0 = disabled. The treasury receives collected fees. |
+| `set_penalty_config` | `admin, treasury: Address, base_penalty_bps: u32` | Set default early-exit penalty and treasury for bonds created after this call. 0 bps disables early exit. |
+| `collect_fees`       | `admin` → `i128`                                | Transfer all accrued creation fees to the configured fee treasury. Panics with `TreasuryNotConfigured` if no fee config is set, or `NoFeesToCollect` if accumulator is zero. |
 
 ### Bond Lifecycle
 
@@ -42,11 +58,30 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 
 | Function             | Parameters       | Returns                  | Description                                                            |
 | -------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------------- |
+| `is_paused`          | _(none)_         | `bool`                   | True while the contract is paused.                                     |
 | `get_bond`           | `owner: Address` | `FixedBond`              | Returns bond state for `owner`. Panics if none.                        |
 | `is_matured`         | `owner: Address` | `bool`                   | True if lock period has elapsed.                                       |
 | `get_time_remaining` | `owner: Address` | `u64`                    | Seconds until maturity; 0 if already matured.                          |
 | `get_fee_config`     | _(none)_         | `Option<(Address, u32)>` | Returns configured `(treasury, fee_bps)`, or `None` if unset.          |
 | `get_penalty_config` | _(none)_         | `Option<(Address, u32)>` | Returns configured `(treasury, base_penalty_bps)`, or `None` if unset. |
+
+---
+
+## Emergency Pause
+
+The admin can halt the contract with `pause(admin)` and resume it with `unpause(admin)`. Unlike the multi-sig flow in [emergency.md](emergency.md), there are no pause signers or proposals: the admin's call takes effect immediately. Any other caller is rejected with `NotAdmin`.
+
+| Entrypoint       | While paused                      | Reason                                                              |
+| ---------------- | --------------------------------- | ------------------------------------------------------------------- |
+| `create_bond`    | Rejected with `ContractPaused`    | No new funds enter during an incident.                              |
+| `withdraw_early` | Rejected with `ContractPaused`    | Early exit is optional and also pays the penalty treasury.          |
+| `collect_fees`   | Rejected with `ContractPaused`    | Protocol revenue can wait until the incident is resolved.           |
+| `withdraw`       | **Allowed**                       | Owners can always exit matured bonds; a pause cannot trap principal. |
+
+- Queries and admin configuration (`set_fee_config`, `set_penalty_config`, `transfer_admin`, `set_admin`) stay available.
+- Pausing does not extend or stop the lock period: bonds keep maturing while paused.
+- `withdraw` still transfers through the configured token, so it can fail if the token itself is frozen or broken.
+- `pause` and `unpause` are idempotent. Repeating a call succeeds, changes nothing and emits no event.
 
 ---
 
@@ -57,12 +92,13 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 ```rust
 pub struct FixedBond {
     pub owner: Address,
-    pub amount: i128,        // net bonded amount (after creation fee)
-    pub bond_start: u64,     // ledger timestamp at creation
-    pub bond_duration: u64,  // lock period in seconds
-    pub bond_expiry: u64,    // bond_start + bond_duration (pre-computed)
-    pub penalty_bps: u32,    // early-exit penalty in bps (0 = disabled)
-    pub active: bool,        // false once withdrawn
+    pub amount: i128,              // net bonded amount (after creation fee)
+    pub bond_start: u64,           // ledger timestamp at creation
+    pub bond_duration: u64,        // lock period in seconds
+    pub bond_expiry: u64,          // bond_start + bond_duration (pre-computed)
+    pub penalty_bps: u32,          // early-exit penalty in bps (snapshotted at creation; 0 = disabled)
+    pub penalty_treasury: Option<Address>, // treasury for early-exit penalty (snapshotted at creation)
+    pub active: bool,              // false once withdrawn
 }
 ```
 
@@ -81,17 +117,38 @@ pub struct FixedBond {
 9. **CEI pattern** — Bond state is removed from storage _before_ any token transfer.
 10. **Positive amounts only** — `amount <= 0` panics.
 11. **Bounded duration** — duration must be between 1 second and 365 days inclusive; out-of-range values panic.
+12. **Bounded creation fee** — `fee_bps` must be at most `MAX_FEE_BPS` (1,000 bps = 10%); higher values panic with `InvalidFeeBps`. `create_bond` also rejects with `InvalidBondAmount` any bond whose net amount after fees would be zero, before writing state.
+12. **Two-step admin transfer** — Admin handover requires two separate transactions: `propose_admin` by the current admin followed by `accept_admin` by the pending admin. A single compromised transaction or typo cannot silently move governance. `cancel_admin_proposal` lets the current admin abort an in-flight proposal at any time before acceptance.
+12. **Fixed fee treasury** — `collect_fees` always pays the address stored in `FeeConfig.treasury`. The admin cannot redirect accumulated fees to an arbitrary address at collection time. Panics with `TreasuryNotConfigured` (error 223) if no fee config is set.
+13. **Snapshotted penalty treasury** — `create_bond` copies `PenaltyConfig.treasury` into `FixedBond.penalty_treasury`. `withdraw_early` pays that snapshot, so a later `set_penalty_config` call cannot reroute an existing bond's penalty. Bonds created before this field existed fall back to the current `PenaltyConfig.treasury` (the `Option<Address>` is `None`).
 
 ---
 
 ## Events
 
+| Event name                  | Data                             |
+| --------------------------- | -------------------------------- |
+| `bond_created`              | `(net_amount, expiry_timestamp)` |
+| `bond_withdrawn`            | `net_amount`                     |
+| `bond_early_exit`           | `(net_amount, penalty)`          |
+| `fees_collected`            | `(admin, recipient, amount)`     |
+| `admin_proposed`            | `(current_admin, new_admin)`     |
+| `admin_transferred`         | `(old_admin, new_admin)`         |
+| `admin_proposal_cancelled`  | `(current_admin, pending_admin)` |
 | Event name        | Data                             |
 | ----------------- | -------------------------------- |
 | `bond_created`    | `(net_amount, expiry_timestamp)` |
 | `bond_withdrawn`  | `net_amount`                     |
 | `bond_early_exit` | `(net_amount, penalty)`          |
 | `fees_collected`  | `(admin, recipient, amount)`     |
+| `paused`          | `admin`                          |
+| `unpaused`        | `admin`                          |
+| Event name        | Data                                        |
+| ----------------- | ------------------------------------------- |
+| `bond_created`    | `(net_amount, expiry_timestamp)`            |
+| `bond_withdrawn`  | `net_amount`                                |
+| `bond_early_exit` | `(net_amount, penalty, penalty_treasury)`   |
+| `fees_collected`  | `(admin, fee_treasury, amount)`             |
 
 ---
 
@@ -100,7 +157,8 @@ pub struct FixedBond {
 ```rust
 // Setup
 client.initialize(&admin, &token);
-client.set_penalty_config(&admin, &1_000); // 10% early-exit penalty
+client.set_fee_config(&admin, &fee_treasury, &500);     // 5% creation fee
+client.set_penalty_config(&admin, &penalty_treasury, &1_000); // 10% early-exit penalty
 
 // Create a 30-day bond of 100 USDC (100_000_000 in 6-decimal units)
 let bond = client.create_bond(&owner, &100_000_000, &(30 * 86_400));

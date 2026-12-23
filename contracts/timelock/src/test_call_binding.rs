@@ -5,10 +5,11 @@ use super::*;
 use soroban_sdk::{
     contract, contractimpl,
     testutils::{storage::Persistent as _, Address as _, Ledger},
-    Address, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
 
-// ── mock target contract ─────────────────────────────────────────────────
+// ?? mock target contract ?????????????????????????????????????????????????
 
 #[contract]
 pub struct MockTarget;
@@ -107,7 +108,7 @@ fn empty_args(env: &Env) -> Vec<Val> {
     Vec::new(env)
 }
 
-// ── acceptance criteria ──────────────────────────────────────────────────
+// ?? acceptance criteria ??????????????????????????????????????????????????
 
 #[test]
 fn call_bound_op_invokes_target() {
@@ -270,6 +271,113 @@ fn hash_binds_all_fields() {
     );
     // Same inputs hash identically.
     assert_eq!(base, client.hash_call(&target.address, &func, &args, &salt));
+}
+
+// ?? hash pre-image pinning (#1963) ???????????????????????????????????????
+
+/// Builds the documented pre-image by hand:
+/// `xdr(network_id) || xdr(timelock_address) || xdr(target) || xdr(func) || xdr(args) || xdr(salt)`.
+fn manual_preimage(
+    env: &Env,
+    timelock: &Address,
+    target: &Address,
+    func: &Symbol,
+    args: &Vec<Val>,
+    salt: &BytesN<32>,
+) -> Bytes {
+    let mut preimage = Bytes::new(env);
+    preimage.append(&env.ledger().network_id().to_xdr(env));
+    preimage.append(&timelock.to_xdr(env));
+    preimage.append(&target.to_xdr(env));
+    preimage.append(&func.to_xdr(env));
+    preimage.append(&args.to_xdr(env));
+    preimage.append(&salt.to_xdr(env));
+    preimage
+}
+
+/// `hash_call` is exactly `sha256` over the documented pre-image, which
+/// starts with the network id.
+#[test]
+fn hash_call_matches_manual_network_bound_preimage() {
+    let (env, client, _admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[11; 32]);
+
+    let expected: BytesN<32> = env
+        .crypto()
+        .sha256(&manual_preimage(
+            &env,
+            &client.address,
+            &target.address,
+            &func,
+            &args,
+            &salt,
+        ))
+        .to_bytes();
+
+    assert_eq!(
+        client.hash_call(&target.address, &func, &args, &salt),
+        expected,
+        "hash_call must equal sha256 of the network-id-bound pre-image"
+    );
+
+    // The same bytes hashed WITHOUT the leading network id must differ,
+    // pinning that the network id genuinely participates in the pre-image.
+    let mut without_network = Bytes::new(&env);
+    without_network.append(&client.address.to_xdr(&env));
+    without_network.append(&target.address.to_xdr(&env));
+    without_network.append(&func.to_xdr(&env));
+    without_network.append(&args.to_xdr(&env));
+    without_network.append(&salt.to_xdr(&env));
+    let legacy: BytesN<32> = env.crypto().sha256(&without_network).to_bytes();
+
+    assert_ne!(
+        client.hash_call(&target.address, &func, &args, &salt),
+        legacy,
+        "the network id must change the hash"
+    );
+}
+
+/// `hash_call` delegates to the same pre-image helper the queue path uses.
+#[test]
+fn hash_call_delegates_to_compute_call_hash() {
+    let (env, client, _admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 9);
+    let salt = BytesN::from_array(&env, &[12; 32]);
+
+    assert_eq!(
+        client.hash_call(&target.address, &func, &args, &salt),
+        compute_call_hash(&env, &target.address, &func, &args, &salt),
+        "hash_call and the queue path must share one pre-image helper"
+    );
+}
+
+/// The `op_hash` stored on a queued call-bound operation is exactly
+/// `hash_call(target, func, args, salt)` for the same network.
+#[test]
+fn queued_op_hash_equals_hash_call() {
+    let (env, client, admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[13; 32]);
+
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
+    let op = client.get_operation(&op_id).unwrap();
+
+    assert_eq!(
+        op.op_hash,
+        client.hash_call(&target.address, &func, &args, &salt),
+        "the queued operation's stored hash must equal hash_call"
+    );
 }
 
 #[test]

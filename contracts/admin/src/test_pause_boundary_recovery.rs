@@ -47,6 +47,7 @@ use crate::*;
 use soroban_sdk::testutils::Events as _;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{Address, Env};
+use testutils::{admin as test_admin, generate_many, user};
 
 // Wire-stable error discriminants (see `credence_errors::ContractError`).
 const ERR_NOT_ADMIN: u32 = 100;
@@ -61,7 +62,7 @@ fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
     let contract_id = e.register_contract(None, AdminContract);
     let client = AdminContractClient::new(&e, &contract_id);
-    let super_admin = Address::generate(&e);
+    let super_admin = test_admin(&e);
     e.mock_all_auths();
     client.initialize(&super_admin, &1u32, &100u32);
     (e, client, super_admin)
@@ -76,11 +77,9 @@ fn configure_signers(
     n: usize,
     threshold: u32,
 ) -> soroban_sdk::Vec<Address> {
-    let mut signers = soroban_sdk::Vec::new(e);
-    for _ in 0..n {
-        let s = Address::generate(e);
+    let signers = generate_many(e, n as u32);
+    for s in signers.iter() {
         client.set_pause_signer(admin, &s, &true);
-        signers.push_back(s);
     }
     client.set_pause_threshold(admin, &threshold);
     signers
@@ -218,7 +217,7 @@ fn direct_path_full_recovery_round_trip() {
     assert_eq!(client.get_config_epoch(), 1);
 
     // While paused, write operations must be blocked.
-    let new_admin = Address::generate(&e);
+    let new_admin = user(&e);
     assert!(client
         .try_add_admin(&super_admin, &new_admin, &AdminRole::Admin)
         .is_err());
@@ -248,7 +247,7 @@ fn direct_path_full_recovery_round_trip() {
     assert_eq!(client.get_config_epoch(), 5);
 
     // Full operations are available once more.
-    let another = Address::generate(&e);
+    let another = user(&e);
     client.add_admin(&super_admin, &another, &AdminRole::Operator);
     assert_eq!(client.get_admin_count(), 3);
 }
@@ -299,7 +298,7 @@ fn multisig_full_recovery_round_trip() {
     );
 
     // Contract is fully operational.
-    let new_admin = Address::generate(&e);
+    let new_admin = user(&e);
     client.add_admin(&super_admin, &new_admin, &AdminRole::Admin);
     assert_eq!(client.get_admin_count(), 2);
 }
@@ -680,7 +679,7 @@ fn proposal_valid_throughout_its_epoch() {
 #[test]
 fn all_require_not_paused_guards_enforce_consistently() {
     let (e, client, super_admin) = setup();
-    let target = Address::generate(&e);
+    let target = user(&e);
     client.add_admin(&super_admin, &target, &AdminRole::Admin);
 
     client.pause(&super_admin);
@@ -688,7 +687,7 @@ fn all_require_not_paused_guards_enforce_consistently() {
     let epoch_paused = client.get_config_epoch();
 
     // add_admin is gated.
-    let extra = Address::generate(&e);
+    let extra = user(&e);
     let err = client
         .try_add_admin(&super_admin, &extra, &AdminRole::Operator)
         .unwrap_err()
@@ -778,9 +777,9 @@ fn fresh_contract_no_signers_accepts_direct_pause_unpause() {
 fn signer_count_and_threshold_invariant_across_mixed_operations() {
     let (e, client, super_admin) = setup();
 
-    let s1 = Address::generate(&e);
-    let s2 = Address::generate(&e);
-    let s3 = Address::generate(&e);
+    let s1 = user(&e);
+    let s2 = user(&e);
+    let s3 = user(&e);
     let all = [s1.clone(), s2.clone(), s3.clone()];
 
     // Add s1 and s2, set threshold to 2.
@@ -869,7 +868,7 @@ fn non_super_admin_cannot_use_direct_pause_path() {
     let (e, client, super_admin) = setup();
     // threshold is 0 by default
 
-    let operator = Address::generate(&e);
+    let operator = user(&e);
     client.add_admin(&super_admin, &operator, &AdminRole::Operator);
 
     let epoch_after_add = client.get_config_epoch();
@@ -973,7 +972,7 @@ fn non_signer_approve_is_rejected_with_no_state_change() {
 
     let id = client.pause(&s1).unwrap();
 
-    let outsider = Address::generate(&e);
+    let outsider = user(&e);
     let epoch_before = client.get_config_epoch();
     let events_before = e.events().all().len();
 

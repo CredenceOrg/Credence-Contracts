@@ -337,6 +337,7 @@ the crate), all **instance** storage.
 | `FeeConfig` | Optional creation-fee config (treasury + bps) |
 | `PenaltyConfig` | Optional early-exit penalty config (treasury + bps) |
 | `AccumulatedFees` | Accrued creation fees pending collection |
+| `Paused` | Emergency pause flag (absent = not paused) |
 
 TTL: no `extend_ttl` calls in this crate; instance entries rely on Soroban's
 default TTL behavior rather than an explicit bump policy.

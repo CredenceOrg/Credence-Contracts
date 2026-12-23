@@ -4,6 +4,8 @@
   "metric_help": "cpu_insns and mem_bytes are modelled host costs; read/write_entries and read/write_bytes are the ledger rw-unit footprint. See docs/gas-benchmark-notes.md.",
   "entrypoints": {
     "queue_operation": {
+      "cpu_insns": 94338,
+      "mem_bytes": 12822,
       "cpu_insns": 95503,
       "mem_bytes": 13110,
       "read_entries": 2,

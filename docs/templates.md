@@ -31,6 +31,20 @@ Canonical Soroban contract template for the Credence workspace. Copy this crate 
 | `updated_at` | u64  | Ledger timestamp of the last write                           |
 | `expires_at` | u64  | Ledger timestamp when the record expires (0 = never expires) |
 
+### `TemplateError`
+
+| Code | Variant | Condition |
+| ---: | --- | --- |
+| 1 | `RecordNotFound` | No record exists for the requested owner |
+| 2 | `RecordExpired` | The requested record has expired |
+| 3 | `RecordNotExpired` | A purge was requested before the record expired |
+
+Use a contract-local error enum for failures specific to a contract's domain,
+and assign its discriminants explicitly so they remain stable for clients and
+indexers. Use the shared `credence_errors::ContractError` catalogue only when
+an existing shared variant accurately describes the failure (for example,
+initialization and expiry validation); do not borrow unrelated shared variants.
+
 ## Contract Functions
 
 ### `initialize(admin: Address)`
@@ -47,7 +61,11 @@ Delete the record for `owner`. Requires admin authorization. No-op if the record
 
 ### `get_record(owner: Address) -> Record`
 
-Return the record for `owner`. Returns `BondNotFound` if none exists, or `SignatureExpired` if the current timestamp is >= `expires_at`. This is a read-only operation: it never purges storage. A failed invocation rolls back all writes, so cleanup must not be combined with an erroring read.
+Return the record for `owner`. Returns `TemplateError::RecordNotFound` if none
+exists, or `TemplateError::RecordExpired` if the current timestamp is >=
+`expires_at`. This is a read-only operation: it never purges storage. A failed
+invocation rolls back all writes, so cleanup must not be combined with an
+erroring read.
 
 ### `has_record(owner: Address) -> bool`
 
@@ -55,7 +73,12 @@ Return `true` if an active record exists for `owner`, `false` otherwise. This re
 
 ### `purge_expired(owner: Address)`
 
-Permissionlessly remove an expired record and emit `record_purged`. Permissionless cleanup is safe because it can only remove data that is already expired. Returns `BondNotFound` if the record does not exist and `LockupNotExpired` if it is not yet expired. Keep cleanup in this separate successful invocation: Soroban rolls back writes if an invocation panics.
+Permissionlessly remove an expired record and emit `record_purged`.
+Permissionless cleanup is safe because it can only remove data that is already
+expired. Returns `TemplateError::RecordNotFound` if the record does not exist
+and `TemplateError::RecordNotExpired` if it is not yet expired. Keep cleanup in
+this separate successful invocation: Soroban rolls back writes if an
+invocation panics.
 
 ### `is_expired(owner: Address) -> bool`
 

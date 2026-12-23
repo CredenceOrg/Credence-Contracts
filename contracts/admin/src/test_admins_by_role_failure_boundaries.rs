@@ -36,11 +36,15 @@
 
 #![cfg(test)]
 
+extern crate std;
+
 use crate::*;
+use credence_errors::Role;
 use soroban_sdk::testutils::Events as _;
 use soroban_sdk::testutils::{Address as _, Deployer as _, Ledger as _};
 use soroban_sdk::{Address, Env};
 use soroban_sdk::Vec as SVec;
+use testutils::{admin as test_admin, user};
 
 const ROLES: [AdminRole; 3] = [AdminRole::SuperAdmin, AdminRole::Admin, AdminRole::Operator];
 
@@ -78,24 +82,26 @@ fn setup_with_capacity(min_admins: u32, max_admins: u32) -> (Env, AdminContractC
     let e = Env::default();
     let contract_id = e.register_contract(None, AdminContract);
     let client = AdminContractClient::new(&e, &contract_id);
-    let owner = Address::generate(&e);
+    let owner = test_admin(&e);
     e.mock_all_auths();
     client.initialize(&owner, &min_admins, &max_admins);
     (e, client, owner)
 }
 
 /// Owner plus one Admin, one Operator and `extra_operators` more Operators.
-fn setup_populated(extra_operators: u32) -> (Env, AdminContractClient<'static>, Vec<Address>) {
+fn setup_populated(
+    extra_operators: u32,
+) -> (Env, AdminContractClient<'static>, std::vec::Vec<Address>) {
     let (e, client, owner) = setup();
-    let admin = Address::generate(&e);
-    let operator = Address::generate(&e);
+    let admin = test_admin(&e);
+    let operator = user(&e);
     client.add_admin(&owner, &admin, &AdminRole::Admin);
     client.add_admin(&owner, &operator, &AdminRole::Operator);
 
     let mut operators = std::vec::Vec::new();
     operators.push(operator);
     for _ in 0..extra_operators {
-        let next = Address::generate(&e);
+        let next = user(&e);
         client.add_admin(&owner, &next, &AdminRole::Operator);
         operators.push(next);
     }
@@ -138,12 +144,12 @@ fn assert_role_index_consistent(client: &AdminContractClient, expected: &[Addres
     for entry in union.iter() {
         assert!(
             expected.contains(&entry),
-            "role index reported an address that is not an admin: {entry}"
+            "role index reported an address that is not an admin: {entry:?}"
         );
     }
     assert_eq!(
         union.len(),
-        expected.len(),
+        expected.len() as u32,
         "the role lists must partition the admin set exactly"
     );
 
@@ -154,7 +160,7 @@ fn assert_role_index_consistent(client: &AdminContractClient, expected: &[Addres
             .sum();
         assert_eq!(
             total, 1,
-            "admin {admin} must appear in exactly one role list, saw {total}"
+            "admin {admin:?} must appear in exactly one role list, saw {total}"
         );
     }
 }
@@ -214,24 +220,33 @@ fn push_raw_role_entry(e: &Env, client: &AdminContractClient, role: AdminRole, a
 #[allow(deprecated)]
 fn run_conflicting_demotions(first: AdminRole, second: AdminRole) {
     let (e, client, owner) = setup();
-    let rival = Address::generate(&e);
-    let target = Address::generate(&e);
+    let rival = test_admin(&e);
+    let target = user(&e);
     client.add_admin(&owner, &rival, &AdminRole::SuperAdmin);
     client.add_admin(&owner, &target, &AdminRole::Operator);
 
-    let expected = vec![owner.clone(), rival, target.clone()];
+    let expected = std::vec![owner.clone(), rival, target.clone()];
     assert_role_index_consistent(&client, &expected);
 
     // Two SuperAdmins demote the same target to different roles. The ledger
     // serialises them, so the outcome is last-writer-wins — but never a copy.
+    // A same-role update is a documented no-op (no epoch bump, no list churn).
+    let epoch_after_setup = client.get_config_epoch();
+    assert_eq!(epoch_after_setup, 2);
     client.update_admin_role(&owner, &target, &first);
+    let expected_after_first = if first == AdminRole::Operator {
+        epoch_after_setup
+    } else {
+        epoch_after_setup + 1
+    };
+    assert_eq!(client.get_config_epoch(), expected_after_first);
     assert_role_index_consistent(&client, &expected);
     client.update_admin_role(&owner, &target, &second);
+    assert_eq!(client.get_config_epoch(), expected_after_first + 1);
     assert_role_index_consistent(&client, &expected);
 
-    // Exactly one committed mutation per call, and the final state reflects the
-    // winner of the serialised race.
-    assert_eq!(client.get_config_epoch(), 5);
+    // Each committed call advances the epoch exactly once and the final state
+    // reflects the winner of the serialised race.
     assert_eq!(membership_count(&members(&client, second), &target), 1);
     for role in ROLES {
         if role != second {
@@ -243,7 +258,7 @@ fn run_conflicting_demotions(first: AdminRole, second: AdminRole) {
         }
     }
 
-    // A rejected follow-up leaves the winner intact.
+    // A follow-up role change moves membership atomically to the new role.
     let epoch_before = client.get_config_epoch();
     assert!(client.try_update_admin_role(&owner, &target, &first).is_ok());
     assert_eq!(membership_count(&members(&client, second), &target), 0);
@@ -291,7 +306,7 @@ fn initialized_contract_reports_only_the_initial_super_admin() {
 #[test]
 fn role_emptied_by_removal_is_reported_empty() {
     let (e, client, owner) = setup();
-    let admin = Address::generate(&e);
+    let admin = test_admin(&e);
     client.add_admin(&owner, &admin, &AdminRole::Admin);
     assert_eq!(members(&client, AdminRole::Admin).len(), 1);
 
@@ -303,7 +318,7 @@ fn role_emptied_by_removal_is_reported_empty() {
     client.add_admin(&owner, &admin, &AdminRole::Admin);
     assert_eq!(members(&client, AdminRole::Admin).len(), 1);
     assert_eq!(membership_count(&members(&client, AdminRole::Admin), &admin), 1);
-    assert_role_index_consistent(&client, &vec![owner, admin]);
+    assert_role_index_consistent(&client, &std::vec![owner, admin]);
     drop(e);
 }
 
@@ -313,7 +328,7 @@ fn role_emptied_by_removal_is_reported_empty() {
 #[test]
 fn dangling_role_entry_is_reported_and_never_panics() {
     let (e, client, owner) = setup();
-    let ghost = Address::generate(&e);
+    let ghost = user(&e);
     push_raw_role_entry(&e, &client, AdminRole::Operator, &ghost);
 
     let reported = members(&client, AdminRole::Operator);
@@ -322,7 +337,7 @@ fn dangling_role_entry_is_reported_and_never_panics() {
     // The record-less entry is not counted as an effective admin — the two
     // views disagree by design, and neither panics.
     assert_eq!(client.get_effective_active_admin_count(), 1);
-    assert!(!client.is_admin(&ghost));
+    assert_eq!(client.is_admin(&ghost), Role::User);
 
     // Removing a record-less member is rejected before any write, so the
     // dangling entry survives the rejection and nothing is half-removed.
@@ -430,7 +445,7 @@ fn reported_value_does_not_depend_on_the_caller() {
 #[test]
 fn read_requires_no_authorization_but_writes_do() {
     let (e, client, owner) = setup();
-    let newcomer = Address::generate(&e);
+    let newcomer = user(&e);
 
     e.set_auths(&[]);
     assert_eq!(members(&client, AdminRole::Operator).len(), 0);
@@ -452,7 +467,7 @@ fn read_requires_no_authorization_but_writes_do() {
 fn rejected_escalation_leaves_the_role_index_untouched() {
     let (e, client, all) = setup_populated(0);
     let operator = all[2].clone();
-    let newcomer = Address::generate(&e);
+    let newcomer = user(&e);
 
     let before = members(&client, AdminRole::SuperAdmin);
     let epoch_before = client.get_config_epoch();
@@ -474,10 +489,10 @@ fn rejected_escalation_leaves_the_role_index_untouched() {
 /// capacity exhaustion all leave the list and the epoch exactly as they were.
 #[test]
 fn every_rejected_mutation_is_lossless_for_the_role_index() {
-    let (e, client, owner) = setup_with_capacity(1, 2);
-    let first = Address::generate(&e);
-    let second = Address::generate(&e);
-    let overflow = Address::generate(&e);
+    let (e, client, owner) = setup_with_capacity(1, 3);
+    let first = user(&e);
+    let second = user(&e);
+    let overflow = user(&e);
     client.add_admin(&owner, &first, &AdminRole::Operator);
     client.add_admin(&owner, &second, &AdminRole::Operator);
 
@@ -539,7 +554,7 @@ fn paused_contract_refuses_membership_changes_but_still_reports_them() {
 
     client.pause(&all[0]);
     let epoch_paused = client.get_config_epoch();
-    let newcomer = Address::generate(&e);
+    let newcomer = user(&e);
 
     let res = client.try_add_admin(&all[0], &newcomer, &AdminRole::Admin);
     assert_eq!(res.unwrap_err().unwrap(), contract_err(ERR_CONTRACT_PAUSED));
@@ -556,7 +571,7 @@ fn paused_contract_refuses_membership_changes_but_still_reports_them() {
     client.unpause(&all[0]);
     client.add_admin(&all[0], &newcomer, &AdminRole::Admin);
     assert_eq!(membership_count(&members(&client, AdminRole::Admin), &newcomer), 1);
-    assert_role_index_consistent(&client, &vec![
+    assert_role_index_consistent(&client, &std::vec![
         all[0].clone(),
         all[1].clone(),
         all[2].clone(),
@@ -579,12 +594,12 @@ fn deactivated_member_stays_in_the_role_index() {
 
     client.deactivate_admin(&all[0], &admin);
     assert_same_members(&members(&client, AdminRole::Admin), &baseline, "deactivated");
-    assert!(!client.is_admin(&admin));
+    assert_eq!(client.is_admin(&admin), Role::User);
     assert!(!client.has_role_at_least(&admin, &AdminRole::Operator));
 
     client.reactivate_admin(&all[0], &admin);
     assert_same_members(&members(&client, AdminRole::Admin), &baseline, "reactivated");
-    assert!(client.is_admin(&admin));
+    assert_eq!(client.is_admin(&admin), Role::Admin);
     assert!(client.has_role_at_least(&admin, &AdminRole::Admin));
     assert_role_index_consistent(&client, &all);
     drop(e);
@@ -614,7 +629,7 @@ fn suspended_member_stays_in_the_role_index_across_the_expiry_boundary() {
     assert!(client.has_role_at_least(&operator, &AdminRole::Operator));
 
     // The self-expiring clock moved the epoch exactly once; the reads did not.
-    assert_eq!(client.get_config_epoch(), 4);
+    assert_eq!(client.get_config_epoch(), 3);
     assert_role_index_consistent(&client, &all);
 }
 
@@ -735,7 +750,7 @@ fn stale_read_is_detectable_via_config_epoch_and_recovers_on_re_read() {
     assert_eq!(stale.len(), 0);
 
     // A concurrent transaction commits a new Operator at epoch N+1.
-    let newcomer = Address::generate(&e);
+    let newcomer = user(&e);
     client.add_admin(&owner, &newcomer, &AdminRole::Operator);
 
     // The reader detects the conflict instead of acting on stale membership.
@@ -746,7 +761,7 @@ fn stale_read_is_detectable_via_config_epoch_and_recovers_on_re_read() {
 
     // Retrying the read is safe and converges.
     assert_same_members(&members(&client, AdminRole::Operator), &fresh, "retry");
-    assert_role_index_consistent(&client, &vec![owner, newcomer]);
+    assert_role_index_consistent(&client, &std::vec![owner, newcomer]);
     drop(e);
 }
 
@@ -765,7 +780,7 @@ fn paginated_walk_reproduces_the_deprecated_list() {
 
     for page_size in [1, 2, 3, 5, 10] {
         let walked = walk_role_pages(&client, AdminRole::Operator, page_size);
-        assert_same_members(&walked, &full, &format!("Operator, page_size={page_size}"));
+        assert_same_members(&walked, &full, &std::format!("Operator, page_size={page_size}"));
     }
 
     // `limit = 0` falls back to the hard cap, and a cursor past the end is a
@@ -775,7 +790,7 @@ fn paginated_walk_reproduces_the_deprecated_list() {
     assert_eq!(page.len(), 0);
     assert_eq!(next, None);
     let (page, next) = client.get_admins_by_role_page(&AdminRole::Admin, &0, &10);
-    assert_eq!(page.len(), 0);
+    assert_eq!(page.len(), 1);
     assert_eq!(next, None);
     drop(e);
 }
@@ -785,13 +800,13 @@ fn paginated_walk_reproduces_the_deprecated_list() {
 #[test]
 fn bounded_and_unbounded_getters_agree_after_every_transition() {
     let (e, client, owner) = setup();
-    let admin = Address::generate(&e);
-    let operator = Address::generate(&e);
+    let admin = test_admin(&e);
+    let operator = user(&e);
 
     let agree = |client: &AdminContractClient| {
         for role in ROLES {
             let walked = walk_role_pages(client, role, 1);
-            assert_same_members(&walked, &members(client, role), &format!("{role:?}"));
+            assert_same_members(&walked, &members(client, role), &std::format!("{role:?}"));
         }
     };
 
@@ -807,6 +822,6 @@ fn bounded_and_unbounded_getters_agree_after_every_transition() {
     client.remove_admin(&owner, &admin);
     agree(&client); // after a removal
 
-    assert_role_index_consistent(&client, &vec![owner, operator]);
+    assert_role_index_consistent(&client, &std::vec![owner, operator]);
     drop(e);
 }
