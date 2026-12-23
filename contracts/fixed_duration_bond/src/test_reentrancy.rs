@@ -198,7 +198,7 @@ fn hostile_token_reentry_into_withdraw_is_rejected() {
     let contract_before = setup.token.balance(&setup.contract);
     arm(&setup, "withdraw", &setup.owner);
 
-    let withdrawn = setup.client.withdraw(&setup.owner);
+    let withdrawn = setup.client.withdraw(&setup.owner, &bond.id);
 
     assert_reentry_rejected(&setup.token);
     assert!(!withdrawn.active);
@@ -220,7 +220,7 @@ fn hostile_token_reentry_into_withdraw_early_is_rejected() {
     let contract_before = setup.token.balance(&setup.contract);
     arm(&setup, "withdraw_early", &setup.owner);
 
-    let withdrawn = setup.client.withdraw_early(&setup.owner);
+    let withdrawn = setup.client.withdraw_early(&setup.owner, &bond.id);
 
     assert_reentry_rejected(&setup.token);
     assert!(!withdrawn.active);

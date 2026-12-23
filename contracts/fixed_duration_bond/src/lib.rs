@@ -5,7 +5,7 @@
 use credence_errors::ContractError;
 use interfaces::governable::Governable;
 use soroban_sdk::{
-    contract, contractimpl, contracttype, panic_with_error, token, Address, Env, Symbol,
+    contract, contractimpl, contracttype, panic_with_error, token, Address, Env, Symbol, Vec,
 };
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -26,6 +26,9 @@ const BPS_DENOMINATOR: i128 = 10_000;
 const STORAGE_TTL_EXTEND_TO: u32 = 6_312_000;
 const STORAGE_TTL_THRESHOLD: u32 = STORAGE_TTL_EXTEND_TO / 2;
 
+/// Maximum number of concurrently active bonds an owner may hold.
+pub const MAX_ACTIVE_BONDS_PER_OWNER: u32 = 32;
+
 /// Unique signature domain for cross-contract replay protection.
 #[allow(dead_code)]
 const SIGNATURE_DOMAIN: &str = "FixedDurationBond";
@@ -37,13 +40,23 @@ const SIGNATURE_DOMAIN: &str = "FixedDurationBond";
 pub enum DataKey {
     Admin,
     Token,
-    Bond(Address),
+    Bond(Address, u64),
+    NextBondId(Address),
+    OwnerBonds(Address),
     FeeConfig,
     PenaltyConfig,
     AccumulatedFees,
     PendingAdmin,
     /// Emergency pause flag. Absent means not paused.
     Paused,
+}
+
+/// Legacy single-bond storage key retained so pre-existing `Bond(owner)`
+/// entries remain readable and withdrawable as bond id 0.
+#[contracttype]
+#[derive(Clone)]
+enum LegacyDataKey {
+    Bond(Address),
 }
 
 // ─── Configuration Types ────────────────────────────────────────────────────
@@ -69,6 +82,8 @@ struct PenaltyConfig {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FixedBond {
+    /// Per-owner bond identifier (0 for migrated legacy bonds).
+    pub id: u64,
     pub owner: Address,
     /// Net bonded amount (after any creation fee deduction).
     pub amount: i128,
@@ -86,6 +101,20 @@ pub struct FixedBond {
     pub penalty_treasury: Option<Address>,
     /// `false` once withdrawn.
     pub active: bool,
+}
+
+/// Pre-migration bond record stored under the legacy `Bond(owner)` key.
+#[contracttype]
+#[derive(Clone)]
+struct LegacyFixedBond {
+    owner: Address,
+    amount: i128,
+    bond_start: u64,
+    bond_duration: u64,
+    bond_expiry: u64,
+    penalty_bps: u32,
+    penalty_treasury: Option<Address>,
+    active: bool,
 }
 
 // ─── Duration Validation ────────────────────────────────────────────────────
@@ -122,41 +151,126 @@ fn require_positive_amount(e: &Env, amount: i128) {
     }
 }
 
-fn require_no_active_bond(e: &Env, owner: &Address) {
-    if load_bond(e, owner).map(|bond| bond.active).unwrap_or(false) {
-        panic_with_error!(e, ContractError::BondAlreadyExists);
-    }
-}
-
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
         .extend_ttl(STORAGE_TTL_THRESHOLD, STORAGE_TTL_EXTEND_TO);
 }
 
-fn load_bond(e: &Env, owner: &Address) -> Option<FixedBond> {
-    let key = DataKey::Bond(owner.clone());
+fn bump_persistent_ttl(e: &Env, key: &DataKey) {
+    e.storage()
+        .persistent()
+        .extend_ttl(key, STORAGE_TTL_THRESHOLD, STORAGE_TTL_EXTEND_TO);
+}
+
+fn next_bond_id(e: &Env, owner: &Address) -> u64 {
+    let key = DataKey::NextBondId(owner.clone());
+    let id: u64 = e.storage().persistent().get(&key).unwrap_or(0);
+    if e.storage().persistent().has(&key) {
+        bump_persistent_ttl(e, &key);
+    }
+    id
+}
+
+fn set_next_bond_id(e: &Env, owner: &Address, id: u64) {
+    let key = DataKey::NextBondId(owner.clone());
+    e.storage().persistent().set(&key, &id);
+    bump_persistent_ttl(e, &key);
+}
+
+fn owner_bond_ids(e: &Env, owner: &Address) -> Vec<u64> {
+    let key = DataKey::OwnerBonds(owner.clone());
+    let ids: Vec<u64> = e
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(e));
+    if e.storage().persistent().has(&key) {
+        bump_persistent_ttl(e, &key);
+    }
+    ids
+}
+
+fn save_owner_bond_ids(e: &Env, owner: &Address, ids: &Vec<u64>) {
+    let key = DataKey::OwnerBonds(owner.clone());
+    if ids.is_empty() {
+        e.storage().persistent().remove(&key);
+    } else {
+        e.storage().persistent().set(&key, ids);
+        bump_persistent_ttl(e, &key);
+    }
+}
+
+/// Move a pre-existing legacy `Bond(owner)` record to `Bond(owner, 0)`.
+fn migrate_legacy_bond(e: &Env, owner: &Address) {
+    let new_key = DataKey::Bond(owner.clone(), 0);
+    if e.storage().persistent().has(&new_key) {
+        return;
+    }
+    let legacy_key = LegacyDataKey::Bond(owner.clone());
+    if let Some(legacy) = e
+        .storage()
+        .persistent()
+        .get::<_, LegacyFixedBond>(&legacy_key)
+    {
+        let bond = FixedBond {
+            id: 0,
+            owner: legacy.owner,
+            amount: legacy.amount,
+            bond_start: legacy.bond_start,
+            bond_duration: legacy.bond_duration,
+            bond_expiry: legacy.bond_expiry,
+            penalty_bps: legacy.penalty_bps,
+            penalty_treasury: legacy.penalty_treasury,
+            active: legacy.active,
+        };
+        e.storage().persistent().set(&new_key, &bond);
+        bump_persistent_ttl(e, &new_key);
+        e.storage().persistent().remove(&legacy_key);
+
+        let mut ids = owner_bond_ids(e, owner);
+        if !ids.contains(0_u64) {
+            ids.push_back(0);
+            save_owner_bond_ids(e, owner, &ids);
+        }
+        if next_bond_id(e, owner) == 0 {
+            set_next_bond_id(e, owner, 1);
+        }
+    }
+}
+
+fn load_bond(e: &Env, owner: &Address, bond_id: u64) -> Option<FixedBond> {
+    if bond_id == 0 {
+        migrate_legacy_bond(e, owner);
+    }
+    let key = DataKey::Bond(owner.clone(), bond_id);
     let bond = e.storage().persistent().get(&key);
     if bond.is_some() {
-        e.storage()
-            .persistent()
-            .extend_ttl(&key, STORAGE_TTL_THRESHOLD, STORAGE_TTL_EXTEND_TO);
+        bump_persistent_ttl(e, &key);
     }
     bond
 }
 
 fn save_bond(e: &Env, bond: &FixedBond) {
-    let key = DataKey::Bond(bond.owner.clone());
+    let key = DataKey::Bond(bond.owner.clone(), bond.id);
     e.storage().persistent().set(&key, bond);
-    e.storage()
-        .persistent()
-        .extend_ttl(&key, STORAGE_TTL_THRESHOLD, STORAGE_TTL_EXTEND_TO);
+    bump_persistent_ttl(e, &key);
 }
 
-fn remove_bond(e: &Env, owner: &Address) {
+fn remove_bond(e: &Env, owner: &Address, bond_id: u64) {
     e.storage()
         .persistent()
-        .remove(&DataKey::Bond(owner.clone()));
+        .remove(&DataKey::Bond(owner.clone(), bond_id));
+    if bond_id == 0 {
+        e.storage()
+            .persistent()
+            .remove(&LegacyDataKey::Bond(owner.clone()));
+    }
+    let mut ids = owner_bond_ids(e, owner);
+    if let Some(pos) = ids.first_index_of(bond_id) {
+        ids.remove(pos);
+        save_owner_bond_ids(e, owner, &ids);
+    }
 }
 
 fn require_valid_penalty_bps(e: &Env, bps: u32) {
@@ -328,12 +442,12 @@ impl FixedDurationBond {
         fees
     }
 
-    /// Lock `amount` USDC for `duration_secs`. One active bond per address.
+    /// Lock `amount` USDC for `duration_secs`, assigning a new per-owner bond id.
     /// Rejects with `ContractPaused` while paused.
     ///
     /// # CEI pattern
     ///
-    /// 1. **Checks**: Validate inputs (amount, duration, no existing bond).
+    /// 1. **Checks**: Validate inputs (amount, duration, active-bond cap).
     /// 2. **Effects**: Compute bond state, update storage (accumulated fees).
     /// 3. **Interactions**: Transfer tokens from owner to contract.
     ///
@@ -344,11 +458,21 @@ impl FixedDurationBond {
         require_not_paused(&e);
         owner.require_auth();
         require_positive_amount(&e, amount);
-        require_no_active_bond(&e, &owner);
+
+        // Ensure any legacy single-bond entry is migrated before allocating.
+        migrate_legacy_bond(&e, &owner);
+        let mut ids = owner_bond_ids(&e, &owner);
+        if ids.len() >= MAX_ACTIVE_BONDS_PER_OWNER {
+            panic_with_error!(e, ContractError::StorageCapReached);
+        }
 
         // Validate duration and compute expiry with overflow protection.
         let bond_expiry = validate_duration_and_expiry(&e, duration_secs);
         let bond_start = e.ledger().timestamp();
+        let bond_id = next_bond_id(&e, &owner);
+        let next_id = bond_id
+            .checked_add(1)
+            .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow));
 
         // Snapshot penalty config at creation time.
         let penalty_cfg: Option<PenaltyConfig> =
@@ -393,6 +517,7 @@ impl FixedDurationBond {
         }
 
         let bond = FixedBond {
+            id: bond_id,
             owner: owner.clone(),
             amount: net_amount,
             bond_start,
@@ -403,10 +528,13 @@ impl FixedDurationBond {
             active: true,
         };
         save_bond(&e, &bond);
+        ids.push_back(bond_id);
+        save_owner_bond_ids(&e, &owner, &ids);
+        set_next_bond_id(&e, &owner, next_id);
 
         e.events().publish(
             (Symbol::new(&e, "bond_created"), owner.clone()),
-            (net_amount, bond_expiry),
+            (bond_id, net_amount, bond_expiry),
         );
 
         // Interactions: transfer tokens AFTER state is committed.
@@ -415,13 +543,13 @@ impl FixedDurationBond {
         bond
     }
 
-    /// Withdraw full principal after lock period and remove the bond record.
+    /// Withdraw full principal for `bond_id` after lock period and remove the record.
     ///
     /// Intentionally not pause-gated: owners can always exit matured bonds.
-    pub fn withdraw(e: Env, owner: Address) -> FixedBond {
+    pub fn withdraw(e: Env, owner: Address, bond_id: u64) -> FixedBond {
         bump_instance_ttl(&e);
         owner.require_auth();
-        let mut bond: FixedBond = load_bond(&e, &owner)
+        let mut bond: FixedBond = load_bond(&e, &owner, bond_id)
             .unwrap_or_else(|| panic_with_error!(e, ContractError::BondNotFound));
 
         if !bond.active {
@@ -435,24 +563,24 @@ impl FixedDurationBond {
 
         // CEI: deactivate bond before external transfer.
         bond.active = false;
-        remove_bond(&e, &owner);
+        remove_bond(&e, &owner, bond_id);
 
         let amount = bond.amount;
         transfer_out(&e, &owner, amount);
 
         e.events()
-            .publish((Symbol::new(&e, "bond_withdrawn"), owner), amount);
+            .publish((Symbol::new(&e, "bond_withdrawn"), owner), (bond_id, amount));
 
         bond
     }
 
-    /// Withdraw before lock period with penalty deducted and remove the bond record.
+    /// Withdraw before lock period for `bond_id` with penalty deducted and remove the record.
     /// Rejects with `ContractPaused` while paused.
-    pub fn withdraw_early(e: Env, owner: Address) -> FixedBond {
+    pub fn withdraw_early(e: Env, owner: Address, bond_id: u64) -> FixedBond {
         bump_instance_ttl(&e);
         require_not_paused(&e);
         owner.require_auth();
-        let mut bond: FixedBond = load_bond(&e, &owner)
+        let mut bond: FixedBond = load_bond(&e, &owner, bond_id)
             .unwrap_or_else(|| panic_with_error!(e, ContractError::BondNotFound));
 
         if !bond.active {
@@ -497,11 +625,11 @@ impl FixedDurationBond {
 
         // CEI: deactivate bond before external transfers.
         bond.active = false;
-        remove_bond(&e, &owner);
+        remove_bond(&e, &owner, bond_id);
 
         e.events().publish(
             (Symbol::new(&e, "bond_early_exit"), owner.clone()),
-            (net_amount, penalty, penalty_treasury.clone()),
+            (bond_id, net_amount, penalty, penalty_treasury.clone()),
         );
 
         // Transfer net amount to owner.
@@ -524,28 +652,29 @@ impl FixedDurationBond {
         read_paused(&e)
     }
 
-    /// Return the bond state for `owner`. Panics if none exists.
-    pub fn get_bond(e: Env, owner: Address) -> FixedBond {
+    /// Return the bond state for `(owner, bond_id)`. Panics if none exists.
+    pub fn get_bond(e: Env, owner: Address, bond_id: u64) -> FixedBond {
         bump_instance_ttl(&e);
-        load_bond(&e, &owner).unwrap_or_else(|| panic_with_error!(e, ContractError::BondNotFound))
+        load_bond(&e, &owner, bond_id)
+            .unwrap_or_else(|| panic_with_error!(e, ContractError::BondNotFound))
     }
 
-    /// True if the lock period has elapsed.
-    pub fn is_matured(e: Env, owner: Address) -> bool {
+    /// True if the lock period for `bond_id` has elapsed.
+    pub fn is_matured(e: Env, owner: Address, bond_id: u64) -> bool {
         bump_instance_ttl(&e);
-        let bond = load_bond(&e, &owner);
+        let bond = load_bond(&e, &owner, bond_id);
         match bond {
             Some(b) => e.ledger().timestamp() >= b.bond_expiry,
             None => false,
         }
     }
 
-    /// Seconds until maturity; 0 if already matured or no bond exists.
+    /// Seconds until maturity for `bond_id`; 0 if matured or no bond exists.
     ///
     /// Uses `saturating_sub` — always safe even when `now > bond_expiry`.
-    pub fn get_time_remaining(e: Env, owner: Address) -> u64 {
+    pub fn get_time_remaining(e: Env, owner: Address, bond_id: u64) -> u64 {
         bump_instance_ttl(&e);
-        let bond = load_bond(&e, &owner);
+        let bond = load_bond(&e, &owner, bond_id);
         match bond {
             Some(b) => {
                 let now = e.ledger().timestamp();
@@ -553,6 +682,32 @@ impl FixedDurationBond {
             }
             None => 0,
         }
+    }
+
+    /// Return one page of an owner's active bonds in creation order.
+    pub fn get_bonds(e: Env, owner: Address, start: u32, limit: u32) -> Vec<FixedBond> {
+        bump_instance_ttl(&e);
+        let mut result = Vec::new(&e);
+        if limit == 0 {
+            return result;
+        }
+        migrate_legacy_bond(&e, &owner);
+        let ids = owner_bond_ids(&e, &owner);
+        let len = ids.len();
+        if start >= len {
+            return result;
+        }
+        let end = start.saturating_add(limit).min(len);
+        let mut i = start;
+        while i < end {
+            if let Some(id) = ids.get(i) {
+                if let Some(bond) = load_bond(&e, &owner, id) {
+                    result.push_back(bond);
+                }
+            }
+            i += 1;
+        }
+        result
     }
 
     /// Return the configured creation fee `(treasury, fee_bps)`, or `None` if unset.
@@ -988,7 +1143,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         // No time advancement — withdraw should fail.
         assert_contract_error!(
-            client.try_withdraw(&owner),
+            client.try_withdraw(&owner, &0_u64),
             ContractError::LockupNotExpired
         );
     }
@@ -1001,7 +1156,7 @@ mod tests {
 
         set_timestamp(&e, 86_401);
 
-        let bond = client.withdraw(&owner);
+        let bond = client.withdraw(&owner, &0_u64);
         assert!(!bond.active);
         assert_eq!(bond.amount, 1000);
     }
@@ -1011,7 +1166,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
-        assert!(!client.is_matured(&owner));
+        assert!(!client.is_matured(&owner, &0_u64));
     }
 
     #[test]
@@ -1021,7 +1176,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
-        assert!(client.is_matured(&owner));
+        assert!(client.is_matured(&owner, &0_u64));
     }
 
     #[test]
@@ -1031,7 +1186,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 43_200); // Halfway.
-        let remaining = client.get_time_remaining(&owner);
+        let remaining = client.get_time_remaining(&owner, &0_u64);
         assert_eq!(remaining, 43_200);
     }
 
@@ -1042,7 +1197,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 200_000);
-        let remaining = client.get_time_remaining(&owner);
+        let remaining = client.get_time_remaining(&owner, &0_u64);
         assert_eq!(remaining, 0);
     }
 
@@ -1050,7 +1205,7 @@ mod tests {
     fn test_get_time_remaining_no_bond_returns_zero() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let remaining = client.get_time_remaining(&owner);
+        let remaining = client.get_time_remaining(&owner, &0_u64);
         assert_eq!(remaining, 0);
     }
 
@@ -1093,16 +1248,145 @@ mod tests {
     }
 
     #[test]
-    fn test_duplicate_bond_rejected() {
+    fn test_multiple_concurrent_bonds_allowed() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
-        create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
-        client.create_bond(&owner, &5000_i128, &86_400_u64);
-        assert_contract_error!(
-            client.try_create_bond(&owner, &5000_i128, &86_400_u64),
-            ContractError::BondAlreadyExists
-        );
+        let b0 = create_bond_with_funds(&e, &client, &owner, &1000_i128, &(30 * 86_400_u64));
+        let b1 = create_bond_with_funds(&e, &client, &owner, &2000_i128, &(90 * 86_400_u64));
+        let b2 = create_bond_with_funds(&e, &client, &owner, &3000_i128, &(365 * 86_400_u64));
+        assert_eq!(b0.id, 0);
+        assert_eq!(b1.id, 1);
+        assert_eq!(b2.id, 2);
+        assert_eq!(client.get_bond(&owner, &0_u64).amount, 1000);
+        assert_eq!(client.get_bond(&owner, &1_u64).amount, 2000);
+        assert_eq!(client.get_bond(&owner, &2_u64).amount, 3000);
+    }
+
+    #[test]
+    fn test_get_bonds_pagination_and_independent_withdraw() {
+        let (e, _admin, _token, client) = setup();
+        let owner = Address::generate(&e);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &(30 * 86_400_u64));
+        create_bond_with_funds(&e, &client, &owner, &2000_i128, &(90 * 86_400_u64));
+        create_bond_with_funds(&e, &client, &owner, &3000_i128, &(365 * 86_400_u64));
+
+        let page1 = client.get_bonds(&owner, &0_u32, &2_u32);
+        assert_eq!(page1.len(), 2);
+        assert_eq!(page1.get(0).unwrap().id, 0);
+        assert_eq!(page1.get(1).unwrap().id, 1);
+
+        let page2 = client.get_bonds(&owner, &2_u32, &10_u32);
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2.get(0).unwrap().id, 2);
+
+        assert_eq!(client.get_bonds(&owner, &5_u32, &10_u32).len(), 0);
+        assert_eq!(client.get_bonds(&owner, &0_u32, &0_u32).len(), 0);
+
+        set_timestamp(&e, 30 * 86_400);
+        let w0 = client.withdraw(&owner, &0_u64);
+        assert_eq!(w0.id, 0);
+        assert!(!w0.active);
+
+        let remaining = client.get_bonds(&owner, &0_u32, &10_u32);
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining.get(0).unwrap().id, 1);
+        assert_eq!(remaining.get(1).unwrap().id, 2);
+        assert_eq!(client.get_bond(&owner, &2_u64).amount, 3000);
+    }
+
+    #[test]
+    #[should_panic(expected = "HostError: Error(Contract, #224)")]
+    fn test_active_bond_cap_enforced() {
+        let (e, _admin, _token, client) = setup();
+        let owner = Address::generate(&e);
+        for _ in 0..MAX_ACTIVE_BONDS_PER_OWNER {
+            create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
+        }
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
+    }
+
+    #[test]
+    fn test_cap_allows_new_bond_after_withdraw() {
+        let (e, _admin, _token, client) = setup();
+        let owner = Address::generate(&e);
+        for _ in 0..MAX_ACTIVE_BONDS_PER_OWNER {
+            create_bond_with_funds(&e, &client, &owner, &1000_i128, &MIN_BOND_DURATION);
+        }
+        set_timestamp(&e, MIN_BOND_DURATION);
+        client.withdraw(&owner, &0_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
+        assert_eq!(bond.id, MAX_ACTIVE_BONDS_PER_OWNER as u64);
+        assert_eq!(client.get_bonds(&owner, &0_u32, &100_u32).len(), MAX_ACTIVE_BONDS_PER_OWNER);
+    }
+
+    #[test]
+    fn test_legacy_bond_migrates_and_is_withdrawable() {
+        let (e, _admin, _token, client) = setup();
+        let owner = Address::generate(&e);
+        let contract_id = client.address.clone();
+        let legacy = LegacyFixedBond {
+            owner: owner.clone(),
+            amount: 4000,
+            bond_start: 0,
+            bond_duration: 100,
+            bond_expiry: 100,
+            penalty_bps: 0,
+            penalty_treasury: None,
+            active: true,
+        };
+        e.as_contract(&contract_id, || {
+            e.storage()
+                .persistent()
+                .set(&LegacyDataKey::Bond(owner.clone()), &legacy);
+        });
+
+        let fetched = client.get_bond(&owner, &0_u64);
+        assert_eq!(fetched.id, 0);
+        assert_eq!(fetched.amount, 4000);
+
+        e.as_contract(&contract_id, || {
+            assert!(!e
+                .storage()
+                .persistent()
+                .has(&LegacyDataKey::Bond(owner.clone())));
+            assert!(e
+                .storage()
+                .persistent()
+                .has(&DataKey::Bond(owner.clone(), 0)));
+        });
+
+        set_timestamp(&e, 100);
+        let withdrawn = client.withdraw(&owner, &0_u64);
+        assert!(!withdrawn.active);
+        assert_eq!(withdrawn.amount, 4000);
+
+        let next = create_bond_with_funds(&e, &client, &owner, &7000_i128, &86_400_u64);
+        assert_eq!(next.id, 1);
+    }
+
+    #[test]
+    fn test_legacy_bond_migrates_on_withdraw_without_prior_read() {
+        let (e, _admin, _token, client) = setup();
+        let owner = Address::generate(&e);
+        let contract_id = client.address.clone();
+        let legacy = LegacyFixedBond {
+            owner: owner.clone(),
+            amount: 2500,
+            bond_start: 0,
+            bond_duration: 50,
+            bond_expiry: 50,
+            penalty_bps: 0,
+            penalty_treasury: None,
+            active: true,
+        };
+        e.as_contract(&contract_id, || {
+            e.storage()
+                .persistent()
+                .set(&LegacyDataKey::Bond(owner.clone()), &legacy);
+        });
+        set_timestamp(&e, 50);
+        let withdrawn = client.withdraw(&owner, &0_u64);
+        assert_eq!(withdrawn.amount, 2500);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1167,10 +1451,8 @@ mod tests {
         let owner = Address::generate(&e);
         // No penalty config set — penalty_bps defaults to 0.
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
-        client.withdraw_early(&owner);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
         assert_contract_error!(
-            client.try_withdraw_early(&owner),
+            client.try_withdraw_early(&owner, &0_u64),
             ContractError::EarlyExitConfigNotSet
         );
     }
@@ -1199,7 +1481,7 @@ mod tests {
         let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         assert_eq!(bond.penalty_bps, 1_000);
 
-        let result = client.withdraw_early(&owner);
+        let result = client.withdraw_early(&owner, &0_u64);
         assert!(!result.active);
     }
 
@@ -1232,7 +1514,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         let created = create_bond_with_funds(&e, &client, &owner, &10_000_i128, &(30 * 86_400_u64));
-        let retrieved = client.get_bond(&owner);
+        let retrieved = client.get_bond(&owner, &0_u64);
         assert_eq!(retrieved.owner, created.owner);
         assert_eq!(retrieved.amount, created.amount);
         assert_eq!(retrieved.bond_expiry, created.bond_expiry);
@@ -1244,7 +1526,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
-        let key = DataKey::Bond(owner);
+        let key = DataKey::Bond(owner, 0);
         let contract_id = client.address.clone();
         e.as_contract(&contract_id, || {
             assert!(e.storage().persistent().has(&key));
@@ -1257,11 +1539,11 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
-        let key = DataKey::Bond(owner.clone());
+        let key = DataKey::Bond(owner.clone(), 0);
         let contract_id = client.address.clone();
         e.ledger()
             .with_mut(|li| li.sequence_number = STORAGE_TTL_EXTEND_TO - 1);
-        client.get_bond(&owner);
+        client.get_bond(&owner, &0_u64);
         let ttl = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
         assert!(ttl >= BOND_TTL_THRESHOLD);
     }
@@ -1273,7 +1555,7 @@ mod tests {
         let contract_id = client.address.clone();
         e.ledger()
             .with_mut(|li| li.sequence_number = STORAGE_TTL_EXTEND_TO - 1);
-        client.get_time_remaining(&owner);
+        client.get_time_remaining(&owner, &0_u64);
         let ttl = e.as_contract(&contract_id, || e.storage().instance().get_ttl());
         assert!(ttl >= STORAGE_TTL_THRESHOLD);
     }
@@ -1291,7 +1573,7 @@ mod tests {
                 create_bond_with_funds(&e, &client, &owner, &1_i128, &MIN_BOND_DURATION);
             }
             e.cost_estimate().budget().reset_default();
-            client.get_bond(&first_owner.unwrap());
+            client.get_bond(&first_owner.unwrap(), &0_u64);
             e.cost_estimate().budget().cpu_instruction_cost()
         }
 
@@ -1309,8 +1591,8 @@ mod tests {
         let owner = Address::generate(&e);
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &MIN_BOND_DURATION);
         set_timestamp(&e, MIN_BOND_DURATION);
-        client.withdraw(&owner);
-        let key = DataKey::Bond(owner);
+        client.withdraw(&owner, &0_u64);
+        let key = DataKey::Bond(owner, 0);
         let contract_id = client.address.clone();
         e.as_contract(&contract_id, || {
             assert!(!e.storage().persistent().has(&key))
@@ -1450,7 +1732,7 @@ mod tests {
         let treasury_b_before = token_client.balance(&penalty_treasury_b);
 
         set_timestamp(&e, 100);
-        client.withdraw_early(&owner);
+        client.withdraw_early(&owner, &0_u64);
 
         // Penalty (10% of 10_000 = 1_000) must go to treasury_a (the snapshot).
         assert_eq!(token_client.balance(&penalty_treasury_a) - treasury_a_before, 1_000);
@@ -1484,7 +1766,7 @@ mod tests {
         // Change bps to 500 — existing bond must retain 1_000.
         client.set_penalty_config(&admin, &penalty_treasury_b, &500_u32);
 
-        let fetched = client.get_bond(&owner);
+        let fetched = client.get_bond(&owner, &0_u64);
         assert_eq!(fetched.penalty_bps, 1_000);
     }
 
@@ -1500,10 +1782,10 @@ mod tests {
         let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, bond.bond_expiry);
-        assert!(client.is_matured(&owner));
-        assert_eq!(client.get_time_remaining(&owner), 0);
+        assert!(client.is_matured(&owner, &0_u64));
+        assert_eq!(client.get_time_remaining(&owner, &0_u64), 0);
 
-        let withdrawn = client.withdraw(&owner);
+        let withdrawn = client.withdraw(&owner, &0_u64);
         assert!(!withdrawn.active);
         assert_eq!(withdrawn.amount, 1000);
     }
@@ -1531,7 +1813,7 @@ mod tests {
 
         set_timestamp(&e, bond.bond_expiry);
         assert_contract_error!(
-            client.try_withdraw_early(&owner),
+            client.try_withdraw_early(&owner, &0_u64),
             ContractError::LockupAlreadyElapsed
         );
     }
@@ -1558,10 +1840,10 @@ mod tests {
         let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, bond.bond_expiry - 1);
-        assert!(!client.is_matured(&owner));
-        assert_eq!(client.get_time_remaining(&owner), 1);
+        assert!(!client.is_matured(&owner, &0_u64));
+        assert_eq!(client.get_time_remaining(&owner, &0_u64), 1);
 
-        let result = client.withdraw_early(&owner);
+        let result = client.withdraw_early(&owner, &0_u64);
         assert!(!result.active);
     }
 
@@ -1576,10 +1858,10 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
-        client.withdraw(&owner);
+        client.withdraw(&owner, &0_u64);
         // Second withdraw must fail because bond is inactive.
         assert_contract_error!(
-            client.try_withdraw(&owner),
+            client.try_withdraw(&owner, &0_u64),
             ContractError::BondNotFound
         );
     }
@@ -1605,10 +1887,10 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
-        client.withdraw(&owner);
+        client.withdraw(&owner, &0_u64);
         // Early exit after full withdraw must fail.
         assert_contract_error!(
-            client.try_withdraw_early(&owner),
+            client.try_withdraw_early(&owner, &0_u64),
             ContractError::BondNotFound
         );
     }
@@ -1622,7 +1904,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
-        client.withdraw(&owner);
+        client.withdraw(&owner, &0_u64);
 
         // Same owner can create a fresh bond.
         let bond2 = create_bond_with_funds(&e, &client, &owner, &2000_i128, &86_400_u64);
@@ -1654,7 +1936,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 100);
-        client.withdraw_early(&owner);
+        client.withdraw_early(&owner, &0_u64);
 
         let bond2 = create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
         assert!(bond2.active);
@@ -1671,7 +1953,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         assert_contract_error!(
-            client.try_get_bond(&owner),
+            client.try_get_bond(&owner, &0_u64),
             ContractError::BondNotFound
         );
     }
@@ -1681,7 +1963,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         assert_contract_error!(
-            client.try_withdraw(&owner),
+            client.try_withdraw(&owner, &0_u64),
             ContractError::BondNotFound
         );
     }
@@ -1691,7 +1973,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         assert_contract_error!(
-            client.try_withdraw_early(&owner),
+            client.try_withdraw_early(&owner, &0_u64),
             ContractError::BondNotFound
         );
     }
@@ -1783,7 +2065,7 @@ mod tests {
         );
 
         e.as_contract(&contract_id, || {
-            assert!(!e.storage().persistent().has(&DataKey::Bond(owner.clone())));
+            assert!(!e.storage().persistent().has(&DataKey::Bond(owner.clone(), 0)));
             assert!(!e.storage().instance().has(&DataKey::AccumulatedFees));
         });
     }
@@ -1875,7 +2157,7 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner, &1_i128, &86_400_u64);
 
         set_timestamp(&e, 100);
-        let result = client.withdraw_early(&owner);
+        let result = client.withdraw_early(&owner, &0_u64);
         assert!(!result.active);
     }
 
@@ -1912,11 +2194,11 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury_b, &500_u32);
 
         // Bond still has its original penalty_bps snapshot.
-        let fetched = client.get_bond(&owner);
+        let fetched = client.get_bond(&owner, &0_u64);
         assert_eq!(fetched.penalty_bps, 1_000);
 
         set_timestamp(&e, 100);
-        let result = client.withdraw_early(&owner);
+        let result = client.withdraw_early(&owner, &0_u64);
         assert!(!result.active);
     }
 
@@ -2177,8 +2459,8 @@ mod tests {
 
         // Advance far past expiry.
         set_timestamp(&e, u64::MAX - 1);
-        assert_eq!(client.get_time_remaining(&owner), 0);
-        assert!(client.is_matured(&owner));
+        assert_eq!(client.get_time_remaining(&owner, &0_u64), 0);
+        assert!(client.is_matured(&owner, &0_u64));
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2195,10 +2477,10 @@ mod tests {
         create_bond_with_funds(&e, &client, &owner_b, &2000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
-        client.withdraw(&owner_a);
+        client.withdraw(&owner_a, &0_u64);
 
         // Owner B's bond is unaffected.
-        let bond_b = client.get_bond(&owner_b);
+        let bond_b = client.get_bond(&owner_b, &0_u64);
         assert!(bond_b.active);
         assert_eq!(bond_b.amount, 2000);
     }
@@ -2229,7 +2511,7 @@ mod tests {
         // Change fee to 10% — existing bond should be unaffected.
         client.set_fee_config(&admin, &treasury, &1_000_u32);
 
-        let fetched = client.get_bond(&owner);
+        let fetched = client.get_bond(&owner, &0_u64);
         assert_eq!(fetched.amount, 99_000);
     }
 
@@ -2494,7 +2776,7 @@ mod tests {
             let bond = create_bond_with_funds(&e, &client, &owner, &case.principal, &case.duration);
 
             set_timestamp(&e, start_ts + case.exit_offset);
-            client.withdraw_early(&owner);
+            client.withdraw_early(&owner, &0_u64);
 
             let expected_fee = (case.principal * case.fee_bps as i128) / BPS_DENOMINATOR;
             let expected_net_bond = case.principal - expected_fee;
@@ -2581,13 +2863,13 @@ mod tests {
         // Last-second early exit with 0 bps penalty must be rejected.
         set_timestamp(&e, start_ts + duration - 1);
         let early_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.withdraw_early(&owner);
+            client.withdraw_early(&owner, &0_u64);
         }));
         assert!(early_res.is_err());
 
         // Bond remains active and full principal is returned at maturity.
         set_timestamp(&e, start_ts + duration);
-        client.withdraw(&owner);
+        client.withdraw(&owner, &0_u64);
         assert_eq!(token_client.balance(&owner), owner_initial);
     }
 }
