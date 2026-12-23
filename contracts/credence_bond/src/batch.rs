@@ -172,6 +172,7 @@ pub fn create_batch_bonds(e: &Env, params_list: Vec<BatchBondParams>) -> BatchBo
         // Store the bond under the per-identity key.
         let bond_key = DataKey::Bond(params.identity.clone());
         e.storage().instance().set(&bond_key, &bond);
+        crate::liquidation_scanner::register_bond_holder(e, &params.identity);
 
         // Emit tier change event for this bond
         let tier = tiered_bond::tier_for_amount_with_thresholds(params.amount, &tier_thresholds);

@@ -23,8 +23,10 @@
 //! ## Keeper workflow
 //! ```text
 //! cursor = 0
+//! generation = 0
 //! loop:
-//!   result = scan_liquidation_candidates(keeper, cursor, max_iter)
+//!   result = scan_liquidation_candidates(keeper, cursor, limit, generation)
+//!   generation = result.generation
 //!   for each candidate in result.candidates:
 //!     liquidate(candidate)
 //!   if result.done: break
@@ -32,8 +34,8 @@
 //! ```
 //!
 //! ## Tamper-resistance
-//! `advance_keeper_cursor` validates that the new cursor equals the value
-//! returned by the last scan, preventing a keeper from skipping positions.
+//! The contract stores each keeper's next cursor and rejects continuation
+//! pages that do not match that cursor.
 
 use credence_errors::ContractError;
 use soroban_sdk::panic_with_error;
@@ -64,10 +66,40 @@ pub enum ScanKey {
     BondHolderActive(Address),
     /// u32 cursor per keeper address (tamper-resistant progress state).
     KeeperCursor(Address),
-    /// Size of the last page scanned by a keeper, used to validate cursor advances.
-    KeeperLastPageSize(Address),
     /// Total registered bond holders (cached for O(1) length check).
     RegistrySize,
+    /// Monotonic generation incremented whenever active membership changes.
+    RegistryGeneration,
+}
+
+fn increment_registry_size(e: &Env) {
+    let size = get_registry_size(e)
+        .checked_add(1)
+        .expect("registry size overflow");
+    e.storage().instance().set(&ScanKey::RegistrySize, &size);
+}
+
+fn increment_registry_generation(e: &Env) {
+    let generation: u32 = e
+        .storage()
+        .instance()
+        .get(&ScanKey::RegistryGeneration)
+        .unwrap_or(0);
+    let next = generation
+        .checked_add(1)
+        .expect("registry generation overflow");
+    e.storage()
+        .instance()
+        .set(&ScanKey::RegistryGeneration, &next);
+}
+
+/// Read the monotonic registry generation used to validate a paginated scan.
+#[must_use]
+pub(crate) fn get_registry_generation(e: &Env) -> u32 {
+    e.storage()
+        .instance()
+        .get(&ScanKey::RegistryGeneration)
+        .unwrap_or(0)
 }
 
 // ============================================================================
@@ -100,10 +132,12 @@ pub struct ScanResult {
     pub done: bool,
     /// Total registry size at the time of this scan (for keeper reporting).
     pub registry_size: u32,
+    /// Monotonic generation of the active-holder registry.
+    pub generation: u32,
 }
 
 // ============================================================================
-// Registry Management (admin-only)
+// Registry Management
 // ============================================================================
 
 /// Register a new bond holder in the liquidation scanner registry.
@@ -115,7 +149,7 @@ pub struct ScanResult {
 ///
 /// # Notes
 /// Idempotent — adding an already-registered address is no-op.
-pub fn register_bond_holder(e: &Env, identity: &Address) {
+pub(crate) fn register_bond_holder(e: &Env, identity: &Address) {
     let mut registry: Vec<Address> = e
         .storage()
         .instance()
@@ -132,10 +166,8 @@ pub fn register_bond_holder(e: &Env, identity: &Address) {
         }
 
         e.storage().instance().set(&active_key, &true);
-        let size = get_registry_size(e)
-            .checked_add(1)
-            .expect("registry size overflow");
-        e.storage().instance().set(&ScanKey::RegistrySize, &size);
+        increment_registry_size(e);
+        increment_registry_generation(e);
 
         e.events().publish(
             (Symbol::new(e, "bond_holder_registered"),),
@@ -151,10 +183,8 @@ pub fn register_bond_holder(e: &Env, identity: &Address) {
 
     e.storage().instance().set(&active_key, &true);
 
-    let size = get_registry_size(e)
-        .checked_add(1)
-        .expect("registry size overflow");
-    e.storage().instance().set(&ScanKey::RegistrySize, &size);
+    increment_registry_size(e);
+    increment_registry_generation(e);
 
     e.events().publish(
         (Symbol::new(e, "bond_holder_registered"),),
@@ -168,7 +198,7 @@ pub fn register_bond_holder(e: &Env, identity: &Address) {
 /// # Arguments
 /// * `e` - Soroban environment
 /// * `identity` - Address of the bond holder to remove
-pub fn deregister_bond_holder(e: &Env, identity: &Address) {
+pub(crate) fn deregister_bond_holder(e: &Env, identity: &Address) {
     let registry: Vec<Address> = e
         .storage()
         .instance()
@@ -184,12 +214,11 @@ pub fn deregister_bond_holder(e: &Env, identity: &Address) {
 
         e.storage().instance().set(&active_key, &false);
 
-        let size = get_registry_size(e);
-        if size > 0 {
-            e.storage()
-                .instance()
-                .set(&ScanKey::RegistrySize, &(size - 1));
-        }
+        let size = get_registry_size(e)
+            .checked_sub(1)
+            .expect("registry size underflow");
+        e.storage().instance().set(&ScanKey::RegistrySize, &size);
+        increment_registry_generation(e);
 
         e.events().publish(
             (Symbol::new(e, "bond_holder_deregistered"),),
@@ -200,7 +229,7 @@ pub fn deregister_bond_holder(e: &Env, identity: &Address) {
 
 /// Get the current registry size.
 #[must_use]
-pub fn get_registry_size(e: &Env) -> u32 {
+pub(crate) fn get_registry_size(e: &Env) -> u32 {
     e.storage()
         .instance()
         .get(&ScanKey::RegistrySize)
@@ -213,58 +242,11 @@ pub fn get_registry_size(e: &Env) -> u32 {
 
 /// Get the stored cursor for a keeper.
 #[must_use]
-pub fn get_keeper_cursor(e: &Env, keeper: &Address) -> u32 {
+pub(crate) fn get_keeper_cursor(e: &Env, keeper: &Address) -> u32 {
     e.storage()
         .instance()
         .get(&ScanKey::KeeperCursor(keeper.clone()))
         .unwrap_or(0)
-}
-
-/// Advance the keeper cursor to `next_cursor`.
-///
-/// # Tamper-resistance
-/// Validates that `next_cursor` is either a reset to zero or the exact cursor
-/// returned by the most recent `scan_liquidation_candidates` call for this
-/// keeper. A keeper cannot skip positions by jumping the cursor forward
-/// arbitrarily.
-///
-/// # Panics
-/// - "keeper cursor: invalid advance" if `next_cursor` is not a reset to zero
-///   or a forward move by exactly the last page size.
-pub fn advance_keeper_cursor(e: &Env, keeper: &Address, next_cursor: u32) {
-    let current: u32 = get_keeper_cursor(e, keeper);
-    let registry_slots: u32 = e
-        .storage()
-        .instance()
-        .get::<_, Vec<Address>>(&ScanKey::BondHolderRegistry)
-        .unwrap_or_else(|| Vec::new(e))
-        .len();
-    let last_page_size: u32 = e
-        .storage()
-        .instance()
-        .get(&ScanKey::KeeperLastPageSize(keeper.clone()))
-        .unwrap_or(0);
-
-    let valid = if next_cursor == 0 {
-        true
-    } else {
-        last_page_size > 0
-            && next_cursor > current
-            && next_cursor <= registry_slots
-            && next_cursor == current + last_page_size
-    };
-    if !valid {
-        panic!("keeper cursor: invalid advance");
-    }
-
-    e.storage()
-        .instance()
-        .set(&ScanKey::KeeperCursor(keeper.clone()), &next_cursor);
-
-    e.events().publish(
-        (Symbol::new(e, "keeper_cursor_advanced"), keeper.clone()),
-        (current, next_cursor),
-    );
 }
 
 // ============================================================================
@@ -280,7 +262,7 @@ pub fn advance_keeper_cursor(e: &Env, keeper: &Address, next_cursor: u32) {
 /// * `max_iter` - Maximum number of accounts to inspect (capped at `MAX_ITER_HARD_CAP`)
 /// * `min_slash_ratio_bps` - Minimum slashed/bonded ratio (basis points) to qualify
 ///   as a liquidation candidate. E.g. 5000 = 50%.
-/// * `snapshot_generation` - The active registry size recorded when the scan started.
+/// * `snapshot_generation` - The registry generation returned by the first page.
 ///
 /// # Returns
 /// `ScanResult` with candidates found, next cursor, and done flag.
@@ -288,7 +270,7 @@ pub fn advance_keeper_cursor(e: &Env, keeper: &Address, next_cursor: u32) {
 /// # Panics
 /// - "not initialized" if contract not initialized
 /// - "cursor out of range" if cursor exceeds registry size
-pub fn scan_liquidation_candidates(
+pub(crate) fn scan_liquidation_candidates(
     e: &Env,
     keeper: &Address,
     cursor: u32,
@@ -308,7 +290,10 @@ pub fn scan_liquidation_candidates(
     let active_registry_size = get_registry_size(e);
 
     if cursor > 0 {
-        require_matching_snapshot_generation(e, snapshot_generation, active_registry_size);
+        if cursor != get_keeper_cursor(e, keeper) {
+            panic!("keeper cursor: invalid advance");
+        }
+        require_matching_snapshot_generation(e, snapshot_generation, get_registry_generation(e));
     }
 
     // Reject any cursor that is at or beyond the end of the registry.
@@ -328,10 +313,9 @@ pub fn scan_liquidation_candidates(
         max_iter.min(MAX_ITER_HARD_CAP)
     };
 
-    let end = (cursor + effective_max).min(registry_slots);
+    let end = cursor.saturating_add(effective_max).min(registry_slots);
     let done = end >= registry_slots;
     let next_cursor = if done { 0 } else { end };
-    let scanned_count = end.saturating_sub(cursor);
 
     let mut candidates: Vec<LiquidationCandidate> = Vec::new(e);
 
@@ -368,15 +352,21 @@ pub fn scan_liquidation_candidates(
             // FIXED: Removed the shadowed computation variable and used checked math multiplication vectors safely
             let slash_ratio_bps = slashed
                 .checked_mul(crate::math::BPS_DENOMINATOR)
-                .and_then(|v| v.checked_div(bonded))
+                .and_then(|numerator| {
+                    let quotient = numerator.checked_div(bonded)?;
+                    let remainder = numerator.checked_rem(bonded)?;
+                    quotient.checked_add(if remainder != 0 { 1 } else { 0 })
+                })
                 .unwrap_or(0);
+            let expired = !bond.is_rolling
+                && e.ledger().timestamp() >= bond.bond_start.saturating_add(bond.bond_duration);
 
-            if slash_ratio_bps >= min_slash_ratio_bps as i128 {
+            if slash_ratio_bps >= min_slash_ratio_bps as i128 || expired {
                 candidates.push_back(LiquidationCandidate {
                     identity,
                     bonded_amount: bonded,
                     slashed_amount: slashed,
-                    net_amount: bonded - slashed,
+                    net_amount: bonded.saturating_sub(slashed),
                 });
             }
         }
@@ -386,13 +376,6 @@ pub fn scan_liquidation_candidates(
     e.storage()
         .instance()
         .set(&ScanKey::KeeperCursor(keeper.clone()), &next_cursor);
-    // Record the size of this scanned page to enforce proper cursor advancement.
-    // When the scan is complete (done), we reset the page size to 0.
-    let page_size = if done { 0 } else { scanned_count };
-    e.storage()
-        .instance()
-        .set(&ScanKey::KeeperLastPageSize(keeper.clone()), &page_size);
-
     e.events().publish(
         (Symbol::new(e, "liquidation_scan_page"), keeper.clone()),
         (cursor, end, candidates.len(), done),
@@ -403,13 +386,18 @@ pub fn scan_liquidation_candidates(
         next_cursor,
         done,
         registry_size: active_registry_size,
+        generation: get_registry_generation(e),
     }
 }
 
 /// Reject paginated reads if the requested snapshot generation does not match
 /// the active on-chain generation. This ensures keepers do not process pages
-/// with a stale cursor if the registry size mutated mid-scan.
-pub fn require_matching_snapshot_generation(e: &Env, requested_generation: u32, current_generation: u32) {
+/// with a stale cursor if active registry membership mutated mid-scan.
+pub(crate) fn require_matching_snapshot_generation(
+    e: &Env,
+    requested_generation: u32,
+    current_generation: u32,
+) {
     if requested_generation != current_generation {
         panic_with_error!(e, ContractError::SnapshotGenerationMismatch);
     }
