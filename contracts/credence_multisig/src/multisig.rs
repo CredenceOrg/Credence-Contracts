@@ -794,6 +794,66 @@ impl CredenceMultiSig {
 
     // ==================== Query Functions ====================
 
+    /// Return the total number of proposals ever submitted (the next proposal id).
+    ///
+    /// Because ids are assigned sequentially starting at 0, this equals the
+    /// value of the internal `ProposalCounter`. It does **not** reflect how many
+    /// proposals are currently stored; some may have been pruned.
+    pub fn get_proposal_count(e: Env) -> u64 {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::ProposalCounter)
+            .unwrap_or(0)
+    }
+
+    /// Return a page of proposals in the id range `[start_id, start_id + limit)`.
+    ///
+    /// - Ids that no longer exist in storage (pruned proposals) are silently skipped.
+    /// - `limit == 0` is treated as `DEFAULT_MAX_ITER`.
+    /// - `limit` is clamped to `MAX_ITER_HARD_CAP` before scanning.
+    /// - Scanning stops early when `start_id + limit` would exceed the
+    ///   current `ProposalCounter`, so callers never receive empty trailing
+    ///   entries.
+    pub fn get_proposals_page(e: Env, start_id: u64, limit: u32) -> Vec<Proposal> {
+        bump_instance_ttl(&e);
+
+        let effective_limit = if limit == 0 {
+            DEFAULT_MAX_ITER
+        } else {
+            limit.min(MAX_ITER_HARD_CAP)
+        };
+
+        let counter: u64 = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCounter)
+            .unwrap_or(0);
+
+        let end_id = match start_id.checked_add(effective_limit as u64) {
+            Some(end) => end.min(counter),
+            None => counter,
+        };
+
+        let mut results = Vec::new(&e);
+        let mut id = start_id;
+        while id < end_id {
+            if let Some(proposal) = e
+                .storage()
+                .instance()
+                .get::<_, Proposal>(&DataKey::Proposal(id))
+            {
+                results.push_back(proposal);
+            }
+            id = match id.checked_add(1) {
+                Some(next) => next,
+                None => break,
+            };
+        }
+
+        results
+    }
+
     /// Get proposal by ID.
     pub fn get_proposal(e: Env, proposal_id: u64) -> Proposal {
         bump_instance_ttl(&e);

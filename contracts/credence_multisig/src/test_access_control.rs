@@ -313,6 +313,7 @@ fn test_submit_proposal_succeeds_as_signer() {
         func: soroban_sdk::Symbol::new(&env, "ping"),
         args: Vec::new(&env),
     };
+    let calldata = soroban_sdk::Bytes::from_slice(&env, &[4, 5, 6]);
 
     let proposal_id = client.submit_proposal(
         &signer,
