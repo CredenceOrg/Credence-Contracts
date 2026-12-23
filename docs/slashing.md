@@ -32,6 +32,25 @@ Caller: Must equal the stored admin address
 Rejection: "not admin" panic if unauthorized
 ```
 
+### Governance-Approved Slashing
+
+Set the `GovernanceRequiredForSlash` flag with
+`set_slash_requires_governance(admin, required)` to disable direct admin
+slashing (both `slash` and `slash_bond` then panic with
+`"governance approval required"`). With the flag enabled, slashes must go
+through the governance flow in [`docs/governance.md`](governance.md):
+
+1. Admin configures governors and quorum with `initialize_governance`.
+2. Admin or a governor calls `propose_slash(proposer, identity, amount)`.
+3. Governors (or their delegates, including delegation chains) vote with
+   `governance_vote(voter, proposal_id, approve)` within the voting period.
+4. Once quorum and majority are met, the proposer calls
+   `execute_slash_with_governance(caller, proposal_id)`.
+
+Executed proposals route through `slashing::slash_bond`, producing the same
+slash history entry, treasury transfer, reward claim and events as a direct
+admin slash.
+
 ### Security Properties
 
 - ✅ Non-transferable: Admin role cannot be changed after initialization (in this version)
