@@ -24,8 +24,12 @@ fn propose_admin_at(
     client.get_pending_admin().unwrap()
 }
 
-fn assert_contract_error<T, I: core::fmt::Debug>(
-    result: Result<Result<T, soroban_sdk::Error>, Result<soroban_sdk::Error, I>>,
+/// Assert that a `try_*` client call failed with the expected contract error.
+fn assert_contract_error(
+    result: Result<
+        Result<(), soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    >,
     expected: ContractError,
 ) {
     match result {
@@ -595,7 +599,7 @@ fn test_failing_target_reverts_status() {
     let salt = BytesN::from_array(&env, &[103; 32]);
     // Use initialize on a contract that's already initialized - should fail
     let func = Symbol::new(&env, "initialize");
-    let args = vec![&env, (&admin.clone()).into_val(&env)];
+    let args = vec![&env, admin.clone().into_val(&env)];
 
     let op_id = client.queue_call(&admin, &target_id, &func, &args, &salt, &delay);
     let op = client.get_operation(&op_id).unwrap();
@@ -627,7 +631,7 @@ fn test_hash_binds_all_fields() {
     let target = Address::generate(&env);
     let func = Symbol::new(&env, "transfer_admin");
     let salt = BytesN::from_array(&env, &[1; 32]);
-    let args = vec![&env, (&admin).into_val(&env)];
+    let args = vec![&env, admin.into_val(&env)];
 
     let hash1 = timelock_client.hash_call(&target, &func, &args, &salt);
 
@@ -642,7 +646,7 @@ fn test_hash_binds_all_fields() {
     assert_ne!(hash1, hash3, "hash should differ when func changes");
 
     // Different arg
-    let args2 = vec![&env, (&Address::generate(&env)).into_val(&env)];
+    let args2 = vec![&env, Address::generate(&env).into_val(&env)];
     let hash4 = timelock_client.hash_call(&target, &func, &args2, &salt);
     assert_ne!(hash1, hash4, "hash should differ when args change");
 

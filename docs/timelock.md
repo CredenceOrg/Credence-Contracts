@@ -88,8 +88,13 @@ contract decision and is not performed by the timelock itself.
 ### Storage
 
 Call-bound operations are stored in `persistent()` storage under
-`DataKey::CallBoundOperation(op_id)` with TTL extended on write and read
-(`CALL_BOUND_OPERATION_TTL = 3600` ledgers). A `QueuedOperation` metadata
+`DataKey::CallBoundOperation(op_id)` with TTL extended on write and read. The
+extend-to value is at least `PERSISTENT_TTL_EXTEND_TO = 3_110_400` ledgers
+(~180 days), or the ledgers needed to reach the record's `expires_at` if that
+is larger, clamped to `MAX_PERSISTENT_TTL = 6_311_520`. A queued record is
+therefore alive for its whole execution window `[eta, expires_at]`, and
+`execute_operation` cannot fail with `ProposalNotFound` because the entry
+archived. A `QueuedOperation` metadata
 wrapper is also written to `instance()` storage under `DataKey::Operation(op_id)`
 for backward compatibility with `get_operation`. A queued `args` vector can be
 arbitrarily large, so the full `CallBoundOperation` lives in persistent storage

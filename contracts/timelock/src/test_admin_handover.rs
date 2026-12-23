@@ -25,8 +25,12 @@ fn propose_admin_at(
     client.get_pending_admin().unwrap()
 }
 
-fn assert_contract_error<T, I: std::fmt::Debug>(
-    result: Result<Result<T, soroban_sdk::Error>, Result<soroban_sdk::Error, I>>,
+/// Assert that a `try_*` client call failed with the expected contract error.
+fn assert_contract_error(
+    result: Result<
+        Result<(), soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    >,
     expected: ContractError,
 ) {
     match result {
