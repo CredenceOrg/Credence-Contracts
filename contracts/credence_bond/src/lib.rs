@@ -156,6 +156,13 @@ pub mod test_helpers;
 // Tests for slashing bounds enforcement and normalized slash history schema (issue #995).
 // [pre-broken on main] #[cfg(test)]
 // [pre-broken on main] mod test_slashing;
+/// Tests for the liquidate entrypoint (issue #366).
+#[cfg(test)]
+mod test_liquidate;
+
+/// Tests for slashing bounds enforcement and normalized slash history schema (issue #995).
+#[cfg(test)]
+mod test_slashing;
 
 /// Boundary and recovery coverage for the slashing subsystem (issue #1350).
 #[cfg(test)]
@@ -219,6 +226,9 @@ mod test_migration;
 
 // Tests for the same-ledger sequencing guard (#996 — anti-sandwich).
 // [pre-broken on main] mod test_same_ledger_liquidation_guard;
+/// Tests for the same-ledger sequencing guard (#996 — anti-sandwich).
+#[cfg(test)]
+mod test_same_ledger_liquidation_guard;
 
 /// Tests for `verify_stringified_bytes` in validation.rs: valid, malformed,
 /// oversized, and injected-null cases (issue #770).
