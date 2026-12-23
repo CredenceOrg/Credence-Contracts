@@ -8,6 +8,9 @@ use credence_errors::ContractError;
 use credence_math::BPS_DENOMINATOR;
 use soroban_sdk::{contracttype, panic_with_error, Address, Env, Symbol, Vec};
 
+/// Voting window for a slash proposal (7 days from proposal creation).
+pub const PROPOSAL_VOTING_PERIOD: u64 = 7 * 24 * 60 * 60;
+
 /// Status of a slash proposal.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,6 +30,8 @@ pub struct SlashProposal {
     pub id: u64,
     pub amount: i128,
     pub proposed_by: Address,
+    /// Bonded identity this proposal targets.
+    pub identity: Address,
     pub proposed_at: u64,
     pub status: ProposalStatus,
 }
@@ -59,6 +64,24 @@ fn key_min_governors() -> crate::DataKey {
     crate::DataKey::GovernanceMinGovernors
 }
 
+fn key_slash_required() -> crate::DataKey {
+    crate::DataKey::GovernanceRequiredForSlash
+}
+
+/// Whether direct admin slashing is disabled and an approved governance
+/// proposal is required instead.
+pub fn slash_requires_governance(e: &Env) -> bool {
+    e.storage()
+        .instance()
+        .get(&key_slash_required())
+        .unwrap_or(false)
+}
+
+/// Configure whether admin slashing requires an approved governance proposal.
+pub fn set_slash_requires_governance(e: &Env, required: bool) {
+    e.storage().instance().set(&key_slash_required(), &required);
+}
+
 fn is_governor(governors: &Vec<Address>, addr: &Address) -> bool {
     for g in governors.iter() {
         if g == addr.clone() {
@@ -86,8 +109,14 @@ pub fn initialize_governance(
     e.storage().instance().set(&key_next_id(), &0_u64);
 }
 
-/// Create a new slash proposal. Caller must be admin or governor. Returns proposal id.
-pub fn propose_slash(e: &Env, proposer: &Address, amount: i128) -> u64 {
+/// Create a new slash proposal targeting `identity`. Caller must be admin or governor.
+/// Returns the new proposal id.
+pub fn propose_slash(
+    e: &Env,
+    proposer: &Address,
+    identity: &Address,
+    amount: i128,
+) -> u64 {
     if amount <= 0 {
         panic!("slash amount must be positive");
     }
@@ -99,6 +128,7 @@ pub fn propose_slash(e: &Env, proposer: &Address, amount: i128) -> u64 {
         id,
         amount,
         proposed_by: proposer.clone(),
+        identity: identity.clone(),
         proposed_at: e.ledger().timestamp(),
         status: ProposalStatus::Open,
     };
@@ -117,17 +147,17 @@ pub fn vote(e: &Env, voter: &Address, proposal_id: u64, approve: bool) {
     if proposal.status != ProposalStatus::Open {
         panic!("proposal not open for voting");
     }
+    if e.ledger().timestamp() > proposal.proposed_at.saturating_add(PROPOSAL_VOTING_PERIOD) {
+        panic!("proposal voting period expired");
+    }
     let governors: Vec<Address> = e
         .storage()
         .instance()
         .get(&key_governors())
         .unwrap_or_else(|| panic!("governance not initialized"));
-    let is_gov = is_governor(&governors, voter);
-    let is_delegate_of_some = governors.iter().any(|g| {
-        let d: Option<Address> = e.storage().instance().get(&key_delegate(g.clone()));
-        d.as_ref() == Some(voter)
-    });
-    let can_vote = is_gov || is_delegate_of_some;
+    let can_vote = governors
+        .iter()
+        .any(|g| effective_voter(e, &g) == voter.clone());
     if !can_vote {
         panic!("not a governor or delegate");
     }
@@ -162,10 +192,32 @@ pub fn delegate(e: &Env, governor: &Address, to: &Address) {
     emit_governance_event(e, "governance_delegate", 0, governor, 0_i128);
 }
 
-/// Resolve effective voter for a governor (follow delegation chain, one level).
+/// Resolve the effective voter for a governor by following the delegation
+/// chain. The walk is bounded by the number of governors so a cycle cannot
+/// loop forever.
 fn effective_voter(e: &Env, governor: &Address) -> Address {
-    let delegated: Option<Address> = e.storage().instance().get(&key_delegate(governor.clone()));
-    delegated.unwrap_or_else(|| governor.clone())
+    let governors: Vec<Address> = e
+        .storage()
+        .instance()
+        .get(&key_governors())
+        .unwrap_or(Vec::new(e));
+    let max_hops = governors.len();
+    let mut current = governor.clone();
+    let mut hops = 0u32;
+    while hops < max_hops {
+        let next: Option<Address> = e
+            .storage()
+            .instance()
+            .get(&key_delegate(current.clone()));
+        match next {
+            Some(target) if target != current => {
+                current = target;
+                hops += 1;
+            }
+            _ => break,
+        }
+    }
+    current
 }
 
 /// Count votes for a proposal: (approve_count, reject_count, total_voted).
@@ -216,10 +268,13 @@ pub fn is_approved(e: &Env, proposal_id: u64) -> bool {
         .get(&key_min_governors())
         .unwrap_or(1);
     let (approve, _reject, voted) = count_votes(e, proposal_id);
+    let denom = BPS_DENOMINATOR as u32;
     let quorum_threshold = total
         .checked_mul(quorum_bps)
         .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow))
-        .checked_div(BPS_DENOMINATOR as u32)
+        .checked_add(denom - 1)
+        .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow))
+        .checked_div(denom)
         .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow))
         .max(min_governors);
     let quorum_ok = voted >= quorum_threshold;
@@ -259,6 +314,16 @@ pub fn execute_slash_if_approved(e: &Env, proposal_id: u64) -> bool {
     e.storage()
         .instance()
         .set(&key_proposal(proposal_id), &proposal);
+
+    // Route execution through the existing slashing path so slash history,
+    // treasury transfers and events stay identical to an admin slash.
+    let admin: Address = e
+        .storage()
+        .instance()
+        .get(&crate::DataKey::Admin)
+        .unwrap_or_else(|| panic_with_error!(e, ContractError::NotInitialized));
+    let _bond = crate::slashing::slash_bond(e, &admin, &proposal.identity, proposal.amount);
+
     emit_governance_event(
         e,
         "slash_proposal_executed",

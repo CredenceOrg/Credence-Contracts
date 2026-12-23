@@ -161,6 +161,87 @@ fn admin_transferred_event_schema_matches() {
         decode!(&e, data, (Address, Address), "data (Address, Address)");
 }
 
+// ── role_granted ─────────────────────────────────────────────────────────
+
+#[test]
+fn role_granted_event_schema_matches() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let contract_id = e.register(TimelockContract, ());
+    let client = TimelockContractClient::new(&e, &contract_id);
+    client.initialize(&admin);
+
+    let grantee = Address::generate(&e);
+    let _ = e.events().all();
+
+    client.grant_role(&admin, &TimelockRole::Proposer, &grantee);
+
+    let (topics, data) = only_event(&e);
+
+    // Topics: role_granted (Symbol), role (TimelockRole) = 2
+    assert_eq!(topics.len(), 2, "role_granted must have 2 topics");
+    let t0 = decode!(&e, topics.get(0).unwrap(), Symbol, "topic[0] Symbol");
+    assert_eq!(t0, Symbol::new(&e, "role_granted"));
+
+    // Data: addr (Address) wrapped in tuple = 1
+    let (_addr,): (Address,) = decode!(&e, data, (Address,), "data (Address,)");
+}
+
+// ── role_revoked ─────────────────────────────────────────────────────────
+
+#[test]
+fn role_revoked_event_schema_matches() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let contract_id = e.register(TimelockContract, ());
+    let client = TimelockContractClient::new(&e, &contract_id);
+    client.initialize(&admin);
+
+    let grantee = Address::generate(&e);
+    client.grant_role(&admin, &TimelockRole::Canceller, &grantee);
+    let _ = e.events().all();
+
+    client.revoke_role(&admin, &TimelockRole::Canceller, &grantee);
+
+    let (topics, data) = only_event(&e);
+
+    // Topics: role_revoked (Symbol), role (TimelockRole) = 2
+    assert_eq!(topics.len(), 2, "role_revoked must have 2 topics");
+    let t0 = decode!(&e, topics.get(0).unwrap(), Symbol, "topic[0] Symbol");
+    assert_eq!(t0, Symbol::new(&e, "role_revoked"));
+
+    // Data: addr (Address) wrapped in tuple = 1
+    let (_addr,): (Address,) = decode!(&e, data, (Address,), "data (Address,)");
+}
+
+// ── roles_finalized ──────────────────────────────────────────────────────
+
+#[test]
+fn roles_finalized_event_schema_matches() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let contract_id = e.register(TimelockContract, ());
+    let client = TimelockContractClient::new(&e, &contract_id);
+    client.initialize(&admin);
+
+    let _ = e.events().all();
+
+    client.finalize_roles(&admin);
+
+    let (topics, data) = only_event(&e);
+
+    // Topics: roles_finalized (Symbol) = 1
+    assert_eq!(topics.len(), 1, "roles_finalized must have 1 topic");
+    let t0 = decode!(&e, topics.get(0).unwrap(), Symbol, "topic[0] Symbol");
+    assert_eq!(t0, Symbol::new(&e, "roles_finalized"));
+
+    // Data: admin (Address) = 1
+    let _admin_addr: Address = decode!(&e, data, Address, "data Address");
+}
+
 // ── schema-change detection ──────────────────────────────────────────────
 
 /// Verify that event counts are predictable — one event per operation.
