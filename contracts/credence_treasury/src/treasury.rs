@@ -22,6 +22,9 @@ const BPS_DENOMINATOR: i128 = 10_000;
 /// Default proposal time-to-live in ledger seconds (7 days).
 const DEFAULT_PROPOSAL_TTL: u64 = 7 * 24 * 60 * 60;
 
+/// Maximum proposal time-to-live in ledger seconds (90 days).
+const MAX_PROPOSAL_TTL: u64 = 90 * 24 * 60 * 60;
+
 /// Fund source for accounting and reporting.
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1225,6 +1228,7 @@ impl CredenceTreasury {
     }
 
     /// Set the minimum liquidity floor. Only admin can call.
+    /// Rejects negative values with `ContractError::NegativeAmount`.
     pub fn set_min_liquidity(e: Env, admin: Address, min_liquidity: i128) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
@@ -1233,6 +1237,9 @@ impl CredenceTreasury {
             panic_with_error!(&e, ContractError::NotAdmin);
         }
         admin.require_auth();
+        if min_liquidity < 0 {
+            panic_with_error!(&e, ContractError::NegativeAmount);
+        }
 
         e.storage()
             .instance()
@@ -1245,6 +1252,8 @@ impl CredenceTreasury {
     /// Proposals expire `ttl` seconds after they are proposed, after which
     /// approvals and execution are rejected.
     /// Pass `0` for no expiry (legacy behaviour).
+    /// Rejects `ttl` above `MAX_PROPOSAL_TTL` (90 days) with
+    /// `ContractError::ParameterOutOfBounds`.
     pub fn set_proposal_ttl(e: Env, admin: Address, ttl: u64) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
@@ -1253,6 +1262,9 @@ impl CredenceTreasury {
             panic_with_error!(&e, ContractError::NotAdmin);
         }
         admin.require_auth();
+        if ttl > MAX_PROPOSAL_TTL {
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
         e.storage().instance().set(&DataKey::ProposalTtl, &ttl);
         e.events()
             .publish((Symbol::new(&e, "proposal_ttl_updated"),), ttl);

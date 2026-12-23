@@ -5,8 +5,22 @@
 //! withdrawal conditions.
 
 use crate::{CredenceTreasury, CredenceTreasuryClient, FundSource};
+use credence_errors::ContractError;
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{Address, Env};
+
+fn assert_contract_error(
+    result: Result<
+        Result<(), soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    >,
+    code: u32,
+) {
+    assert_eq!(
+        result,
+        Err(Ok(soroban_sdk::Error::from_contract_error(code)))
+    );
+}
 
 fn setup(e: &Env) -> (CredenceTreasuryClient<'_>, Address, Address) {
     let contract_id = e.register(CredenceTreasury, ());
@@ -400,19 +414,40 @@ fn test_withdrawal_with_mixed_fund_sources_respects_floor() {
 }
 
 #[test]
-fn test_negative_min_liquidity_treated_as_zero() {
+fn test_min_liquidity_rejects_negative_and_accepts_zero() {
     let e = Env::default();
-    let (client, admin, signer, recipient, _token) = setup_withdrawal_scenario(&e, 1_000, 0);
+    let (client, admin, _token) = setup(&e);
 
-    // Set negative min_liquidity (should be treated as allowing full withdrawal)
-    client.set_min_liquidity(&admin, &-100);
+    client.set_min_liquidity(&admin, &1_000);
+    assert_contract_error(
+        client.try_set_min_liquidity(&admin, &-1),
+        ContractError::NegativeAmount as u32,
+    );
+    assert_eq!(client.get_min_liquidity(), 1_000);
 
-    // Should be able to withdraw everything
-    let id = client.propose_withdrawal(&signer, &recipient, &1_000);
-    client.approve_withdrawal(&signer, &id);
-    client.execute_withdrawal(&id, &0);
+    client.set_min_liquidity(&admin, &0);
+    assert_eq!(client.get_min_liquidity(), 0);
+}
 
-    assert_eq!(client.get_balance(), 0);
+#[test]
+fn test_proposal_ttl_boundaries() {
+    let e = Env::default();
+    let (client, admin, _token) = setup(&e);
+    let max_ttl: u64 = 90 * 24 * 60 * 60;
+
+    client.set_proposal_ttl(&admin, &3600);
+    assert_contract_error(
+        client.try_set_proposal_ttl(&admin, &(max_ttl + 1)),
+        ContractError::ParameterOutOfBounds as u32,
+    );
+    assert_eq!(client.get_proposal_ttl(), 3600);
+
+    client.set_proposal_ttl(&admin, &max_ttl);
+    assert_eq!(client.get_proposal_ttl(), max_ttl);
+
+    // 0 remains the "no expiry" value.
+    client.set_proposal_ttl(&admin, &0);
+    assert_eq!(client.get_proposal_ttl(), 0);
 }
 
 #[test]
