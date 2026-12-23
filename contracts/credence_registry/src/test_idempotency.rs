@@ -183,8 +183,15 @@ fn repeated_register_does_not_duplicate_in_identities_list() {
     let _ = client.try_register(&identity, &bond, &true);
 
     let after = client.get_identities_page(&0_u32, &200_u32);
-    assert_eq!(before.len(), after.len(), "identities list must not grow on duplicate register");
-    assert_eq!(before, after, "identities list must be unchanged on duplicate register");
+    assert_eq!(
+        before.len(),
+        after.len(),
+        "identities list must not grow on duplicate register"
+    );
+    assert_eq!(
+        before, after,
+        "identities list must be unchanged on duplicate register"
+    );
 }
 
 #[test]

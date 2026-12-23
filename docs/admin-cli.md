@@ -526,6 +526,45 @@ credence-admin \
 
 ---
 
+## View commands
+
+The `view` subcommand family executes read-only contract calls via Soroban
+`simulateTransaction` using a throwaway source account. It **never** signs or
+submits a transaction, and `--submit` is rejected if passed with `view`.
+
+Returned `ScVal` values are decoded to JSON:
+- Addresses (`G…` / `C…`) as Stellar strkeys
+- `i128` / `u128` as decimal strings (to avoid JSON precision loss)
+- `Bytes` as lowercase hex strings
+- `Vec` and `Map` recursively
+
+| Subcommand | Contract call |
+|------------|---------------|
+| `view fixed-bond-fee-config` | `get_fee_config()` |
+| `view penalty-config` | `get_penalty_config()` |
+| `view delegation-pause-state --proposal-id <u64> --signer <G…>` | `get_pause_proposal_state(proposal_id, signer)` |
+| `view revocation-grace-period` | `get_revocation_grace_period()` |
+| `view verifier` | `get_verifier()` |
+| `view is-paused` | `is_paused()` |
+| `view timelock-operation --op-id <u64>` | `get_operation(op_id)` |
+| `view arbitration-quorum` | `get_quorum()` |
+| `view call --func <name> [--arg <TYPE:VALUE>]...` | `<name>(args...)` |
+
+```sh
+# Read fee configuration
+credence-admin --contract C… view fixed-bond-fee-config
+
+# Read pause proposal state
+credence-admin --contract C… view delegation-pause-state \
+  --proposal-id 3 --signer G…
+
+# Generic read-only call
+credence-admin --contract C… view call \
+  --func get_operation --arg u64:42
+```
+
+---
+
 ## Testing
 
 Run the full test suite (offline — no live network required):

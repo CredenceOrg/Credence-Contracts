@@ -183,10 +183,9 @@ fn test_scheme_copy_semantics() {
 // - get_verifier() returns the current registration status
 //
 // ### 7. Ed25519 Payload Verification
-// - Ed25519 payloads are verified implicitly via owner.require_auth()
-// - The Soroban auth engine has already validated the signature at the call site
+// - Ed25519 payloads are verified by the dispatcher's owner.require_auth()
 // - No additional signature verification is required for Ed25519
-// - verify_delegated_signature(scheme=0) returns successfully after owner.require_auth() validation
+// - verify_delegated_signature(scheme=0) enforces owner.require_auth()
 //
 // These tests confirm the multi-scheme registry meets all requirements:
 // - ✓ Secure: admin-controlled, event-audited
