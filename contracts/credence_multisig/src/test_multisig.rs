@@ -1870,3 +1870,258 @@ proptest! {
         }
     }
 }
+
+// ==================== Pagination / get_proposals_page Tests ====================
+
+/// Fresh contract: both helpers return zero / empty without panicking.
+#[test]
+fn test_pagination_empty_contract() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    assert_eq!(client.get_proposal_count(), 0);
+    let page = client.get_proposals_page(&0, &10);
+    assert_eq!(page.len(), 0);
+}
+
+/// get_proposal_count returns the number of proposals submitted.
+#[test]
+fn test_get_proposal_count() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    assert_eq!(client.get_proposal_count(), 0);
+
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "P1"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[200; 32]),
+    );
+    assert_eq!(client.get_proposal_count(), 1);
+
+    client.submit_proposal(
+        &proposer,
+        &ActionType::Transfer,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "P2"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[201; 32]),
+    );
+    assert_eq!(client.get_proposal_count(), 2);
+}
+
+/// A page smaller than the total returns exactly `limit` proposals.
+#[test]
+fn test_pagination_exact_pages() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    for i in 0_u8..5 {
+        client.submit_proposal(
+            &proposer,
+            &ActionType::ConfigChange,
+            &None,
+            &None,
+            &None,
+            &String::from_str(&e, "Proposal"),
+            &0_u64,
+            &None,
+            &BytesN::from_array(&e, &[210 + i; 32]),
+        );
+    }
+
+    // Page 0: ids 0–1
+    let page0 = client.get_proposals_page(&0, &2);
+    assert_eq!(page0.len(), 2);
+    assert_eq!(page0.get(0).unwrap().id, 0);
+    assert_eq!(page0.get(1).unwrap().id, 1);
+
+    // Page 1: ids 2–3
+    let page1 = client.get_proposals_page(&2, &2);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0).unwrap().id, 2);
+    assert_eq!(page1.get(1).unwrap().id, 3);
+
+    // Page 2: id 4 only (last)
+    let page2 = client.get_proposals_page(&4, &2);
+    assert_eq!(page2.len(), 1);
+    assert_eq!(page2.get(0).unwrap().id, 4);
+}
+
+/// limit == 0 must behave like DEFAULT_MAX_ITER (not panic, not return everything unbounded).
+#[test]
+fn test_pagination_limit_zero_uses_default() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    // Submit 3 proposals (fewer than DEFAULT_MAX_ITER).
+    for i in 0_u8..3 {
+        client.submit_proposal(
+            &proposer,
+            &ActionType::ConfigChange,
+            &None,
+            &None,
+            &None,
+            &String::from_str(&e, "Proposal"),
+            &0_u64,
+            &None,
+            &BytesN::from_array(&e, &[220 + i; 32]),
+        );
+    }
+
+    // limit 0 -> DEFAULT_MAX_ITER; all 3 proposals fit.
+    let page = client.get_proposals_page(&0, &0);
+    assert_eq!(page.len(), 3);
+}
+
+/// A limit above MAX_ITER_HARD_CAP is clamped; the call must not panic and must
+/// return at most MAX_ITER_HARD_CAP entries.
+#[test]
+fn test_pagination_limit_above_hard_cap() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    for i in 0_u8..5 {
+        client.submit_proposal(
+            &proposer,
+            &ActionType::ConfigChange,
+            &None,
+            &None,
+            &None,
+            &String::from_str(&e, "Proposal"),
+            &0_u64,
+            &None,
+            &BytesN::from_array(&e, &[230 + i; 32]),
+        );
+    }
+
+    // u32::MAX >> MAX_ITER_HARD_CAP; only 5 proposals exist so we get 5 back.
+    let page = client.get_proposals_page(&0, &u32::MAX);
+    assert_eq!(page.len(), 5);
+}
+
+/// start_id past the current counter returns an empty vec without panicking.
+#[test]
+fn test_pagination_start_past_end() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Proposal"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[240; 32]),
+    );
+
+    // Counter is 1 after one proposal; starting at id 100 must return empty.
+    let page = client.get_proposals_page(&100, &10);
+    assert_eq!(page.len(), 0);
+}
+
+/// Pruned (removed) ids in the middle of a range are silently skipped.
+#[test]
+fn test_pagination_spans_pruned_ids() {
+    let e = Env::default();
+    e.ledger().with_mut(|li| {
+        li.timestamp = 1000;
+    });
+
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    // id 0: expires at 1200 (will be pruned)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Will expire"),
+        &1200_u64,
+        &None,
+        &BytesN::from_array(&e, &[250; 32]),
+    );
+
+    // id 1: no expiry (stays)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Stays"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[251; 32]),
+    );
+
+    // id 2: expires at 1200 (will be pruned)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Will expire too"),
+        &1200_u64,
+        &None,
+        &BytesN::from_array(&e, &[252; 32]),
+    );
+
+    // id 3: no expiry (stays)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Also stays"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[253; 32]),
+    );
+
+    // Advance time and prune expired proposals.
+    e.ledger().with_mut(|li| {
+        li.timestamp = 1300;
+    });
+    client.prune_expired_proposals(&0, &10);
+
+    // Page should return only the two surviving ids (1 and 3), skipping gaps.
+    let page = client.get_proposals_page(&0, &10);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap().id, 1);
+    assert_eq!(page.get(1).unwrap().id, 3);
+}
