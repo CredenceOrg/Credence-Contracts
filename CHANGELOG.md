@@ -7,8 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fixed_duration_bond` treasury routing** (`fixed_duration_bond`): `collect_fees` now pays the address stored in `FeeConfig.treasury` instead of an arbitrary caller-supplied `recipient`; passing an arbitrary address is no longer possible. Returns `TreasuryNotConfigured` (223) when no fee config exists. `FixedBond` gains a `penalty_treasury: Option<Address>` field snapshotted at creation so `withdraw_early` always routes the penalty to the treasury that was configured when the bond was made — a later `set_penalty_config` call cannot reroute an existing bond's penalty. The `bond_early_exit` event data now includes the resolved treasury address; `fees_collected` event data now carries the fee treasury instead of a recipient. `fixed_duration_bond` added to `scripts/ci-gated-packages.txt`. (Closes #treasury-routing.)
+
+### Changed
+
+- **Timelock timing bounds**: Bound grace periods to one hour–30 days and queue delays to at most 365 days, returning `ParameterOutOfBounds` for excessive values while preserving the short-delay error (#1960).
+
+- **Treasury lint cleanup** (`credence_treasury`): Removed crate-wide lint suppressions and fixed compiler/Clippy warnings without changing contract behavior (closes #1956).
+- **Breaking wire change — renumbered error discriminants** (`credence_errors`, `credence_arbitration`, `credence_dispute_resolution`): Resolved discriminant collisions across `ContractError`, `ArbitrationError`, and `DisputeError`. Indexers, CLI tools, and off-chain clients decoding errors by numeric discriminant must update their mappings to the new codes (see `docs/error-codes-wire.md` for the full old → new table).
+
 ### Added
 
+- **Two-step admin transfer** (`credence_delegation`): Added a pending-admin proposal and acceptance flow, cancellation, pending-admin view, and `Governable` interface implementation. Documented the API and pinned the new storage key fingerprint (closes #1910).
+- **Dispute resolution views**: Expose arbitration bindings and the total dispute count through read-only entrypoints that refresh the existing TTLs (#1937).
+
+- **Shared ledger and Stellar Asset test fixtures**: Added timestamp, ledger-sequence, and Stellar Asset registration helpers to `testutils`; migrated `fixed_duration_bond` tests to the shared fixtures (closes #1914).
+- **Multisig signature revocation**: Signers can withdraw their approval from pending, unexpired proposals; the signature count and execution threshold reflect revocations. Added a typed missing-signature error and lifecycle tests (closes #1951).
+- **DataKey fingerprint snapshots**: Added pinned XDR fingerprints for every `DataKey` variant in `credence_registry`, `credence_treasury`, `timelock`, `credence_multisig`, `fixed_duration_bond`, and `bounty-escrow` so storage-key changes cannot silently orphan ledger entries (closes #1758).
+- **Dispute-resolution event schema tests**: Pin the topic order and data types for `created`, `resolved`, and `closed`, and verify failed transitions emit no events (closes #1746).
+- **Dispute-resolution pause controls**: Added admin-configured pause administration with signer-threshold proposals; `create_dispute`, `resolve`, and `close` now reject writes while paused, while reads remain available (closes #1747).
+- **Appeal round for arbitration disputes** (`credence_arbitration`): parties may now appeal a `Resolved`, `Tied`, or `NoQuorum` outcome within an admin-configurable window (default 86 400 s). `appeal_dispute(creator, id, duration)` transitions the dispute to `Appealed`, resets voting state, records round-one voters (who are excluded from round two), and opens a fresh voting window. Round two resolves under a stricter quorum set via `set_appeal_config`; the second-round outcome is final and cannot be appealed again. New status `NoQuorum` (discriminant 7) is set by `no_quorum_resolve` when voting ends without reaching quorum; `Appealed` (discriminant 8) is the non-terminal round-two state. New errors appended: `AppealWindowClosed = 24`, `AlreadyAppealed = 25`, `NotAppealable = 21`, `NotAParty = 22`, `ArbitratorVotedInRoundOne = 23`. New storage keys: `AppealWindow`, `AppealMinTotalWeight`, `AppealMinVoters`, `ResolvedAt(id)`, `AppealCount(id)`, `RoundOneVoter(id, addr)`. Covered by `test_appeal.rs`; `test_dispute_guard.rs` updated for the two new variants. Documented in `docs/arbitration.md`. (Closes #1775.)
+
+- **Timelock delay boundaries**: Pin minimum delay acceptance/rejection for both queue entrypoints, exact too-short errors, and readiness at ETA (#1724).
 - **Ownership transfer failure boundaries**: Added deterministic coverage for suspended-candidate expiry and configuration-epoch overflow, asserting rejected proposals preserve ownership state, proposal metadata, epoch, and events (closes #1422).
 - **Admin configuration epoch**: Added a monotonic `ConfigEpoch` to the Admin contract that advances exactly once per committed privileged mutation (admin role changes, suspension, ownership transfer, pause configuration, pause state transitions, and pause-proposal approvals). Exposes `get_config_epoch()` so clients can detect concurrent conflicts and retry; rejected, stale, repeated, and failed operations never advance the epoch and leave no partial state. Documented in `docs/CONFIG_EPOCH.md` and covered by `test_concurrency_race_safety.rs` (closes #1297).
 - **Lease scope guard** (`require_matching_lease_scope`): defence-in-depth check that a lease's scope bitmask covers the requested operation. Adds `Lease` / `lease_op` primitives and typed `LeaseScopeMismatch` / `LeaseExpired` errors in `credence_errors` (Closes #847).
@@ -26,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Registry bond code hash validation and pause gate** (`credence_registry`): `set_bond_code_hash` now rejects any hash whose length is not exactly 32 bytes at write time — under-length (including empty) input fails with `InvalidStringifiedBytes` (#230) and over-length input with `BytesTooLarge` (#239) — so a malformed reference can no longer be pinned and surface only later as `ContractCodeVerificationFailed` on every `register_trustless` call. `set_bond_code_hash` is now pause-gated like every other admin mutator, and it, `get_bond_code_hash` and `register_trustless` all extend the instance TTL. Tests pin the 0/31/32/33-byte boundaries, the paused-rejection path, and that rejected writes leave the stored hash unchanged (closes #1945).
+
+- **Credence bond claim errors**: Replaced bare claim panics with typed contract errors, reusing `AmountMustBePositive` and appending wire-stable claim error codes 240–244. Added typed-error regression coverage and updated the error catalogue (closes #1700).
+- **Arbitration cancellation validation**: Check whether the dispute can transition to `Cancelled` before applying creator-only vote-count and deadline restrictions. Terminal disputes now return `InvalidTransition`; creator attempts to cancel an active voting dispute after a vote or deadline still return `CancelNotAllowed`. Fixed the arbitration archive/reopen tests to use their fixture principals, assert successful `try_` calls fully, and verify the admin cancellation event role.
+
+- **Typed bond entrypoint errors**: Replaced bare panics for duplicate batch attestations, withdrawal timing, liquidation eligibility, same-ledger cooldown blocking, and batch-transfer validation with typed contract errors; documented the new wire-stable codes and removed the corresponding panic-baseline entries (closes #1712).
 - **Admin compilation**: Moved the private pause configuration type out of the contract implementation, removed a duplicate address validator, restored the encoded admin epoch tests as Rust source, and repaired test API usage. Routed pause execution tracing through SDK debug logs to preserve the governance-event schema and avoid invalid diagnostic symbols, and preserved the overflow error for the maximum proposal ID. Added a generated-client regression covering all seven pause entry points (closes #1602).
 
 - **Arbitration `Archived` status had no verdict**: `require_dispute_resolved` matched only `Open | Voting | Resolving` and `Resolved | Cancelled | Tied`, so after `Archived` was added the crate did not compile (`error[E0004]: non-exhaustive patterns: &DisputeStatus::Archived not covered`). `Archived` now returns `Err(DisputeActive)`, matching the semantics `contracts/arbitration/src/status.rs` already asserted in `archived_state_is_not_terminal_for_resolution`: an archived dispute is *inactive* for lease work but is not a ruling, because `reopen_dispute` can put it back into voting. `test_dispute_guard.rs` was never declared in `lib.rs`, so its assertions never ran; it is now registered and extended with 17 relational and ledger-level regression cases (guard/predicate complementarity, the deliberate `Archived` divergence, pinned discriminants and error code, storage round-trips, out-of-range status codes, and a transition path that may clear the guard exactly once). (Closes #1454.)
@@ -51,5 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SafeERC20 Migration**: Replaced direct `TokenClient` calls with safe wrapper functions to support non-compliant ERC20 tokens across the protocol.
 - **Protocol Fixes**: Resolved compilation errors, completed `top_up` and `extend_duration` with overflow protection.
 - **Event Indexing**: Migrated lifecycle events to V2 for optimized off-chain indexing.
+
+### Removed
+
+- **Superseded ignored batch tests**: Removed `test_atomic_failure_on_second_bond` and `test_atomic_failure_validation_order` from `contracts/credence_bond/src/test_batch.rs` (already replaced by Section J `try_*` atomicity tests) and marked `docs/known-simplifications.md` § 5.1 as resolved.
 
 <!-- a -->

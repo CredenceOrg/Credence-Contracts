@@ -76,7 +76,7 @@ TTL: `STORAGE_TTL_EXTEND_TO = 31_536_000` ledgers, bumped at half-life via `bump
 
 ### arbitration
 
-Single enum `DataKey` (`contracts/arbitration/src/lib.rs`), all **instance** storage.
+Single enum `DataKey` (`contracts/arbitration/src/lib.rs`), used across instance and persistent storage.
 
 | Variant | Used for |
 |---|---|
@@ -91,8 +91,12 @@ Single enum `DataKey` (`contracts/arbitration/src/lib.rs`), all **instance** sto
 | `ArbitratorRegistry` | `Vec<Address>` of all registered arbitrators |
 | `MinTotalWeight` / `MinVoters` | Quorum configuration |
 | `ActiveDispute(Address)` | Tracks a creator's in-flight dispute (one-at-a-time guard) |
+| `CreatorDispute(Address, u32)` | Persistent dispute ID at a creator's history index |
+| `CreatorDisputeCount(Address)` | Persistent number of indexed disputes for a creator |
 
-TTL: same `31_536_000` / half-life pattern as `admin`.
+Instance TTL: same `31_536_000` / half-life pattern as `admin`. Creator dispute
+index slots and counts are persistent with a `3_110_400`-ledger target TTL,
+extended at half-life when written or read.
 
 ### credence_bond
 
@@ -333,6 +337,7 @@ the crate), all **instance** storage.
 | `FeeConfig` | Optional creation-fee config (treasury + bps) |
 | `PenaltyConfig` | Optional early-exit penalty config (treasury + bps) |
 | `AccumulatedFees` | Accrued creation fees pending collection |
+| `Paused` | Emergency pause flag (absent = not paused) |
 
 TTL: no `extend_ttl` calls in this crate; instance entries rely on Soroban's
 default TTL behavior rather than an explicit bump policy.
@@ -366,9 +371,12 @@ Single enum `DataKey` (`contracts/timelock/src/lib.rs`). Operations live in
 
 TTL: instance uses the standard `31_536_000` / half-life pattern via
 `bump_instance_ttl()`; persistent operation and call entries use
-`PERSISTENT_TTL_THRESHOLD = 518_400` and `PERSISTENT_TTL_EXTEND_TO = 3_110_400`
-(both below the network maximum entry TTL) via `bump_persistent_ttl()`, on every
-write and read.
+`PERSISTENT_TTL_THRESHOLD = 518_400` via `bump_persistent_ttl()`, on every
+write and read. The extend-to value is `PERSISTENT_TTL_EXTEND_TO = 3_110_400`,
+or the ledgers needed to reach the record's `expires_at` when that is larger,
+clamped to `MAX_PERSISTENT_TTL = 6_311_520` (the network maximum entry TTL).
+So a queued record outlives its own execution window `[eta, expires_at]`
+regardless of the delay and grace period it was queued with.
 Separately, `min_delay_seconds() = 86_400` and `GRACE_PERIOD = 86_400` are
 business-logic timers (minimum queue delay, post-ETA execution window) —
 not ledger-entry TTLs — and shouldn't be confused with the storage bump

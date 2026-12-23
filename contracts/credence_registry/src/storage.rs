@@ -36,7 +36,7 @@ pub const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
 ///  - TTL bumping is best-effort and must not alter the logical value of
 ///    an entry.
 #[contracttype]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegistryEntry {
     /// The identity address
     pub identity: Address,
@@ -94,6 +94,10 @@ pub enum DataKey {
     IdentityAt(u32),
     /// Index position of an identity in the insertion index (persistent).
     IdentityIndex(Address),
+    /// Pending admin address proposed by `propose_admin` (instance).
+    ///
+    /// Present only while a proposal is in-flight; removed on accept or cancel.
+    PendingAdmin,
 }
 
 /// Extend the instance entry's TTL to the standard one-year window.

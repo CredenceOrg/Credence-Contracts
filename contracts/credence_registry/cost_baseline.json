@@ -1,0 +1,55 @@
+{
+  "schema": "credence_bond.cost_baseline.v1",
+  "tolerance_pct": 10.0,
+  "metric_help": "cpu_insns and mem_bytes are modelled host costs; read/write_entries and read/write_bytes are the ledger rw-unit footprint. See docs/gas-benchmark-notes.md.",
+  "entrypoints": {
+    "register": {
+      "cpu_insns": 225733,
+      "mem_bytes": 34487,
+      "read_entries": 2,
+      "write_entries": 7,
+      "read_bytes": 444,
+      "write_bytes": 1380
+    },
+    "get_bond_contract": {
+      "cpu_insns": 56489,
+      "mem_bytes": 8614,
+      "read_entries": 3,
+      "write_entries": 0,
+      "read_bytes": 768,
+      "write_bytes": 0
+    },
+    "get_identity": {
+      "cpu_insns": 48343,
+      "mem_bytes": 7826,
+      "read_entries": 3,
+      "write_entries": 0,
+      "read_bytes": 616,
+      "write_bytes": 0
+    },
+    "is_registered": {
+      "cpu_insns": 52810,
+      "mem_bytes": 8252,
+      "read_entries": 3,
+      "write_entries": 0,
+      "read_bytes": 768,
+      "write_bytes": 0
+    },
+    "deactivate": {
+      "cpu_insns": 115550,
+      "mem_bytes": 16388,
+      "read_entries": 3,
+      "write_entries": 2,
+      "read_bytes": 768,
+      "write_bytes": 396
+    },
+    "get_identities_page": {
+      "cpu_insns": 140602,
+      "mem_bytes": 17472,
+      "read_entries": 7,
+      "write_entries": 0,
+      "read_bytes": 1124,
+      "write_bytes": 0
+    }
+  }
+}

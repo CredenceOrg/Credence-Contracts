@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Authentication boundary tests for CredenceArbitration.
 //!
 //! Verifies that every non-view #[contractimpl] function requires an

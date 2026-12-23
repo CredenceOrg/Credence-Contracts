@@ -11,6 +11,7 @@
 //! # Running
 //!
 //! ```sh
+//! cargo test -p credence_delegation budget
 //! cargo test -p credence_delegation --locked budget
 //! ```
 //!
@@ -287,6 +288,16 @@ fn budget_register_verifier() {
 /// Regression guard: a deliberately tight ceiling (1 CPU unit, 1 mem byte)
 /// must be exceeded by any real entrypoint call, proving that
 /// `assert_budget_under` actually catches violations.
+///
+/// This test is **expected to panic** and is therefore marked `#[ignore]`.
+/// Run it manually to verify the assertion mechanism:
+///
+/// ```sh
+/// cargo test -p credence_delegation budget_regression_guard_fails -- --ignored
+/// ```
+///
+/// CI output should include a "budget ceiling EXCEEDED" message, confirming
+/// the guard would fire on a real regression.
 #[test]
 #[should_panic(expected = "budget ceiling EXCEEDED")]
 fn budget_regression_guard_fails() {

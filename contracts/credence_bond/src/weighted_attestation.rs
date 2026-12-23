@@ -81,6 +81,11 @@ pub struct WeightConfig {
     pub max_weight: u32,
 }
 
+#[allow(dead_code)]
+pub const MAX_WEIGHT_CONFIG_MULTIPLIER_BPS: u32 = 10_000;
+#[allow(dead_code)]
+pub const DEFAULT_WEIGHT_CONFIG_MAX_WEIGHT: u32 = MAX_ATTESTATION_WEIGHT;
+
 /// Default weight multiplier in basis points (1 = 0.01%).
 pub const DEFAULT_WEIGHT_MULTIPLIER_BPS: u32 = 100;
 

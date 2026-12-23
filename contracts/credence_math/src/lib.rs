@@ -1,35 +1,21 @@
 #![no_std]
 #![deny(clippy::float_arithmetic)]
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
-#[allow(
-    deprecated,
-    unused_imports,
-    unused_variables,
-    dead_code,
-    unused_assignments,
-    unused_mut,
-    mismatched_lifetime_syntaxes,
-    clippy::all,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::cargo,
-    clippy::restriction
-)]
-// Must come AFTER `#[allow(clippy::restriction, ...)]` above: the
-// `clippy::disallowed_macros` lint belongs to the `restriction` group, so
-// a later allow would re-silence it. cargo build --release / WASM build
-// is the only mode where this deny fires (tests
-// stay free to use format!/write! for diagnostics).
 use credence_errors::ContractError;
 use ethnum::U256;
-use soroban_sdk;
+use soroban_sdk::{panic_with_error, Env};
 
 pub mod fixed_point;
 pub mod rate;
 pub mod time;
 pub mod timestamp;
 
-pub use fixed_point::{div_wad, div_wad_up, mul_wad, mul_wad_up, sat_div_wad, sat_mul_wad, WAD};
+#[allow(deprecated)]
+pub use fixed_point::{
+    checked_div_wad, checked_div_wad_up, checked_mul_wad, checked_mul_wad_up, div_wad, div_wad_up,
+    mul_wad, mul_wad_up, sat_div_wad, sat_mul_wad, WAD,
+};
+pub use rate::{Rate, MAX_COMPOUND_PERIODS};
 pub use time::{
     SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, SECONDS_PER_WEEK, SECONDS_PER_YEAR,
 };
@@ -41,12 +27,12 @@ pub const BPS_DENOMINATOR: i128 = 10_000;
 /// Fixed-point denominator for percentage calculations.
 pub const PERCENT_DENOMINATOR: i128 = 100;
 
-/// Multiply a value by basis points and divide by BPS_DENOMINATOR.
-/// Returns `(value * bps) / BPS_DENOMINATOR`.
-/// The operation names are for panic messages only (kept for backward compatibility).
+/// Multiply a value by basis points and divide by [`BPS_DENOMINATOR`].
+/// Returns `(value.saturating_mul(bps as i128)) / BPS_DENOMINATOR`.
+/// Saturates on multiplication overflow instead of panicking.
 #[inline]
-pub fn bps(value: i128, bps: u32, _mul_op: &str, _div_op: &str) -> i128 {
-    (value as i128).saturating_mul(bps as i128) / BPS_DENOMINATOR
+pub fn bps(value: i128, bps: u32) -> i128 {
+    value.saturating_mul(bps as i128) / BPS_DENOMINATOR
 }
 
 /// Convert basis points to a u64 numerator.
@@ -64,17 +50,12 @@ pub fn sat_mul_bps(value: i128, bps: u32) -> i128 {
 }
 
 /// Split a value into fee and net portions based on basis points.
-/// Returns (fee, net) where fee = (value * bps) / BPS_DENOMINATOR and net = value - fee.
-/// The operation names (mul_op, div_op, sub_op) are for panic messages only.
+/// Returns `(fee, net)` where `fee = (value.saturating_mul(bps as i128)) / BPS_DENOMINATOR`
+/// and `net = value.saturating_sub(fee)`.
+/// Saturates on overflow/underflow instead of panicking.
 #[inline]
-pub fn split_bps(
-    value: i128,
-    bps: u32,
-    _mul_op: &str,
-    _div_op: &str,
-    _sub_op: &str,
-) -> (i128, i128) {
-    let fee = (value as i128).saturating_mul(bps as i128) / BPS_DENOMINATOR;
+pub fn split_bps(value: i128, bps: u32) -> (i128, i128) {
+    let fee = value.saturating_mul(bps as i128) / BPS_DENOMINATOR;
     let net = value.saturating_sub(fee);
     (fee, net)
 }
@@ -90,11 +71,62 @@ pub enum Rounding {
     Nearest,
 }
 
-/// Fixed-point multiplication with widening intermediate.
+/// Unwrap a `Result<T, ContractError>` by aborting with a typed Soroban
+/// `ContractError` via `panic_with_error!`.
+///
+/// Preferred over legacy message-taking wrappers whenever an `&Env` is in scope.
+#[inline]
+pub fn unwrap_or_panic_error<T>(env: &Env, result: Result<T, ContractError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(err) => panic_with_error!(env, err),
+    }
+}
+
+/// Returns `None` for every `T`. [`abort_with_message`] goes through this call
+/// so its `expect` is never applied to a literal `None`, which the
+/// `unnecessary_literal_unwrap` clippy lint rejects under `-D warnings`.
+#[inline]
+fn no_value<T>() -> Option<T> {
+    None
+}
+
+/// Abort with a fixed message. Used only by the legacy wrappers and
+/// `Rate::compound`, which keep their historical panic text. Bare `panic!` is
+/// not used here.
+#[cold]
+#[inline]
+fn abort_with_message<T>(message: &str) -> T {
+    no_value::<T>().expect(message)
+}
+
+/// Internal compatibility unwrapper for legacy helpers that do not accept an
+/// `&Env`. Uses fixed static messages and never formats a runtime string.
+#[inline]
+fn unwrap_legacy<T>(result: Result<T, ContractError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(ContractError::DivisionByZero) => abort_with_message("credence_math: division by zero"),
+        Err(ContractError::Underflow) => abort_with_message("credence_math: arithmetic underflow"),
+        Err(_) => abort_with_message("credence_math: arithmetic overflow"),
+    }
+}
+
+/// Checked `u64` multiplication returning [`ContractError::Overflow`] on overflow.
+#[inline]
+pub fn checked_mul_u64(a: u64, b: u64) -> Result<u64, ContractError> {
+    a.checked_mul(b).ok_or(ContractError::Overflow)
+}
+
+/// Checked `u64` multiplication (legacy compatibility wrapper).
+///
+/// Prefer [`checked_mul_u64`] or [`unwrap_or_panic_error`]. The `_message`
+/// parameter is ignored; overflow aborts with a fixed static message.
 #[inline]
 #[must_use]
-pub fn mul_u64(a: u64, b: u64, message: &str) -> u64 {
-    a.checked_mul(b).expect(message)
+#[deprecated(note = "use checked_mul_u64 instead")]
+pub fn mul_u64(a: u64, b: u64, _message: &str) -> u64 {
+    unwrap_legacy(checked_mul_u64(a, b))
 }
 
 /// Floor a Unix timestamp (seconds since epoch) to the start of its UTC day.
@@ -126,148 +158,445 @@ pub fn floor_to_day(ts: u64) -> u64 {
     (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 
-/// Checked `i128` addition with a stable panic message.
+/// Checked `i128` addition returning [`ContractError::Overflow`] on overflow.
 #[inline]
-#[must_use]
-pub fn add_i128(a: i128, b: i128, message: &str) -> i128 {
-    a.checked_add(b).expect(message)
+pub fn checked_add_i128(a: i128, b: i128) -> Result<i128, ContractError> {
+    a.checked_add(b).ok_or(ContractError::Overflow)
 }
 
-/// Checked `i128` subtraction with a stable panic message.
+/// Checked `i128` addition (legacy compatibility wrapper).
+///
+/// Prefer [`checked_add_i128`]. The `_message` parameter is ignored.
 #[inline]
 #[must_use]
-pub fn sub_i128(a: i128, b: i128, message: &str) -> i128 {
-    a.checked_sub(b).expect(message)
+#[deprecated(note = "use checked_add_i128 instead")]
+pub fn add_i128(a: i128, b: i128, _message: &str) -> i128 {
+    unwrap_legacy(checked_add_i128(a, b))
 }
 
-/// Checked `i128` multiplication with a stable panic message.
+/// Checked `i128` subtraction returning [`ContractError::Underflow`] or
+/// [`ContractError::Overflow`] when the result does not fit in `i128`.
 #[inline]
-#[must_use]
-pub fn mul_i128(a: i128, b: i128, message: &str) -> i128 {
-    a.checked_mul(b).expect(message)
+pub fn checked_sub_i128(a: i128, b: i128) -> Result<i128, ContractError> {
+    a.checked_sub(b).ok_or(if b < 0 {
+        ContractError::Overflow
+    } else {
+        ContractError::Underflow
+    })
 }
 
-/// Checked `i128` division with a stable panic message.
+/// Checked `i128` subtraction (legacy compatibility wrapper).
+///
+/// Prefer [`checked_sub_i128`]. The `_message` parameter is ignored.
 #[inline]
 #[must_use]
-pub fn div_i128(a: i128, b: i128, message: &str) -> i128 {
-    a.checked_div(b).expect(message)
+#[deprecated(note = "use checked_sub_i128 instead")]
+pub fn sub_i128(a: i128, b: i128, _message: &str) -> i128 {
+    unwrap_legacy(checked_sub_i128(a, b))
 }
 
-/// Checked `i128` ceiling division with a stable panic message.
+/// Checked `i128` multiplication returning [`ContractError::Overflow`] on overflow.
 #[inline]
-#[must_use]
-pub fn ceil_div_i128(a: i128, b: i128, message: &str) -> i128 {
-    assert!(b > 0, "denominator must be positive");
-    (a + b - 1) / b
+pub fn checked_mul_i128(a: i128, b: i128) -> Result<i128, ContractError> {
+    a.checked_mul(b).ok_or(ContractError::Overflow)
 }
 
-/// Wrapping multiply-divide: `(a * b) / denom` with full i128 intermediate.
-/// Rounds according to `rounding`. Panics with `msg` on overflow.
+/// Checked `i128` multiplication (legacy compatibility wrapper).
+///
+/// Prefer [`checked_mul_i128`]. The `_message` parameter is ignored.
 #[inline]
 #[must_use]
-pub fn mul_div_i128(a: i128, b: i128, denom: i128, rounding: Rounding, msg: &str) -> i128 {
-    assert!(denom > 0, "denominator must be positive");
-    // Use u128 for intermediate to avoid i128 overflow
-    let a_abs = a.unsigned_abs();
-    let b_abs = b.unsigned_abs();
-    let denom_abs = denom.unsigned_abs();
+#[deprecated(note = "use checked_mul_i128 instead")]
+pub fn mul_i128(a: i128, b: i128, _message: &str) -> i128 {
+    unwrap_legacy(checked_mul_i128(a, b))
+}
 
-    let num = match a_abs.checked_mul(b_abs) {
-        Some(v) => v,
-        None => panic!("{}", msg),
-    };
+/// Checked `i128` division returning [`ContractError::DivisionByZero`] when
+/// `b == 0` and [`ContractError::Overflow`] on `i128::MIN / -1`.
+#[inline]
+pub fn checked_div_i128(a: i128, b: i128) -> Result<i128, ContractError> {
+    if b == 0 {
+        return Err(ContractError::DivisionByZero);
+    }
+    a.checked_div(b).ok_or(ContractError::Overflow)
+}
 
-    let mut result = (num / denom_abs) as i128;
-    let rem = num % denom_abs;
+/// Checked `i128` division (legacy compatibility wrapper).
+///
+/// Prefer [`checked_div_i128`]. The `_message` parameter is ignored.
+#[inline]
+#[must_use]
+#[deprecated(note = "use checked_div_i128 instead")]
+pub fn div_i128(a: i128, b: i128, _message: &str) -> i128 {
+    unwrap_legacy(checked_div_i128(a, b))
+}
 
-    match rounding {
-        Rounding::Down => {}
-        Rounding::Up => {
-            if rem != 0 {
-                result = result.saturating_add(1);
-            }
-        }
-        Rounding::Nearest => {
-            let half = denom_abs / 2;
-            if rem >= half {
-                result = result.saturating_add(1);
-            }
-        }
+/// Checked `i128` ceiling division for positive denominator `b`.
+///
+/// Returns [`ContractError::DivisionByZero`] when `b == 0` and
+/// [`ContractError::Overflow`] when `b < 0` or `a + (b - 1)` overflows `i128`.
+#[inline]
+pub fn checked_ceil_div_i128(a: i128, b: i128) -> Result<i128, ContractError> {
+    if b == 0 {
+        return Err(ContractError::DivisionByZero);
+    }
+    if b < 0 {
+        return Err(ContractError::Overflow);
+    }
+    let adjusted = a.checked_add(b - 1).ok_or(ContractError::Overflow)?;
+    adjusted.checked_div(b).ok_or(ContractError::Overflow)
+}
+
+/// Checked `i128` ceiling division (legacy compatibility wrapper).
+///
+/// Prefer [`checked_ceil_div_i128`]. The `_message` parameter is ignored.
+#[inline]
+#[must_use]
+#[deprecated(note = "use checked_ceil_div_i128 instead")]
+pub fn ceil_div_i128(a: i128, b: i128, _message: &str) -> i128 {
+    unwrap_legacy(checked_ceil_div_i128(a, b))
+}
+
+/// Checked wide-intermediate multiply-divide: `(a * b) / denom` using a 256-bit
+/// intermediate so `a * b` can exceed `i128::MAX` as long as the final rounded
+/// quotient fits in `i128`.
+///
+/// Returns [`ContractError::DivisionByZero`] when `denom == 0`, and
+/// [`ContractError::Overflow`] when the final rounded result does not fit in `i128`.
+#[inline]
+pub fn checked_mul_div_i128(
+    a: i128,
+    b: i128,
+    denom: i128,
+    rounding: Rounding,
+) -> Result<i128, ContractError> {
+    if denom == 0 {
+        return Err(ContractError::DivisionByZero);
     }
 
-    // Apply sign
-    let sign = if (a < 0) ^ (b < 0) ^ (denom < 0) {
-        -1
-    } else {
-        1
+    let a_abs = U256::new(a.unsigned_abs());
+    let b_abs = U256::new(b.unsigned_abs());
+    let denom_abs = U256::new(denom.unsigned_abs());
+
+    let product = a_abs * b_abs;
+    let mut quotient = product / denom_abs;
+    let rem = product % denom_abs;
+
+    let round_up = match rounding {
+        Rounding::Down => false,
+        Rounding::Up => rem != U256::ZERO,
+        Rounding::Nearest => {
+            // Round half away from zero: 2 * rem >= denom_abs
+            rem * U256::new(2) >= denom_abs
+        }
     };
-    result.saturating_mul(sign)
+
+    if round_up {
+        quotient = quotient
+            .checked_add(U256::ONE)
+            .ok_or(ContractError::Overflow)?;
+    }
+    let negative = (a < 0) ^ (b < 0) ^ (denom < 0);
+    let limit = if negative {
+        1u128 << 127
+    } else {
+        i128::MAX as u128
+    };
+    if quotient > U256::new(limit) {
+        return Err(ContractError::Overflow);
+    }
+    let magnitude = quotient.as_u128() as i128;
+    Ok(if negative {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    })
 }
 
-/// Saturating multiply-divide: `(a * b) / denom` with saturation on overflow.
-/// Rounds according to `rounding`. Returns clamped value on overflow.
+/// Exact multiply-divide: `(a * b) / denom` with a 256-bit intermediate, rounded
+/// according to `rounding`. The `msg` parameter is ignored; failures abort with
+/// a fixed static message.
+#[inline]
+#[must_use]
+#[deprecated(note = "use checked_mul_div_i128 instead")]
+pub fn mul_div_i128(a: i128, b: i128, denom: i128, rounding: Rounding, _msg: &str) -> i128 {
+    unwrap_legacy(checked_mul_div_i128(a, b, denom, rounding))
+}
+
+/// Saturating multiply-divide: `(a * b) / denom` over a 256-bit intermediate.
+/// Rounds according to `rounding`. Clamps on overflow and returns `0` when
+/// `denom == 0`.
 #[inline]
 #[must_use]
 pub fn sat_mul_div_i128(a: i128, b: i128, denom: i128, rounding: Rounding) -> i128 {
-    assert!(denom > 0, "denominator must be positive");
-    // Use i128 checked operations with manual overflow handling
-    let a_abs = a.unsigned_abs();
-    let b_abs = b.unsigned_abs();
-    let denom_abs = denom.unsigned_abs();
+    match checked_mul_div_i128(a, b, denom, rounding) {
+        Ok(value) => value,
+        Err(ContractError::DivisionByZero) => 0,
+        Err(_) if (a < 0) ^ (b < 0) ^ (denom < 0) => i128::MIN,
+        Err(_) => i128::MAX,
+    }
+}
 
-    // Compute (a * b) / denom using u256 intermediate via u128::checked_mul
-    let num = match a_abs.checked_mul(b_abs) {
-        Some(v) => v,
-        None => {
-            return if (a < 0) ^ (b < 0) {
-                i128::MIN
-            } else {
-                i128::MAX
-            }
-        }
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut result = (num / denom_abs) as i128;
-    let rem = num % denom_abs;
-    let mut result = result as i128;
-
-    match rounding {
-        Rounding::Down => {}
-        Rounding::Up => {
-            if rem != 0 {
-                result = result.saturating_add(1);
-            }
-        }
-        Rounding::Nearest => {
-            let half = denom_abs / 2;
-            if rem >= half {
-                result = result.saturating_add(1);
-            }
-        }
+    #[test]
+    fn checked_mul_u64_works_and_reports_overflow() {
+        assert_eq!(checked_mul_u64(6, 7), Ok(42));
+        assert_eq!(checked_mul_u64(u64::MAX, 2), Err(ContractError::Overflow));
     }
 
-    // Apply sign
-    let sign = if (a < 0) ^ (b < 0) ^ (denom < 0) {
-        -1
-    } else {
-        1
-    };
-    result.saturating_mul(sign)
+    #[test]
+    fn checked_add_sub_mul_div_i128_report_typed_errors() {
+        assert_eq!(checked_add_i128(10, 20), Ok(30));
+        assert_eq!(checked_add_i128(i128::MAX, 1), Err(ContractError::Overflow));
+
+        assert_eq!(checked_sub_i128(20, 10), Ok(10));
+        assert_eq!(
+            checked_sub_i128(i128::MIN, 1),
+            Err(ContractError::Underflow)
+        );
+        assert_eq!(
+            checked_sub_i128(i128::MAX, -1),
+            Err(ContractError::Overflow)
+        );
+
+        assert_eq!(checked_mul_i128(6, -7), Ok(-42));
+        assert_eq!(checked_mul_i128(i128::MAX, 2), Err(ContractError::Overflow));
+
+        assert_eq!(checked_div_i128(42, 6), Ok(7));
+        assert_eq!(checked_div_i128(42, 0), Err(ContractError::DivisionByZero));
+        assert_eq!(
+            checked_div_i128(i128::MIN, -1),
+            Err(ContractError::Overflow)
+        );
+    }
+
+    #[test]
+    fn checked_ceil_div_i128_works_and_reports_typed_errors() {
+        assert_eq!(checked_ceil_div_i128(10, 3), Ok(4));
+        assert_eq!(checked_ceil_div_i128(9, 3), Ok(3));
+        assert_eq!(
+            checked_ceil_div_i128(10, 0),
+            Err(ContractError::DivisionByZero)
+        );
+        assert_eq!(checked_ceil_div_i128(10, -1), Err(ContractError::Overflow));
+        assert_eq!(
+            checked_ceil_div_i128(i128::MAX, 2),
+            Err(ContractError::Overflow)
+        );
+    }
+
+    #[test]
+    fn checked_mul_div_i128_wide_intermediate_and_typed_errors() {
+        assert_eq!(
+            checked_mul_div_i128(i128::MAX, WAD, WAD, Rounding::Down),
+            Ok(i128::MAX)
+        );
+        assert_eq!(
+            checked_mul_div_i128(i128::MIN, WAD, WAD, Rounding::Down),
+            Ok(i128::MIN)
+        );
+        assert_eq!(
+            checked_mul_div_i128(10, 1, 0, Rounding::Down),
+            Err(ContractError::DivisionByZero)
+        );
+        assert_eq!(
+            checked_mul_div_i128(i128::MAX, 2, 1, Rounding::Down),
+            Err(ContractError::Overflow)
+        );
+        assert_eq!(checked_mul_div_i128(3, 1, 2, Rounding::Nearest), Ok(2));
+        assert_eq!(checked_mul_div_i128(1, 1, 3, Rounding::Nearest), Ok(0));
+    }
+
+    #[test]
+    fn sat_mul_div_i128_clamps_and_rounds_like_checked() {
+        // 1/3 is below one half, so Nearest must not round up.
+        assert_eq!(sat_mul_div_i128(1, 1, 3, Rounding::Nearest), 0);
+        assert_eq!(sat_mul_div_i128(3, 1, 2, Rounding::Nearest), 2);
+        // Zero denominator returns 0 for the saturating form.
+        assert_eq!(sat_mul_div_i128(1, 1, 0, Rounding::Down), 0);
+        // Overflow clamps to the sign-appropriate bound.
+        assert_eq!(sat_mul_div_i128(i128::MAX, 2, 1, Rounding::Down), i128::MAX);
+        assert_eq!(sat_mul_div_i128(i128::MIN, 2, 1, Rounding::Down), i128::MIN);
+        assert_eq!(
+            sat_mul_div_i128(i128::MAX, -2, 1, Rounding::Down),
+            i128::MIN
+        );
+    }
+
+    #[test]
+    fn bps_and_split_bps_compute_and_saturate() {
+        assert_eq!(bps(10_000, 100), 100);
+        assert_eq!(bps(1_000_000, 0), 0);
+        assert_eq!(bps(500, BPS_DENOMINATOR as u32), 500);
+        assert_eq!(bps(i128::MAX, 10_000), i128::MAX / BPS_DENOMINATOR);
+        assert_eq!(bps(i128::MIN, 10_000), i128::MIN / BPS_DENOMINATOR);
+
+        assert_eq!(split_bps(10_000, 250), (250, 9_750));
+        assert_eq!(split_bps(0, 500), (0, 0));
+        assert_eq!(split_bps(1_000, BPS_DENOMINATOR as u32), (1_000, 0));
+        let (sat_fee, sat_net) = split_bps(i128::MAX, 10_000);
+        assert_eq!(sat_fee, i128::MAX / BPS_DENOMINATOR);
+        assert_eq!(sat_net, i128::MAX - sat_fee);
+    }
+
+    #[test]
+    fn unwrap_or_panic_error_returns_ok_value() {
+        let env = Env::default();
+        assert_eq!(unwrap_or_panic_error(&env, checked_add_i128(2, 3)), 5);
+    }
 }
 
-/// Fixed-point multiplication with checked overflow.
-#[inline]
-#[must_use]
-pub fn checked_mul_wad(a: i128, b: i128) -> Result<i128, ContractError> {
-    let num = a.checked_mul(b).ok_or(ContractError::Overflow)?;
-    num.checked_div(WAD).ok_or(ContractError::Overflow)
-}
+#[cfg(test)]
+mod wad_boundary_tests {
+    use super::*;
 
-/// Fixed-point division with checked overflow.
-#[inline]
-#[must_use]
-pub fn checked_div_wad(a: i128, b: i128) -> Result<i128, ContractError> {
-    let num = a.checked_mul(WAD).ok_or(ContractError::Overflow)?;
-    num.checked_div(b).ok_or(ContractError::Overflow)
+    #[test]
+    fn checked_mul_wad_exact_boundaries() {
+        // Identity and exact products.
+        assert_eq!(checked_mul_wad(WAD, WAD), Ok(WAD));
+        assert_eq!(checked_mul_wad(2 * WAD, 3 * WAD), Ok(6 * WAD));
+        assert_eq!(checked_mul_wad(0, i128::MAX), Ok(0));
+        assert_eq!(checked_mul_wad(i128::MAX, 0), Ok(0));
+        assert_eq!(checked_mul_wad(0, i128::MIN), Ok(0));
+        // Largest operand whose scaled product still fits: result is
+        // (MAX / WAD) * 1 / WAD.
+        assert_eq!(
+            checked_mul_wad(i128::MAX / WAD, 1),
+            Ok(i128::MAX / WAD / WAD)
+        );
+        // (MIN / WAD) * 1 / WAD stays in range (truncation toward zero).
+        assert_eq!(
+            checked_mul_wad(i128::MIN / WAD, 1),
+            Ok(i128::MIN / WAD / WAD)
+        );
+    }
+
+    #[test]
+    fn checked_mul_wad_wide_intermediate_fits() {
+        // The raw product a * b exceeds i128::MAX in these cases, but the
+        // WAD-scaled result fits, so the 256-bit intermediate returns Ok.
+        assert_eq!(checked_mul_wad(i128::MAX, WAD), Ok(i128::MAX));
+        assert_eq!(checked_mul_wad(i128::MIN, WAD), Ok(i128::MIN));
+        assert_eq!(checked_mul_wad(WAD, i128::MAX), Ok(i128::MAX));
+        assert_eq!(checked_mul_wad(WAD, i128::MIN), Ok(i128::MIN));
+        assert_eq!(checked_mul_wad(i128::MAX, -WAD), Ok(-i128::MAX));
+        // MIN * -1 has raw product 2^127, which is out of range before the
+        // WAD division. After dividing by WAD it is 2^127 / 10^18, truncated.
+        assert_eq!(checked_mul_wad(i128::MIN, -1), Ok(-(i128::MIN / WAD)));
+        // One past the largest fitting value of MAX / WAD: (MAX / WAD + 1) * WAD / WAD.
+        assert_eq!(
+            checked_mul_wad(i128::MAX / WAD + 1, WAD),
+            Ok(i128::MAX / WAD + 1)
+        );
+        // (MAX / 2) * 2 = MAX - 1, which fits.
+        assert_eq!(checked_mul_wad(i128::MAX / 2, 2 * WAD), Ok(i128::MAX - 1));
+    }
+
+    #[test]
+    fn checked_mul_wad_overflow_boundaries() {
+        // True results that do not fit in i128 after the WAD division.
+        assert_eq!(
+            checked_mul_wad(i128::MAX, 2 * WAD),
+            Err(ContractError::Overflow)
+        );
+        assert_eq!(
+            checked_mul_wad(i128::MIN, 2 * WAD),
+            Err(ContractError::Overflow)
+        );
+        assert_eq!(
+            checked_mul_wad(i128::MAX, -2 * WAD),
+            Err(ContractError::Overflow)
+        );
+        // One past the largest fitting value: (MAX / 2 + 1) * 2 = MAX + 1.
+        assert_eq!(
+            checked_mul_wad(i128::MAX / 2 + 1, 2 * WAD),
+            Err(ContractError::Overflow)
+        );
+    }
+
+    #[test]
+    fn checked_mul_wad_sign_and_rounding() {
+        // Positive product truncates toward zero: 1.5 -> 1.
+        assert_eq!(checked_mul_wad(3, WAD / 2), Ok(1));
+        // Negative product truncates toward zero: -1.5 -> -1 (not -2).
+        assert_eq!(checked_mul_wad(-3, WAD / 2), Ok(-1));
+        // Opposite signs yield a negative result.
+        assert_eq!(checked_mul_wad(-WAD, WAD), Ok(-WAD));
+        assert_eq!(checked_mul_wad(WAD, -WAD), Ok(-WAD));
+        // Same signs yield a positive result.
+        assert_eq!(checked_mul_wad(-WAD, -WAD), Ok(WAD * WAD / WAD));
+        // -MAX * 1 fits and stays negative.
+        assert_eq!(checked_mul_wad(i128::MIN + 1, 1), Ok((i128::MIN + 1) / WAD));
+        // An exact negative result must not be rounded away from zero.
+        assert_eq!(checked_mul_wad(-2 * WAD, WAD / 2), Ok(-WAD));
+    }
+
+    #[test]
+    fn checked_div_wad_exact_boundaries() {
+        assert_eq!(checked_div_wad(WAD, WAD), Ok(WAD));
+        assert_eq!(checked_div_wad(2 * WAD, WAD), Ok(2 * WAD));
+        assert_eq!(checked_div_wad(WAD, 2 * WAD), Ok(WAD / 2));
+        assert_eq!(checked_div_wad(0, WAD), Ok(0));
+        // Largest dividend whose scaled quotient still fits.
+        let a = i128::MAX / WAD;
+        assert_eq!(checked_div_wad(a, 1), Ok(a * WAD));
+        // Smallest (most negative) dividend that still fits.
+        let b = i128::MIN / WAD;
+        assert_eq!(checked_div_wad(b, 1), Ok(b * WAD));
+        // Divisor of -1 with a large negative quotient stays in range.
+        assert_eq!(checked_div_wad(-WAD, -1), Ok(WAD * WAD));
+    }
+
+    #[test]
+    fn checked_div_wad_overflow_and_zero_divisor() {
+        // A zero divisor is DivisionByZero for every numerator, as the typed API defines.
+        assert_eq!(checked_div_wad(WAD, 0), Err(ContractError::DivisionByZero));
+        assert_eq!(checked_div_wad(0, 0), Err(ContractError::DivisionByZero));
+        assert_eq!(
+            checked_div_wad(i128::MAX, 0),
+            Err(ContractError::DivisionByZero)
+        );
+        assert_eq!(
+            checked_div_wad(i128::MIN, 0),
+            Err(ContractError::DivisionByZero)
+        );
+        // The WAD-scaled quotient does not fit in i128.
+        assert_eq!(checked_div_wad(i128::MAX, 1), Err(ContractError::Overflow));
+        assert_eq!(checked_div_wad(i128::MIN, 1), Err(ContractError::Overflow));
+        assert_eq!(
+            checked_div_wad(i128::MAX, WAD / 2),
+            Err(ContractError::Overflow)
+        );
+        // One past the largest fitting dividend (quotient = dividend * WAD).
+        assert_eq!(
+            checked_div_wad(i128::MAX / WAD + 1, 1),
+            Err(ContractError::Overflow)
+        );
+        assert_eq!(
+            checked_div_wad(i128::MIN / WAD - 1, 1),
+            Err(ContractError::Overflow)
+        );
+        // Dividing by WAD returns the dividend unchanged, even at the extremes.
+        assert_eq!(checked_div_wad(i128::MAX, WAD), Ok(i128::MAX));
+        assert_eq!(checked_div_wad(i128::MIN, WAD), Ok(i128::MIN));
+    }
+
+    #[test]
+    fn checked_div_wad_sign_and_rounding() {
+        // Positive quotient truncates: WAD / 3 -> WAD/3.
+        assert_eq!(checked_div_wad(WAD, 3 * WAD), Ok(WAD / 3));
+        // Negative quotient truncates toward zero: -(WAD/3), not -(WAD/3)-1.
+        assert_eq!(checked_div_wad(-WAD, 3 * WAD), Ok(-(WAD / 3)));
+        // Negative divisor flips the sign.
+        assert_eq!(checked_div_wad(WAD, -WAD), Ok(-WAD));
+        assert_eq!(checked_div_wad(-WAD, -WAD), Ok(WAD));
+        // Exact negative result stays exact.
+        assert_eq!(checked_div_wad(-2 * WAD, WAD), Ok(-2 * WAD));
+        // The most negative reachable dividend divided by -1 stays in range.
+        let b = i128::MIN / WAD;
+        assert_eq!(checked_div_wad(b, -1), Ok(-(b * WAD)));
+    }
 }

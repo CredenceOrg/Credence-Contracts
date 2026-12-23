@@ -49,7 +49,7 @@ error code instead of an opaque transaction failure.
 | 101 | `NotBondOwner` | ✓ | Caller is not the bond owner |
 | 102 | `UnauthorizedAttester` | ✓ | Caller is not an authorized attester |
 | 103 | `NotOriginalAttester` | ✓ | Only the original attester can revoke |
-| 104 | `NotSigner` | ✓ | Caller is not a registered multi-sig signer |
+| 104 | `NotSigner` | ✓ | Caller is not an authorized multi-sig pause or treasury signer |
 | 105 | `UnauthorizedDepositor` | ✓ | Caller is neither admin nor authorized depositor |
 | 106 | `ContractPaused` | ✓ | Contract is paused; state-mutating operations disallowed |
 | 107 | `InvalidPauseAction` | ✓ | Pause action value is invalid |
@@ -68,11 +68,20 @@ error code instead of an opaque transaction failure.
 | 121 | `LeaseScopeMismatch` | ✓ | Lease scope bitmask does not cover the requested operation |
 | 122 | `LeaseExpired` | ✓ | Lease `expires_at` has been reached or passed |
 | 123 | `CrossContractCallerMismatch` | ✗ | Cross-contract caller does not match the configured partner |
-| 124 | `MaxPauseSignersExceeded` | ✓ | Adding a pause signer would exceed the configured cap |
-| 125 | `MigrationInProgress` | ✓ | State migration in progress; retry after it completes |
+| 124 | `MigrationInProgress` | ✓ | State migration in progress; retry after it completes |
+| 125 | `MaxPauseSignersExceeded` | ✓ | Adding a pause signer would exceed the configured cap |
 | 126 | `LeaseSignerMismatch` | ✓ | Caller is not the signer bound to the lease |
+| 127 | `RoleRequired` | ✓ | Caller does not hold the role required for the action |
 | 127 | `ZeroBytes32` | ✓ | Input `BytesN<32>` argument is all-zero |
-| 128 | `RoleRequired` | ✓ | Caller does not hold the role required for the action |
+| 128 | `OperationExpired` | ✓ | Queued timelock operation is past its configured execution grace period |
+| 129 | `UpgradeAuthorizationNotFound` | ✓ | No upgrade authorization exists for the address |
+| 130 | `UpgradeSelfRoleNotAllowed` | ✓ | Upgrade admin cannot grant themselves an equal or higher role |
+| 131 | `LastUpgradeAdmin` | ✓ | The last upgrade admin cannot be revoked |
+| 132 | `NotPendingUpgradeAdmin` | ✓ | Caller is not the pending upgrade admin |
+| 133 | `UpgradeAuthorizationAlreadyExists` | ✓ | Upgrade authorization already exists for the address |
+| 134 | `GovernanceApproverMismatch` | ✓ | Governance approval `approver` does not match the calling admin |
+| 135 | `GovernanceApprovalExpired` | ✓ | Governance approval has passed its `expires_at` timestamp |
+| 136 | `GovernanceApprovalCategoryMismatch` | ✓ | Governance approval `category` does not match the parameter category |
 
 ### Bond (200–299)
 
@@ -118,6 +127,32 @@ error code instead of an opaque transaction failure.
 | 237 | `CooldownRequestNotFound` | ✓ | No cooldown request exists for this bond |
 | 238 | `CooldownPeriodNotElapsed` | ✓ | The cooldown period has not elapsed yet |
 | 239 | `BytesTooLarge` | ✓ | Caller-supplied `Bytes` input exceeds the accepted length |
+| 243 | `NoPendingClaims` | ✓ | User has no pending claims to process |
+| 244 | `NoValidClaimsToProcess` | ✓ | No pending claims match the processing request |
+| 245 | `UpgradeProposalNotApproved` | ✓ | Upgrade proposal has not been approved |
+| 246 | `UpgradeImplementationMismatch` | ✓ | Implementation does not match the upgrade proposal |
+| 247 | `ImplementationNotSet` | ✗ | No implementation address has been set |
+| 248 | `SameImplementation` | ✓ | New implementation is the same as the current implementation |
+| 250 | `ClaimAlreadyProcessed` | ✗ | Claim has already been processed and cannot be paid again |
+| 251 | `ClaimExpired` | ✗ | Claim's expiry time has passed |
+| 252 | `ClaimNotFound` | ✓ | No pending claim exists for the given user and claim ID |
+| 253 | `InvalidFeeBps` | ✓ | Fee basis points value is outside the allowed bounds |
+| 254 | `SlashRecordNotFound` | ✓ | No slash record was found for the given identity and index |
+| 255 | `SameLedgerSlashBlocked` | ✓ | Slash is blocked because collateral was increased in the current ledger |
+| 256 | `SameLedgerCooldownBlocked` | ✓ | Cooldown execution is blocked after a collateral increase in this ledger |
+| 257 | `BondAmountBelowMinimum` | ✓ | Bond amount is below the minimum required normalized bound |
+| 258 | `BondAmountExceedsMaximum` | ✓ | Bond amount exceeds the maximum allowed normalized bound |
+| 259 | `BondDurationTooShort` | ✓ | Bond duration is shorter than the minimum allowed (1 day) |
+| 260 | `BondDurationTooLong` | ✓ | Bond duration exceeds the maximum allowed (365 days) |
+| 261 | `InvalidRecipient` | ✓ | Recipient address is the contract itself; self-transfers are rejected |
+| 262 | `UpgradeNotAuthorized` | ✗ | Caller is not authorized to propose upgrades |
+| 263 | `UpgradeAuthNotActive` | ✗ | Upgrade authorization is not active |
+| 264 | `UpgradeAuthExpired` | ✗ | Upgrade authorization has expired |
+| 265 | `UpgradeProposalNotPending` | ✗ | Upgrade proposal is not pending |
+| 266 | `UpgradeProposalAlreadyApproved` | ✗ | Approver has already approved this upgrade proposal |
+| 267 | `ParameterOutOfBounds` | ✓ | Protocol parameter value is outside its allowed `[min, max]` bounds |
+| 273 | `NoFeesToCollect` | ✓ | No fees available to collect from the contract |
+| 274 | `LockupAlreadyElapsed` | ✓ | Lock period has already elapsed; use normal withdraw instead of early exit |
 
 ### Attestation (300–399)
 
@@ -169,17 +204,19 @@ error code instead of an opaque transaction failure.
 | Code | Variant | Recoverable | Description |
 |------|---------|:-----------:|-------------|
 | 600 | `AmountMustBePositive` | ✓ | Amount must be strictly positive |
-| 601 | `ThresholdExceedsSigners` | ✓ | Threshold cannot exceed the current signer count |
+| 601 | `ThresholdExceedsSigners` | ✓ | Approval threshold cannot exceed the current signer count |
 | 602 | `InsufficientTreasuryBalance` | ✓ | Treasury balance is insufficient for withdrawal |
-| 603 | `ProposalNotFound` | ✓ | Withdrawal proposal not found |
+| 603 | `ProposalNotFound` | ✓ | Governance proposal not found |
 | 604 | `ProposalAlreadyExecuted` | ✓ | Proposal has already been executed |
-| 605 | `InsufficientApprovals` | ✓ | Not enough approvals to execute proposal |
+| 605 | `InsufficientApprovals` | ✓ | Not enough approvals to execute the proposal |
 | 606 | `InvalidFlashLoanCallback` | ✗ | Flashloan callback returned an invalid magic value |
 | 607 | `FlashLoanRepaymentFailed` | ✗ | Flashloan principal plus fee was not fully repaid |
 | 608 | `ProposalExpired` | ✓ | Withdrawal proposal has expired; create a new proposal |
 | 609 | `SlippageExceeded` | ✓ | Settled amount fell below the caller's `min_amount_out` guard |
 | 610 | `TreasuryBeneficiaryMismatch` | ✓ | Payment beneficiary does not match the configured treasury address |
 | 611 | `CorridorNotRegistered` | ✓ | Settlement destination is not a registered corridor |
+| 612 | `TokenChangeWithBalance` | ✓ | `set_token` called while treasury still holds booked balances |
+| 613 | `SignatureNotFound` | ✓ | Signer has not signed the proposal |
 
 ### Arithmetic (700–799)
 
@@ -189,6 +226,7 @@ error code instead of an opaque transaction failure.
 | 701 | `Underflow` | ✗ | Integer underflow in checked arithmetic |
 | 702 | `DivisionByZero` | ✗ | Division by a zero denominator |
 | 703 | `InvalidPercentSplit` | ✓ | Percentage splits do not sum to exactly 10 000 basis points |
+| 704 | `InvalidPeriodCount` | ✓ | Compound period count exceeds the documented maximum |
 
 ### Escrow (800–899)
 
