@@ -83,6 +83,12 @@ pub fn is_ready(eta: u64, now: u64) -> bool {
 }
 
 pub const GRACE_PERIOD: u64 = 86_400; // 24 hours
+/// Minimum execution grace window: one hour.
+pub const MIN_GRACE_PERIOD: u64 = 3_600;
+/// Maximum execution grace window: 30 days.
+pub const MAX_GRACE_PERIOD: u64 = 30 * 86_400;
+/// Maximum delay accepted by either queue path, including batches: 365 days.
+pub const MAX_DELAY: u64 = 365 * 86_400;
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -300,10 +306,15 @@ impl TimelockContract {
             .set(&DataKey::RolesFinalized, &false);
     }
 
-    /// Set the grace period applied to newly queued operations.
+    /// Set the grace period applied to newly queued operations and admin proposals.
+    /// Values outside the inclusive one-hour to 30-day range are rejected with
+    /// `ParameterOutOfBounds`; existing operations retain their expiry times.
     pub fn set_grace_period(e: Env, admin: Address, grace_period: u64) {
         bump_instance_ttl(&e);
         Self::require_proposer_admin(&e, &admin);
+        if !(MIN_GRACE_PERIOD..=MAX_GRACE_PERIOD).contains(&grace_period) {
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
         let previous = Self::get_grace_period(e.clone());
         e.storage()
             .instance()
@@ -739,6 +750,9 @@ impl TimelockContract {
     fn require_valid_delay(e: &Env, delay: u64) {
         if delay < min_delay_seconds() {
             panic_with_error!(e, ContractError::TimelockNotReady);
+        }
+        if delay > MAX_DELAY {
+            panic_with_error!(e, ContractError::ParameterOutOfBounds);
         }
     }
 

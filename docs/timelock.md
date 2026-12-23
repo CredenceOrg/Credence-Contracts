@@ -25,6 +25,22 @@ Admin ??cancel_operation????????????????????
 3. After the ETA, anyone can call `execute_operation(op_id)` to execute it, provided it is within the grace window (`eta <= now <= expires_at`). A call-bound operation invokes its queued `(target, func, args)`; a hash-only operation only records that it executed.
 4. At any point before execution, the admin can call `cancel_operation(admin, op_id)` to discard it.
 
+## Timing bounds
+
+Queue delays are inclusive from `min_delay_seconds()` (86,400 seconds) through
+`MAX_DELAY` (31,536,000 seconds / 365 days). Short delays retain the
+`TimelockNotReady` error; delays above the maximum return `ParameterOutOfBounds`
+before timestamp arithmetic. This applies to hash-only, call-bound and batched
+operations. `propose_admin` uses the fixed minimum delay and has no delay argument.
+
+`set_grace_period` accepts `MIN_GRACE_PERIOD` (3,600 seconds / one hour) through
+`MAX_GRACE_PERIOD` (2,592,000 seconds / 30 days), inclusive. Out-of-range values
+return `ParameterOutOfBounds` without changing the configured period. The default
+remains 86,400 seconds. New operations and admin proposals use the configured
+period; existing entries retain their original expiry. Timestamp arithmetic still
+uses checked addition and can return `Overflow` if the ledger timestamp itself
+is too close to `u64::MAX`.
+
 ## Call-bound operations
 
 A hash-only operation enforces a delay on **nothing**: the delayed action still
