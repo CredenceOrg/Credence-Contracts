@@ -1520,3 +1520,12 @@ mod test_boundary_recovery;
 
 #[cfg(test)]
 mod test_summary;
+
+#[cfg(test)]
+mod test_verifier;
+
+#[cfg(test)]
+mod test_lease_signature;
+
+#[cfg(test)]
+mod test_verify_delegation_active;
