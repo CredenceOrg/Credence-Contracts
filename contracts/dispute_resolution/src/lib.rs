@@ -472,6 +472,25 @@ impl DisputeResolutionContract {
     // Read entry points
     // -----------------------------------------------------------------------
 
+    /// Return the arbitration binding for a dispute, or `None` for a plain or
+    /// unknown dispute. Refreshes the instance and any existing binding TTL.
+    /// No authorization is required and no dispute state is changed.
+    pub fn get_arbitration_binding(env: Env, id: u64) -> Option<ArbitrationBinding> {
+        bump_instance_ttl(&env);
+        get_binding(&env, id)
+    }
+
+    /// Return the number of disputes created through either creation path.
+    /// Returns zero before the first dispute; resolving or closing a dispute
+    /// does not reduce the count. Only the instance TTL is refreshed.
+    pub fn get_dispute_count(env: Env) -> u64 {
+        bump_instance_ttl(&env);
+        env.storage()
+            .instance()
+            .get(&DataKey::DisputeCounter)
+            .unwrap_or(0)
+    }
+
     /// Fetch a dispute by ID.
     ///
     /// # Errors

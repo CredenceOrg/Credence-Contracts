@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Two-step admin transfer** (`credence_delegation`): Added a pending-admin proposal and acceptance flow, cancellation, pending-admin view, and `Governable` interface implementation. Documented the API and pinned the new storage key fingerprint (closes #1910).
+- **Dispute resolution views**: Expose arbitration bindings and the total dispute count through read-only entrypoints that refresh the existing TTLs (#1937).
+
 - **Shared ledger and Stellar Asset test fixtures**: Added timestamp, ledger-sequence, and Stellar Asset registration helpers to `testutils`; migrated `fixed_duration_bond` tests to the shared fixtures (closes #1914).
 - **DataKey fingerprint snapshots**: Added pinned XDR fingerprints for every `DataKey` variant in `credence_registry`, `credence_treasury`, `timelock`, `credence_multisig`, `fixed_duration_bond`, and `bounty-escrow` so storage-key changes cannot silently orphan ledger entries (closes #1758).
 - **Dispute-resolution event schema tests**: Pin the topic order and data types for `created`, `resolved`, and `closed`, and verify failed transitions emit no events (closes #1746).
