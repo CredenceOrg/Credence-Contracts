@@ -66,17 +66,34 @@ struct Cli {
     #[arg(long, action = clap::ArgAction::SetTrue, default_value = "false")]
     submit: bool,
 
+    /// Transaction inclusion fee in stroops (minimum 100).
+    #[arg(
+        long,
+        env = "CREDENCE_FEE",
+        default_value_t = 1_000_000,
+        value_parser = clap::value_parser!(u32).range(100..)
+    )]
+    fee: u32,
+
+    /// Transaction validity timeout in seconds (must be greater than 0).
+    #[arg(
+        long,
+        env = "CREDENCE_TX_TIMEOUT",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u64).range(1..=(i64::MAX as u64))
+    )]
+    timeout: u64,
+
     #[command(subcommand)]
     command: Commands,
 }
 
-#[derive(Debug, Subcommand)]
 /// Maximum basis-points value accepted on-chain (100%).
 const MAX_BPS: i64 = 10_000;
 /// Maximum attestation weight cap accepted on-chain (`MAX_ATTESTATION_WEIGHT`).
 const MAX_WEIGHT: i64 = 1_000_000;
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Commands {
     /// Set early-exit penalty configuration on a credence_bond contract.
     ///
@@ -560,10 +577,12 @@ fn run_with_rpc(
 
         let mut source_account = rpc.get_account(&source_pub)?;
 
+        let timeout_secs = i64::try_from(cli.timeout)
+            .map_err(|_| anyhow!("timeout exceeds maximum supported value"))?;
         let mut builder = TransactionBuilder::new(&mut source_account, &cli.network, None);
         builder
-            .fee(1_000_000_u32)
-            .set_timeout(30)
+            .fee(cli.fee)
+            .set_timeout(timeout_secs)
             .map_err(|e| anyhow!(e))?;
         builder.add_operation(operation);
         let tx = builder.build();
@@ -596,10 +615,12 @@ fn run_with_rpc(
         let mut dummy_account =
             Account::new(&source_pub, "0").map_err(|e| anyhow!("account error: {e:?}"))?;
 
+        let timeout_secs = i64::try_from(cli.timeout)
+            .map_err(|_| anyhow!("timeout exceeds maximum supported value"))?;
         let mut builder = TransactionBuilder::new(&mut dummy_account, &cli.network, None);
         builder
-            .fee(1_000_000_u32)
-            .set_timeout(30)
+            .fee(cli.fee)
+            .set_timeout(timeout_secs)
             .map_err(|e| anyhow!(e))?;
         builder.add_operation(operation);
         let tx = builder.build();
@@ -618,6 +639,8 @@ fn run_with_rpc(
             "function": function,
             "network": cli.network,
             "source": source_pub,
+            "fee": cli.fee,
+            "timeout": cli.timeout,
             "envelope_xdr": envelope_xdr,
             "tx_hash": tx_hash,
         });
@@ -655,6 +678,8 @@ mod tests {
                 "CREDENCE_NETWORK",
                 "CREDENCE_CONTRACT",
                 "CREDENCE_SIGNER",
+                "CREDENCE_FEE",
+                "CREDENCE_TX_TIMEOUT",
             ]
             .into_iter()
             .map(|name| (name, env::var_os(name)))
@@ -960,6 +985,8 @@ mod tests {
         assert!(!cli.submit);
         assert!(cli.contract.is_none());
         assert!(cli.signer.is_none());
+        assert_eq!(cli.fee, 1_000_000);
+        assert_eq!(cli.timeout, 30);
     }
 
     #[test]
@@ -1042,6 +1069,8 @@ mod tests {
         env::set_var("CREDENCE_NETWORK", "Example Network");
         env::set_var("CREDENCE_CONTRACT", VALID_C);
         env::set_var("CREDENCE_SIGNER", "S-example-secret");
+        env::set_var("CREDENCE_FEE", "2500000");
+        env::set_var("CREDENCE_TX_TIMEOUT", "90");
 
         let cli = Cli::try_parse_from([
             "credence-admin",
@@ -1059,6 +1088,88 @@ mod tests {
         assert_eq!(cli.network, "Example Network");
         assert_eq!(cli.contract.as_deref(), Some(VALID_C));
         assert_eq!(cli.signer.as_deref(), Some("S-example-secret"));
+        assert_eq!(cli.fee, 2_500_000);
+        assert_eq!(cli.timeout, 90);
+    }
+
+    #[test]
+    fn cli_validates_fee_and_timeout_ranges() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--fee",
+            "100",
+            "--timeout",
+            "1",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("boundary fee and timeout should be accepted");
+        assert_eq!(cli.fee, 100);
+        assert_eq!(cli.timeout, 1);
+
+        let fee_err = parse_cli(&[
+            "credence-admin",
+            "--fee",
+            "99",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .unwrap_err();
+        assert_eq!(fee_err.kind(), clap::error::ErrorKind::ValueValidation);
+
+        let timeout_err = parse_cli(&[
+            "credence-admin",
+            "--timeout",
+            "0",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .unwrap_err();
+        assert_eq!(timeout_err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn dry_run_json_reports_fee_and_timeout() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "--fee",
+            "2000000",
+            "--timeout",
+            "120",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "100",
+            "--max-weight",
+            "10",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 100, 10).expect("valid args");
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, None)
+            .expect("dry-run should succeed");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "dry_run");
+        assert_eq!(parsed["fee"], 2_000_000);
+        assert_eq!(parsed["timeout"], 120);
     }
 
     #[test]
