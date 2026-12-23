@@ -1,3 +1,5 @@
+use crate::Bond;
+use credence_errors::ContractError;
 use soroban_sdk::{contracttype, Address, Env, Vec};
 
 /// Instance-storage keys owned by this module.
@@ -11,6 +13,14 @@ use soroban_sdk::{contracttype, Address, Env, Vec};
 /// adding variants to either enum.
 #[contracttype]
 pub enum DataKey {
+    Admin,
+    Token,
+    Bond(Address),
+    Attester(Address),
+    Attestation(u64),
+    AttestationCounter,
+    SubjectAttestations(Address),
+    Locked,
     AcceptedTokens,
 }
 
@@ -37,16 +47,16 @@ pub fn is_locked(e: &Env) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 pub fn set_lock(e: &Env, value: bool) {
     e.storage()
         .instance()
         .set(&crate::DataKey::SettlingFlag, &value);
 }
 
+#[cfg(test)]
 pub fn get_admin(e: &Env) -> Option<Address> {
-    e.storage()
-        .instance()
-        .get(&crate::DataKey::Admin)
+    e.storage().instance().get(&crate::DataKey::Admin)
 }
 
 #[cfg(test)]

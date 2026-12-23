@@ -59,9 +59,8 @@ mod test_treasury;
 #[cfg(test)]
 mod test_pausable;
 
-// Flash loan tests are currently incomplete
-// #[cfg(test)]
-// mod test_flash_loan;
+#[cfg(test)]
+mod test_flash_loan;
 
 #[cfg(test)]
 mod test_withdrawal_guardrails;
@@ -88,4 +87,11 @@ mod test_corridor_settlement;
 mod test_accounting_reconciliation;
 
 #[cfg(test)]
+mod test_treasury_token_delta;
+
+#[cfg(test)]
 mod test_withdrawal_recovery_guardrails;
+
+#[cfg(test)]
+mod proptest_invariants;
+mod test_reentrancy;

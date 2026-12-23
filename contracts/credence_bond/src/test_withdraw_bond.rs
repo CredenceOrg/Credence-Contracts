@@ -4,6 +4,7 @@
 
 use crate::test_helpers;
 use crate::CredenceBondClient;
+use credence_errors::ContractError;
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::token::TokenClient;
 use soroban_sdk::{contract, contractimpl, Address, Env};
@@ -34,7 +35,13 @@ fn test_withdraw_bond_callback_failure_reverts_state() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, admin, identity, token_id, bond_contract_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     let callback_id = e.register(failing_withdraw_callback::FailingWithdrawCallback, ());
@@ -69,7 +76,13 @@ fn test_withdraw_early_callback_failure_reverts_state() {
     let treasury = soroban_sdk::Address::generate(&e);
     client.set_early_exit_config(&admin, &treasury, &500_u32);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 44200);
 
     let callback_id = e.register(failing_withdraw_callback::FailingWithdrawCallback, ());
@@ -103,7 +116,13 @@ fn test_withdraw_alias_callback_failure_reverts_state() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, admin, identity, token_id, bond_contract_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     let callback_id = e.register(failing_withdraw_callback::FailingWithdrawCallback, ());
@@ -135,7 +154,13 @@ fn test_withdraw_bond_after_lockup_non_rolling() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
 
     e.ledger().with_mut(|li| li.timestamp = 87401);
     let bond = client.withdraw_bond(&500);
@@ -143,43 +168,73 @@ fn test_withdraw_bond_after_lockup_non_rolling() {
 }
 
 #[test]
-#[should_panic(expected = "lock-up period not elapsed; use withdraw_early")]
-fn test_withdraw_bond_before_lockup_panics() {
+fn test_withdraw_bond_before_lockup_returns_typed_error() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
 
     e.ledger().with_mut(|li| li.timestamp = 44200);
-    client.withdraw_bond(&500);
+    assert_eq!(
+        client.try_withdraw_bond(&500),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::LockupNotExpired as u32
+        )))
+    );
 }
 
 #[test]
-#[should_panic(expected = "cooldown window not elapsed; request_withdrawal first")]
-fn test_withdraw_bond_rolling_before_notice_panics() {
+fn test_withdraw_bond_rolling_without_request_returns_typed_error() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &true, &10_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &true,
+        &10_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 1101);
 
-    client.withdraw_bond(&500);
+    assert_eq!(
+        client.try_withdraw_bond(&500),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::WithdrawalNotRequested as u32
+        )))
+    );
 }
 
 #[test]
-#[should_panic(expected = "cooldown window not elapsed; request_withdrawal first")]
-fn test_withdraw_bond_rolling_before_cooldown_panics() {
+fn test_withdraw_bond_rolling_before_notice_returns_typed_error() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &true, &10_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &true,
+        &10_u64,
+    );
     client.request_withdrawal(&identity);
     e.ledger().with_mut(|li| li.timestamp = 1005);
 
-    client.withdraw_bond(&500);
+    assert_eq!(
+        client.try_withdraw_bond(&500),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::CooldownPeriodNotElapsed as u32
+        )))
+    );
 }
 
 #[test]
@@ -188,7 +243,13 @@ fn test_withdraw_bond_rolling_after_cooldown() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &true, &10_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &true,
+        &10_u64,
+    );
     client.request_withdrawal(&identity);
     e.ledger().with_mut(|li| li.timestamp = 1011);
 
@@ -202,7 +263,13 @@ fn test_withdraw_bond_partial_withdrawal() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     let bond = client.withdraw_bond(&300);
@@ -220,7 +287,13 @@ fn test_withdraw_bond_insufficient_balance() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     client.withdraw_bond(&1001);
@@ -232,7 +305,13 @@ fn test_withdraw_bond_after_slash() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     test_helpers::advance_ledger_sequence(&e);
     client.slash(&admin, &400);
     e.ledger().with_mut(|li| li.timestamp = 87401);
@@ -248,7 +327,13 @@ fn test_withdraw_bond_zero_amount() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     let bond = client.withdraw_bond(&0);
@@ -261,7 +346,13 @@ fn test_withdraw_bond_full_withdrawal() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, token_id, bond_contract_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     let bond = client.withdraw_bond(&1000);
@@ -278,7 +369,13 @@ fn test_withdraw_alias_calls_withdraw_bond() {
     e.ledger().with_mut(|li| li.timestamp = 1000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &credence_math::Timestamp::SECONDS_PER_DAY, &false, &0_u64);
+    client.create_bond_with_rolling(
+        &identity,
+        &1000_i128,
+        &credence_math::SECONDS_PER_DAY,
+        &false,
+        &0_u64,
+    );
     e.ledger().with_mut(|li| li.timestamp = 87401);
 
     let bond = client.withdraw(&identity, &500);
@@ -301,10 +398,9 @@ fn test_withdraw_bond_at_exact_lockup_boundary() {
     assert_eq!(bond.bonded_amount, 500);
 }
 
-/// Withdraw one second before lockup boundary must panic.
+/// Withdraw one second before lockup boundary returns a typed error.
 #[test]
-#[should_panic(expected = "lock-up period not elapsed; use withdraw_early")]
-fn test_withdraw_bond_one_second_before_lockup_boundary_panics() {
+fn test_withdraw_bond_one_second_before_lockup_boundary_returns_typed_error() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1_000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
@@ -312,7 +408,12 @@ fn test_withdraw_bond_one_second_before_lockup_boundary_panics() {
     client.create_bond_with_rolling(&identity, &1_000_i128, &86_400_u64, &false, &0_u64);
     // end = 87_400; one second before = 87_399
     e.ledger().with_mut(|li| li.timestamp = 87_399);
-    client.withdraw_bond(&500);
+    assert_eq!(
+        client.try_withdraw_bond(&500),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::LockupNotExpired as u32
+        )))
+    );
 }
 
 /// withdraw_bond decrements total supply by the withdrawn amount.
@@ -445,10 +546,9 @@ fn test_withdraw_bond_rolling_at_exact_cooldown_boundary() {
     assert_eq!(bond.bonded_amount, 500);
 }
 
-/// withdraw_bond on a rolling bond one second before cooldown boundary must panic.
+/// withdraw_bond on a rolling bond before cooldown expiry returns a typed error.
 #[test]
-#[should_panic(expected = "cooldown window not elapsed; request_withdrawal first")]
-fn test_withdraw_bond_rolling_one_second_before_cooldown_panics() {
+fn test_withdraw_bond_rolling_one_second_before_cooldown_returns_typed_error() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1_000);
     let (client, _admin, identity, _token_id, _bond_id) = setup_with_token(&e);
@@ -457,5 +557,10 @@ fn test_withdraw_bond_rolling_one_second_before_cooldown_panics() {
     client.request_withdrawal(&identity);
     // one second before cooldown expires
     e.ledger().with_mut(|li| li.timestamp = 1_099);
-    client.withdraw_bond(&500);
+    assert_eq!(
+        client.try_withdraw_bond(&500),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::CooldownPeriodNotElapsed as u32
+        )))
+    );
 }
