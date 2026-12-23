@@ -19,6 +19,7 @@
 //! directly (configuration state and event count) after every rejection.
 
 #![cfg(test)]
+#![allow(deprecated)]
 
 use crate::*;
 use soroban_sdk::testutils::Address as _;

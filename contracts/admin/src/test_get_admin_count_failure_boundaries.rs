@@ -33,6 +33,7 @@
 //! permission (unauthenticated and paused reads).
 
 #![cfg(test)]
+#![allow(deprecated)]
 
 use crate::*;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
@@ -273,17 +274,9 @@ fn max_admins_boundary_rejects_the_next_add_and_rolls_back() {
     );
 }
 
-/// Pin the wire error code of the limit guard (`ContractError::ThresholdExceedsSigners = 601`)
-/// so a future refactor cannot silently renumber it.
-#[test]
-#[should_panic(expected = "Error(Contract, #601)")]
-fn over_limit_add_panics_with_threshold_exceeds_signers() {
-    let e = Env::default();
-    let (client, super_admin) = setup_with_limits(&e, 1, 2);
-    add_admins(&e, &client, &super_admin, 1); // now at MaxAdmins == 2
-
-    client.add_admin(&super_admin, &Address::generate(&e), &AdminRole::Admin);
-}
+// Removed `over_limit_add_panics_with_threshold_exceeds_signers`: it exactly
+// duplicated the already-running `test::test_add_admin_respects_max_limit`
+// (min 1 / max 2, one add, then the second add panics with #601).
 
 /// A count change is always the net of committed writes: removing an admin
 /// decrements it, and removing the final super admin is rejected so the count

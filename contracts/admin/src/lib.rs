@@ -2152,3 +2152,21 @@ mod test_concurrency_race_safety;
 
 #[cfg(test)]
 mod test_get_all_admins_failure_boundary;
+
+#[cfg(test)]
+mod test_add_admin_failure_boundaries;
+
+#[cfg(test)]
+mod test_initialize_failure_boundaries;
+
+#[cfg(test)]
+mod test_get_admin_info_boundaries;
+
+#[cfg(test)]
+mod test_get_admin_count_failure_boundaries;
+
+#[cfg(test)]
+mod test_update_admin_role_boundaries;
+
+#[cfg(test)]
+mod test_bump_instance_ttl_boundaries;
