@@ -571,15 +571,17 @@ impl TimelockContract {
             .set(&DataKey::Operation(op_id), &op_wrapper);
 
         // Emit event BEFORE the call
-        e.events()
-            .publish(("operation_executed", op_id), op.op_hash.clone());
+        e.events().publish(
+            (Symbol::new(e, "operation_executed"), op_id),
+            op.op_hash.clone(),
+        );
 
         // Invoke the target contract
         e.invoke_contract::<Val>(&op.target, &op.func, op.args.clone());
 
         // Emit post-execution event
         e.events()
-            .publish(("call_executed", op_id), (op.target, op.func));
+            .publish((Symbol::new(e, "call_executed"), op_id), (op.target, op.func));
     }
 
     /// Cancel a pending operation in the queue. Requires the Canceller role.
@@ -621,7 +623,7 @@ impl TimelockContract {
                 .set(&DataKey::Operation(op_id), &op_wrapper);
 
             e.events()
-                .publish(("operation_cancelled", op_id), op.op_hash);
+                .publish((Symbol::new(&e, "operation_cancelled"), op_id), op.op_hash);
         } else {
             // Hash-only operation
             let key = DataKey::Operation(op_id);
@@ -645,7 +647,7 @@ impl TimelockContract {
             }
 
             e.events()
-                .publish(("operation_cancelled", op_id), op.op_hash);
+                .publish((Symbol::new(&e, "operation_cancelled"), op_id), op.op_hash);
         }
     }
 

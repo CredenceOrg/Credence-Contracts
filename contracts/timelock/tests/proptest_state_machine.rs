@@ -18,7 +18,7 @@ use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{Address, BytesN, Env};
 use std::collections::HashSet;
 use timelock::{
-    min_delay_seconds, OperationStatus, QueuedOperation, TimelockContract, TimelockContractClient,
+    min_delay_seconds, OperationStatus, TimelockContract, TimelockContractClient,
     GRACE_PERIOD,
 };
 
