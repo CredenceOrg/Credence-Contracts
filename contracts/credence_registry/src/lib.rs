@@ -63,6 +63,9 @@ mod test_indexed_storage;
 #[cfg(test)]
 mod test_events_schema;
 
+#[cfg(test)]
+mod test_admin_handover;
+
 #[contract]
 pub struct CredenceRegistry;
 
@@ -618,20 +621,27 @@ impl CredenceRegistry {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized))
     }
 
-    /// Transfer admin rights to a new address.
+    /// Propose a new admin address.
+    ///
+    /// Begins the two-step admin handover. The proposal stays pending until
+    /// the new address calls [`accept_admin`] or the current admin calls
+    /// [`cancel_admin_proposal`]. A second call to `propose_admin` overwrites
+    /// any in-flight proposal.
     ///
     /// # Arguments
-    /// * `new_admin` - The new admin address
+    /// * `new_admin` - The address being proposed as the next admin
     ///
     /// # Panics
-    /// * If caller is not current admin
+    /// * `ContractError::NotInitialized`     – contract not yet initialised
+    /// * `ContractError::AdminUnchanged`     – `new_admin` equals the current admin
+    /// * `ContractError::InvalidAdminAddress`– `new_admin` is the registry contract itself
+    /// * `ContractError::ContractPaused`     – contract is paused
     ///
     /// # Events
-    /// Emits `admin_transferred` with the new admin address
-    pub fn transfer_admin(e: Env, new_admin: Address) {
+    /// Emits `admin_proposed` with `(current_admin, new_admin)`
+    pub fn propose_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
-        // Verify current admin authorization
         let admin: Address = e
             .storage()
             .instance()
@@ -639,10 +649,116 @@ impl CredenceRegistry {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         pausable::require_admin_auth(&e, &admin);
 
-        e.storage().instance().set(&DataKey::Admin, &new_admin);
+        if new_admin == admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+        if new_admin == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidAdminAddress);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
 
         e.events()
-            .publish((Symbol::new(&e, "admin_transferred"),), new_admin);
+            .publish((Symbol::new(&e, "admin_proposed"),), (admin, new_admin));
+    }
+
+    /// Accept a pending admin proposal.
+    ///
+    /// Must be called by the address that was proposed via [`propose_admin`].
+    /// Finalises the handover by writing the new admin and clearing the
+    /// pending slot.
+    ///
+    /// # Panics
+    /// * `ContractError::NoPendingAdmin` – no proposal is in-flight
+    /// * `ContractError::ContractPaused` – contract is paused
+    ///
+    /// # Events
+    /// Emits `admin_transferred` with `(old_admin, new_admin)`
+    pub fn accept_admin(e: Env) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+        pending.require_auth();
+
+        let old_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+
+        e.storage().instance().set(&DataKey::Admin, &pending);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_transferred"),),
+            (old_admin, pending),
+        );
+    }
+
+    /// Cancel an in-flight admin proposal.
+    ///
+    /// Only the current admin may cancel. Removes the pending admin slot so
+    /// the previous proposal can no longer be accepted.
+    ///
+    /// # Panics
+    /// * `ContractError::NotInitialized` – contract not yet initialised
+    /// * `ContractError::NoPendingAdmin` – no proposal is in-flight
+    ///
+    /// # Events
+    /// Emits `admin_proposal_cancelled` with `(current_admin, cancelled_pending_admin)`
+    pub fn cancel_admin_proposal(e: Env) {
+        bump_instance_ttl(&e);
+        let admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        pausable::require_admin_auth(&e, &admin);
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (admin, pending),
+        );
+    }
+
+    /// Return the pending admin address, if any.
+    ///
+    /// Returns `Some(address)` while a proposal is in-flight, `None` otherwise.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Transfer admin rights to a new address.
+    ///
+    /// This is a convenience wrapper around [`propose_admin`] that starts the
+    /// two-step handover. The new address still needs to call [`accept_admin`]
+    /// to complete the transfer.
+    ///
+    /// # Arguments
+    /// * `new_admin` - The address being proposed as the next admin
+    ///
+    /// # Panics
+    /// * If caller is not current admin
+    ///
+    /// # Events
+    /// Emits `admin_proposed` (see [`propose_admin`])
+    pub fn transfer_admin(e: Env, new_admin: Address) {
+        Self::propose_admin(e, new_admin);
     }
 
     /// Pause the registry contract.
@@ -904,7 +1020,7 @@ impl interfaces::governable::Governable for CredenceRegistry {
     }
 
     fn set_admin(e: Env, new_admin: Address) {
-        Self::transfer_admin(e, new_admin);
+        Self::propose_admin(e, new_admin);
     }
 }
 

@@ -582,6 +582,9 @@ fn unpause_restores_mutations_and_releases_retries() {
     assert!(client.is_registered(&identity));
     let new_admin = Address::generate(&env);
     client.transfer_admin(&new_admin);
+    // transfer_admin now starts the two-step proposal; admin rotates after accept.
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    client.accept_admin();
     assert_eq!(client.get_admin(), new_admin);
 }
 
