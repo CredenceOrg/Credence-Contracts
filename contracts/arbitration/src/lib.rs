@@ -130,7 +130,10 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
 
     if matches!(
         dispute.status,
-        DisputeStatus::Open | DisputeStatus::Voting | DisputeStatus::Resolving
+        DisputeStatus::Open
+            | DisputeStatus::Voting
+            | DisputeStatus::Resolving
+            | DisputeStatus::Appealed
     ) {
         return Err(ArbitrationError::OngoingDispute);
     }
@@ -188,6 +191,16 @@ fn get_effective_voter_weight(
     dispute_id: u64,
     voter: &Address,
 ) -> Result<i128, ArbitrationError> {
+    // Unregistered arbitrators cannot cast new votes, even if they still appear
+    // in the dispute's frozen weight snapshot from before they were removed.
+    if !e
+        .storage()
+        .instance()
+        .has(&DataKey::Arbitrator(voter.clone()))
+    {
+        return Err(ArbitrationError::NotArbitrator);
+    }
+
     let snapshot_key = DataKey::DisputeWeightSnapshot(dispute_id);
     if let Some(snapshot) = e
         .storage()
@@ -1606,7 +1619,9 @@ mod test_events_schema;
 #[cfg(test)]
 mod test_creator_disputes;
 
+#[cfg(test)]
 mod test_appeal;
 #[cfg(test)]
 mod test_dispute_count;
+#[cfg(test)]
 mod test_unregister;
