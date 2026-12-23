@@ -59,6 +59,10 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
         ("LiquidationTreasury", fp(DataKey::LiquidationTreasury)),
         ("Liquidated", fp(DataKey::Liquidated(a.clone()))),
         ("SlashTreasury", fp(DataKey::SlashTreasury)),
+        ("EvidenceCounter", fp(DataKey::EvidenceCounter)),
+        ("Evidence", fp(DataKey::Evidence(0))),
+        ("ProposalEvidence", fp(DataKey::ProposalEvidence(0))),
+        ("HashExists", fp(DataKey::HashExists(soroban_sdk::String::from_str(env, "test")))),
     ]
 }
 

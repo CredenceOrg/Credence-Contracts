@@ -501,9 +501,9 @@ mod tests {
         );
 
         // Amount below the new minimum must now fail.
-        let result = std::panic::catch_unwind(|| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             validate_bond_amount(&e, 50_000_000_000_000_000);
-        });
+        }));
         assert!(result.is_err());
     }
 

@@ -32,6 +32,14 @@ fn record_is_stored(e: &Env, contract_id: &Address, owner: &Address) -> bool {
         e.storage().instance().has(&DataKey::Record(owner.clone()))
     })
 }
+
+#[test]
+fn template_error_discriminants_are_stable() {
+    assert_eq!(TemplateError::RecordNotFound as u32, 1);
+    assert_eq!(TemplateError::RecordExpired as u32, 2);
+    assert_eq!(TemplateError::RecordNotExpired as u32, 3);
+}
+
 // ---------------------------------------------------------------------------
 // initialize
 // ---------------------------------------------------------------------------
@@ -158,7 +166,7 @@ fn test_get_record_returns_typed_error_when_missing() {
     let err = client.try_get_record(&owner).unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::BondNotFound as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::RecordNotFound as u32)
     );
 }
 
@@ -318,7 +326,7 @@ fn test_get_expired_record_returns_typed_error_without_purging() {
     let err = client.try_get_record(&owner).unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::SignatureExpired as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::RecordExpired as u32)
     );
     assert!(record_is_stored(&e, &contract_id, &owner));
 }
@@ -434,7 +442,7 @@ fn expired_get_record_has_no_side_effects() {
     let err = client.try_get_record(&owner).unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::SignatureExpired as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::RecordExpired as u32)
     );
     assert!(record_is_stored(&e, &contract_id, &owner));
 }
@@ -478,7 +486,7 @@ fn purge_unexpired_rejected() {
     let err = client.try_purge_expired(&owner).unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::LockupNotExpired as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::RecordNotExpired as u32)
     );
     assert!(record_is_stored(&e, &contract_id, &owner));
 }
