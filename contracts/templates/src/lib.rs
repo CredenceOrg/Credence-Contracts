@@ -25,14 +25,31 @@
 //! - `Symbol`-keyed event emission
 //! - Ledger-timestamp-based expiry check
 //!
-//! Copy this crate, rename the package and struct, then extend.
+//! Use a contract-local error enum for domain-specific failures, with explicit
+//! stable discriminants. Use the shared `ContractError` catalogue only when a
+//! shared variant accurately describes the failure. Copy this crate, rename
+//! the package and struct, then extend.
 
 #![no_std]
 #![deny(clippy::float_arithmetic)]
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
 use credence_errors::ContractError;
-use soroban_sdk::{contract, contractimpl, contracttype, panic_with_error, Address, Env, Symbol};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, Symbol,
+};
+
+/// Errors specific to the contract template's record operations.
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TemplateError {
+    /// No record exists for the requested owner.
+    RecordNotFound = 1,
+    /// The requested record has expired.
+    RecordExpired = 2,
+    /// The requested record has not expired yet.
+    RecordNotExpired = 3,
+}
 
 // ---------------------------------------------------------------------------
 // Storage keys
@@ -141,11 +158,11 @@ impl TemplateContract {
     pub fn get_record(e: Env, owner: Address) -> Record {
         let record: Record = match e.storage().instance().get(&DataKey::Record(owner)) {
             Some(record) => record,
-            None => panic_with_error!(&e, ContractError::BondNotFound),
+            None => panic_with_error!(&e, TemplateError::RecordNotFound),
         };
 
         if credence_errors::is_expired(&e, record.expires_at) {
-            panic_with_error!(&e, ContractError::SignatureExpired);
+            panic_with_error!(&e, TemplateError::RecordExpired);
         }
 
         record
@@ -170,11 +187,11 @@ impl TemplateContract {
     pub fn purge_expired(e: Env, owner: Address) {
         let record: Record = match e.storage().instance().get(&DataKey::Record(owner.clone())) {
             Some(record) => record,
-            None => panic_with_error!(&e, ContractError::BondNotFound),
+            None => panic_with_error!(&e, TemplateError::RecordNotFound),
         };
 
         if !credence_errors::is_expired(&e, record.expires_at) {
-            panic_with_error!(&e, ContractError::LockupNotExpired);
+            panic_with_error!(&e, TemplateError::RecordNotExpired);
         }
 
         e.storage()
