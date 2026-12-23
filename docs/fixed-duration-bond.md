@@ -23,26 +23,36 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 
 ### Admin
 
-| Function             | Parameters                               | Description                                                                                |
-| -------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `initialize`         | `admin: Address, token: Address`         | One-time setup. Stores admin and token. Panics if called again.                            |
-| `set_fee_config`     | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled.                               |
-| `set_penalty_config` | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled. |
-| `collect_fees`       | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                      |
+| Function             | Parameters                                          | Description                                                                                |
+| -------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `initialize`         | `admin: Address, token: Address`                    | One-time setup. Stores admin and token. Panics if called again.                            |
+| `set_fee_config`     | `admin: Address, treasury: Address, fee_bps: u32`   | Set optional bond-creation fee (basis points). 0 = disabled.                               |
+| `set_penalty_config` | `admin: Address, treasury: Address, base_penalty_bps: u32` | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled. |
+| `collect_fees`       | `admin: Address, recipient: Address` → `i128`       | Transfer all accrued creation fees to `recipient`. Panics if no fees.                      |
+| `transfer_admin`     | `new_admin: Address`                                | Transfer admin rights to `new_admin`. Requires current admin auth. Emits `admin_transferred`. |
+
+### Governable Interface
+
+The contract implements the `Governable` interface, exposing two additional entry points:
+
+| Function    | Parameters          | Returns   | Description                                                                      |
+| ----------- | ------------------- | --------- | -------------------------------------------------------------------------------- |
+| `get_admin` | _(none)_            | `Address` | Returns the current admin address. Panics if the contract is not initialized.    |
+| `set_admin` | `new_admin: Address`| _(none)_  | Alias for `transfer_admin`. Requires current admin auth. Emits `admin_transferred`. |
 
 ### Bond Lifecycle
 
-| Function         | Parameters                                                       | Description                                                          |
-| ---------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `create_bond`    | `owner: Address, amount: i128, duration_secs: u64` → `FixedBond` | Lock `amount` USDC for `duration_secs`. One active bond per address. |
-| `withdraw`       | `owner: Address` → `FixedBond`                                   | Withdraw full principal after lock period. Deactivates bond.         |
-| `withdraw_early` | `owner: Address` → `FixedBond`                                   | Withdraw before lock period with penalty deducted.                   |
+| Function         | Parameters                                                        | Description                                                                                                      |
+| ---------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `create_bond`    | `owner: Address, amount: i128, duration_secs: u64` → `FixedBond` | Lock `amount` USDC for `duration_secs`. One active bond per address.                                             |
+| `withdraw`       | `owner: Address` → `FixedBond`                                    | Withdraw full principal after lock period. **Deletes the bond record** — a subsequent `get_bond` returns `BondNotFound`. |
+| `withdraw_early` | `owner: Address` → `FixedBond`                                    | Withdraw before lock period with penalty deducted. **Deletes the bond record** — a subsequent `get_bond` returns `BondNotFound`. |
 
 ### Queries
 
 | Function             | Parameters       | Returns                  | Description                                                            |
 | -------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------------- |
-| `get_bond`           | `owner: Address` | `FixedBond`              | Returns bond state for `owner`. Panics if none.                        |
+| `get_bond`           | `owner: Address` | `FixedBond`              | Returns bond state for `owner`. Panics with `BondNotFound` if none (including after withdrawal). |
 | `is_matured`         | `owner: Address` | `bool`                   | True if lock period has elapsed.                                       |
 | `get_time_remaining` | `owner: Address` | `u64`                    | Seconds until maturity; 0 if already matured.                          |
 | `get_fee_config`     | _(none)_         | `Option<(Address, u32)>` | Returns configured `(treasury, fee_bps)`, or `None` if unset.          |
@@ -72,12 +82,12 @@ pub struct FixedBond {
 
 1. **Persistent bond storage** — Each owner's record is stored under `DataKey::Bond(owner)` in persistent storage, so reads do not load an ever-growing shared instance entry.
 2. **TTL refresh** — Bond entries refresh their TTL on create and read. Instance storage refreshes on every contract entry point. Both use a 3,156,000-ledger threshold and extend-to TTL of 6,312,000 ledgers (Soroban's maximum entry TTL).
-3. **Withdrawal cleanup** — Successful normal or early withdrawals remove the owner's record; the emitted withdrawal event remains the audit record, and the owner can bond again.
-4. **Exact lock enforcement** — `withdraw` panics with `"lock period has not elapsed yet"` if called before `bond_expiry`.
+3. **Withdrawal cleanup** — Successful normal or early withdrawals remove the owner's record from storage; the emitted withdrawal event remains the audit record, and the owner can bond again.
+4. **Exact lock enforcement** — `withdraw` panics with `LockupNotExpired` if called before `bond_expiry`.
 5. **No early exit without penalty** — `withdraw_early` panics if `penalty_bps == 0` for the bond.
 6. **Overflow-safe expiry** — `bond_start.checked_add(duration)` panics on overflow.
 7. **One-bond-per-owner** — `create_bond` panics if an active bond already exists.
-8. **Auth required** — `owner.require_auth()` on all mutating owner calls; `caller.require_auth()` + admin equality check on all admin calls.
+8. **Auth required** — `owner.require_auth()` on all mutating owner calls; current admin `require_auth()` + equality check on all admin calls.
 9. **CEI pattern** — Bond state is removed from storage _before_ any token transfer.
 10. **Positive amounts only** — `amount <= 0` panics.
 11. **Bounded duration** — duration must be between 1 second and 365 days inclusive; out-of-range values panic.
@@ -86,12 +96,20 @@ pub struct FixedBond {
 
 ## Events
 
-| Event name        | Data                             |
-| ----------------- | -------------------------------- |
-| `bond_created`    | `(net_amount, expiry_timestamp)` |
-| `bond_withdrawn`  | `net_amount`                     |
-| `bond_early_exit` | `(net_amount, penalty)`          |
-| `fees_collected`  | `(admin, recipient, amount)`     |
+All events are published via `e.events().publish((topic,), data)`. The topic is a `Symbol`; data is a tuple or scalar as shown.
+
+| Event name           | Topic symbol          | Data tuple                           | Emitted by                        |
+| -------------------- | --------------------- | ------------------------------------ | --------------------------------- |
+| `initialized`        | `"initialized"`       | `(admin: Address, token: Address)`   | `initialize`                      |
+| `fee_config_set`     | `"fee_config_set"`    | `fee_bps: u32`                       | `set_fee_config`                  |
+| `penalty_config_set` | `"penalty_config_set"`| `base_penalty_bps: u32`              | `set_penalty_config`              |
+| `bond_created`       | `("bond_created", owner: Address)` | `(net_amount: i128, expiry: u64)` | `create_bond`              |
+| `bond_withdrawn`     | `("bond_withdrawn", owner: Address)` | `net_amount: i128`             | `withdraw`                        |
+| `bond_early_exit`    | `("bond_early_exit", owner: Address)` | `(net_amount: i128, penalty: i128)` | `withdraw_early`         |
+| `fees_collected`     | `"fees_collected"`    | `(admin: Address, recipient: Address, amount: i128)` | `collect_fees`  |
+| `admin_transferred`  | `"admin_transferred"` | `(old_admin: Address, new_admin: Address)` | `transfer_admin` / `set_admin` |
+
+> **Note on topic shape:** `bond_created`, `bond_withdrawn`, and `bond_early_exit` use a two-element topic tuple `(symbol, owner)`. All other events use a single-element topic tuple `(symbol,)`.
 
 ---
 
@@ -100,7 +118,7 @@ pub struct FixedBond {
 ```rust
 // Setup
 client.initialize(&admin, &token);
-client.set_penalty_config(&admin, &1_000); // 10% early-exit penalty
+client.set_penalty_config(&admin, &treasury, &1_000); // 10% early-exit penalty
 
 // Create a 30-day bond of 100 USDC (100_000_000 in 6-decimal units)
 let bond = client.create_bond(&owner, &100_000_000, &(30 * 86_400));
@@ -113,11 +131,21 @@ let remaining = client.get_time_remaining(&owner);
 // After 30 days — normal withdrawal, full amount returned
 // (advance ledger time past expiry)
 client.withdraw(&owner);
+// bond record is now deleted; get_bond(&owner) would panic with BondNotFound
 
 // ---- Alternative: early exit with penalty ----
 let bond = client.create_bond(&owner, &100_000_000, &(30 * 86_400));
 client.withdraw_early(&owner);
 // owner receives 90 USDC, 10 USDC goes to configured treasury
+// bond record is now deleted
+
+// ---- Admin management ----
+// Transfer admin to a new address
+client.transfer_admin(&new_admin);  // current admin must auth
+// Or via the Governable interface:
+client.set_admin(&new_admin);
+// Query current admin
+let current = client.get_admin();
 ```
 
 ---
