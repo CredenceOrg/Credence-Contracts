@@ -136,17 +136,17 @@ This document consolidates known simplifications, stubs, and limitations across 
 
 ## 5. Test-Only Stubs & Limitations
 
-### 5.1 Batch Tests Cannot Cross Unwind Boundaries (SDK 22.0 Limitation)
+### 5.1 Batch Tests Cannot Cross Unwind Boundaries (SDK 22.0 Limitation) (resolved)
 
-**Location**: `contracts/credence_bond/src/test_batch.rs:465-467`
+**Location**: `contracts/credence_bond/src/test_batch.rs` (Section J)
 
-**Current behavior**: Test marked `#[ignore = "Requires rewrite without catch_unwind due to SDK 22.0 Env incompatibility"]`. The Soroban 22.0 SDK's `Env` contains `UnsafeCell` and cannot cross panic unwind boundaries.
+**Previous behavior**: Two tests (`test_atomic_failure_on_second_bond` and `test_atomic_failure_validation_order`) were marked `#[ignore = "Requires rewrite without catch_unwind due to SDK 22.0 Env incompatibility"]` because the Soroban 22.0 SDK's `Env` contains `UnsafeCell` and cannot cross panic unwind boundaries.
 
-**Production behavior**: Not applicable; this is a test harness limitation only.
+**Current behavior**: The two ignored tests have been removed; Section J of `contracts/credence_bond/src/test_batch.rs` verifies the same batch atomicity and validation-order invariants using non-panicking `try_*` client methods (`test_atomic_rejection_leaves_no_bonds_stored_invalid_amount`, `test_successful_batch_stores_exactly_the_created_bonds`, and related tests).
 
-**Impact**: Some batch panic-path tests are skipped.
+**Production behavior**: Not applicable; this was a test harness limitation only.
 
-**Tracking**: Issue #1095 (hypothetical); blocked by SDK upgrade.
+**Tracking**: Resolved; superseded `#[ignore]` tests removed and replaced by Section J `try_*` tests.
 
 ---
 
@@ -242,17 +242,15 @@ This document consolidates known simplifications, stubs, and limitations across 
 
 ## 7. Documentation Notes & Future Work
 
-### 7.1 Registry `get_all_identities()` Has No Pagination
+### 7.1 Registry Enumeration (resolved)
 
 **Location**: `contracts/credence_registry/src/lib.rs`
 
-**Current behavior**: `get_all_identities()` returns the full list of registered identity addresses in a single call.
+**Previous behavior**: `get_all_identities()` returned the full list of registered identity addresses in a single call, and the whole registry lived in instance storage.
 
-**Production behavior**: Should support `get_identities_page(offset: u32, limit: u32)` with deprecation of the unbounded variant.
+**Current behavior**: the unbounded variant is gone. Per-identity mappings and an insertion index live in persistent storage, `register`/`remove` are O(1), and enumeration goes through `get_identities_page(offset, limit)` (capped at `MAX_IDENTITIES_PAGE_SIZE`) plus `get_identity_count()`.
 
-**Impact**: As the registry grows, this call consumes increasing ledger-read budget and may exceed per-transaction limits.
-
-**Tracking**: Issue #1093 (hypothetical); off-chain indexers should use event-based discovery instead.
+**Tracking**: Issue #1629.
 
 ---
 
