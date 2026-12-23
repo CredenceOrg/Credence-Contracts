@@ -1,4 +1,4 @@
-test = [{ name = "event_catalog", path = "tests/event_catalog.rs" }, { name = "cross_contract_pause", path = "tests/cross_contract_pause.rs" }, { name = "e2e_protocol_lifecycle", path = "tests/e2e_protocol_lifecycle.rs" }]
+test = [{ name = "event_catalog", path = "tests/event_catalog.rs" }, { name = "cross_contract_pause", path = "tests/cross_contract_pause.rs" }, { name = "e2e_protocol_lifecycle", path = "tests/e2e_protocol_lifecycle.rs" }, { name = "signature_domains_unique", path = "tests/signature_domains_unique.rs" }]
 
 [workspace]
 resolver = "2"

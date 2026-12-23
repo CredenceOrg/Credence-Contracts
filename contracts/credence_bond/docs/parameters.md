@@ -249,7 +249,7 @@ All parameter setters signal failures using typed `credence_errors::ContractErro
 
 ### Bounds Validation Errors
 
-All parameter setters validate bounds and return **`ContractError::ParameterOutOfBounds` (code `240`)** when the supplied value falls outside its allowed range:
+All parameter setters validate bounds and return **`ContractError::ParameterOutOfBounds` (code `267`)** when the supplied value falls outside its allowed range:
 
 - `set_protocol_fee_bps`: Value must be within `[0, 1000]` bps
 - `set_attestation_fee_bps`: Value must be within `[0, 500]` bps

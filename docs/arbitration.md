@@ -139,8 +139,8 @@ These events are intended to make the dispute lifecycle auditable and easy to co
 | CursorOutOfRange         | 16   | Pagination cursor is out of range                |
 | DisputeActive            | 17   | Dispute is still active and blocks this action   |
 | OngoingDispute           | 18   | Creator already has an unresolved dispute        |
-| AppealWindowClosed       | 19   | Appeal window has passed                         |
-| AlreadyAppealed          | 20   | Dispute has already been appealed once           |
+| AppealWindowClosed       | 24   | Appeal window has passed                         |
+| AlreadyAppealed          | 25   | Dispute has already been appealed once           |
 | NotAppealable            | 21   | Dispute status is not appealable                 |
 | NotAParty                | 22   | Caller is not the dispute creator                |
 | ArbitratorVotedInRoundOne | 23  | Arbitrator voted in round one; excluded from round two |
@@ -375,8 +375,8 @@ All other transitions return `InvalidTransition`.
 
 | Error | Discriminant | Meaning |
 |-------|-------------|---------|
-| `AppealWindowClosed` | **19** | Ledger time is past `resolved_at + appeal_window_secs` |
-| `AlreadyAppealed` | **20** | This dispute has already been appealed once |
+| `AppealWindowClosed` | **24** | Ledger time is past `resolved_at + appeal_window_secs` |
+| `AlreadyAppealed` | **25** | This dispute has already been appealed once |
 | `NotAppealable` | **21** | Dispute status is not `Resolved`, `Tied`, or `NoQuorum` |
 | `NotAParty` | **22** | Caller is not the dispute creator |
 | `ArbitratorVotedInRoundOne` | **23** | Arbitrator is excluded from round two |
