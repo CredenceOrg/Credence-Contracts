@@ -140,6 +140,18 @@ pub struct DelegationSummary {
     pub scheme: u32,
 }
 
+/// One entry in a page returned by [`CredenceDelegation::get_delegations_by_owner`].
+///
+/// Carries the identity of the delegated key (`delegate` + `delegation_type`)
+/// alongside the aggregated [`DelegationSummary`] for that delegation.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DelegationSummaryEntry {
+    pub delegate: Address,
+    pub delegation_type: DelegationType,
+    pub summary: DelegationSummary,
+}
+
 // ---------------------------------------------------------------------------
 // Storage keys
 // ---------------------------------------------------------------------------
@@ -195,6 +207,10 @@ pub enum DataKey {
     /// Set to `0` for the legacy hard-cliff expiry with unlimited
     /// post-expiry revocation.
     RevocationGracePeriod,
+    /// Number of delegations currently indexed for an owner.
+    OwnerDelegationCount(Address),
+    /// Dense per-owner index entry: maps (owner, idx) to `(delegate, delegation_type)`.
+    OwnerDelegationAt(Address, u32),
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +263,15 @@ pub const MAX_DELEGATION_DURATION: u64 = 365 * 24 * 60 * 60;
 /// restores the legacy hard-cliff behaviour (immediate `Expired`
 /// status at `expires_at`, unlimited post-expiry revocation).
 pub const DEFAULT_REVOCATION_GRACE_PERIOD: u64 = 300;
+
+/// Maximum number of delegation records an owner may hold at once.
+///
+/// Enforced on creation with [`ContractError::StorageCapReached`] so the
+/// per-owner index stays bounded and paginated reads have predictable cost.
+pub const MAX_DELEGATIONS_PER_OWNER: u32 = 256;
+
+/// Maximum number of entries returned by a single `get_delegations_by_owner` page.
+pub const MAX_DELEGATIONS_PAGE_LIMIT: u32 = 50;
 
 #[contractimpl]
 impl CredenceDelegation {
@@ -561,6 +586,84 @@ impl CredenceDelegation {
         }
     }
 
+    /// Return the number of delegation records currently indexed for `owner`.
+    ///
+    /// The count includes revoked records (which remain stored until cleaned
+    /// up) and is the number of entries addressable via
+    /// [`Self::get_delegations_by_owner`].
+    pub fn get_delegation_count(e: Env, owner: Address) -> u32 {
+        bump_instance_ttl(&e);
+        let key = DataKey::OwnerDelegationCount(owner);
+        let count: u32 = e.storage().persistent().get(&key).unwrap_or(0);
+        nonce::bump_owner_delegation_index_ttl(&e, &key, 0);
+        count
+    }
+
+    /// Return a page of an owner's delegations with their current summaries.
+    ///
+    /// `start` is a zero-based index into the dense per-owner index; `limit` is
+    /// capped at [`MAX_DELEGATIONS_PAGE_LIMIT`] (50). A `limit` of `0` returns
+    /// an empty vector. `start >= get_delegation_count(owner)` panics with
+    /// [`ContractError::CursorOutOfRange`].
+    pub fn get_delegations_by_owner(
+        e: Env,
+        owner: Address,
+        start: u32,
+        limit: u32,
+    ) -> Vec<DelegationSummaryEntry> {
+        bump_instance_ttl(&e);
+        let count_key = DataKey::OwnerDelegationCount(owner.clone());
+        let count: u32 = e.storage().persistent().get(&count_key).unwrap_or(0);
+
+        if start >= count {
+            panic_with_error!(&e, ContractError::CursorOutOfRange);
+        }
+        nonce::bump_owner_delegation_index_ttl(&e, &count_key, 0);
+
+        let mut out = Vec::new(&e);
+        if limit == 0 {
+            return out;
+        }
+
+        let effective_limit = limit.min(MAX_DELEGATIONS_PAGE_LIMIT);
+        let end = start.saturating_add(effective_limit).min(count);
+        let now = e.ledger().timestamp();
+        let grace = Self::revocation_grace_period(&e);
+
+        let mut idx = start;
+        while idx < end {
+            let idx_key = DataKey::OwnerDelegationAt(owner.clone(), idx);
+            if let Some((delegate, delegation_type)) = e
+                .storage()
+                .persistent()
+                .get::<_, (Address, DelegationType)>(&idx_key)
+            {
+                let d_key =
+                    DataKey::Delegation(owner.clone(), delegate.clone(), delegation_type.clone());
+                if let Some(d) = Self::load_delegation(&e, &d_key) {
+                    nonce::bump_delegation_ttl(&e, &d_key, d.expires_at);
+                    nonce::bump_owner_delegation_index_ttl(&e, &idx_key, d.expires_at);
+                    let status = Self::delegation_status(&d, now, grace);
+                    let summary = DelegationSummary {
+                        is_valid: !d.revoked && d.expires_at > now,
+                        status,
+                        time_to_expiry: d.expires_at.saturating_sub(now),
+                        delegation_type: delegation_type.clone(),
+                        revoked_at: d.revoked_at,
+                        scheme: 0,
+                    };
+                    out.push_back(DelegationSummaryEntry {
+                        delegate,
+                        delegation_type,
+                        summary,
+                    });
+                }
+            }
+            idx += 1;
+        }
+        out
+    }
+
     /// Removes an expired delegation record from storage.
     ///
     /// # Gating & Permissions Choice
@@ -593,6 +696,7 @@ impl CredenceDelegation {
         }
 
         e.storage().persistent().remove(&key);
+        Self::unindex_delegation(&e, &owner, &delegate, &delegation_type);
 
         e.events().publish(
             (Symbol::new(&e, "delegation_cleaned"), owner, delegate),
@@ -970,11 +1074,12 @@ impl CredenceDelegation {
         let d = Delegation {
             owner: owner.clone(),
             delegate: delegate.clone(),
-            delegation_type,
+            delegation_type: delegation_type.clone(),
             expires_at,
             revoked: false,
             revoked_at: 0,
         };
+        Self::index_delegation(e, &owner, &delegate, &delegation_type, expires_at);
         e.storage().persistent().set(&key, &d);
         nonce::bump_delegation_ttl(e, &key, expires_at);
         // Bump nonce TTL to at least cover this delegation's lifetime.
@@ -983,6 +1088,137 @@ impl CredenceDelegation {
         e.events()
             .publish((Symbol::new(e, "delegation_created"),), d.clone());
         d
+    }
+
+    /// Insert `(delegate, delegation_type)` into the owner's dense index if it
+    /// is not already present, enforcing [`MAX_DELEGATIONS_PER_OWNER`].
+    ///
+    /// Re-delegating an existing key (including after revocation) finds the
+    /// existing slot and only refreshes its TTL, so no duplicate is created.
+    fn index_delegation(
+        e: &Env,
+        owner: &Address,
+        delegate: &Address,
+        delegation_type: &DelegationType,
+        expires_at: u64,
+    ) {
+        let count_key = DataKey::OwnerDelegationCount(owner.clone());
+        let count: u32 = e.storage().persistent().get(&count_key).unwrap_or(0);
+
+        if let Some(idx) =
+            Self::find_owner_delegation_index(e, owner, delegate, delegation_type, count)
+        {
+            let entry_key = DataKey::OwnerDelegationAt(owner.clone(), idx);
+            nonce::bump_owner_delegation_index_ttl(e, &entry_key, expires_at);
+            nonce::bump_owner_delegation_index_ttl(e, &count_key, expires_at);
+            return;
+        }
+
+        if count >= MAX_DELEGATIONS_PER_OWNER {
+            panic_with_error!(e, ContractError::StorageCapReached);
+        }
+
+        let entry_key = DataKey::OwnerDelegationAt(owner.clone(), count);
+        e.storage()
+            .persistent()
+            .set(&entry_key, &(delegate.clone(), delegation_type.clone()));
+        let new_count = count
+            .checked_add(1)
+            .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow));
+        e.storage().persistent().set(&count_key, &new_count);
+        nonce::bump_owner_delegation_index_ttl(e, &entry_key, expires_at);
+        nonce::bump_owner_delegation_index_ttl(e, &count_key, expires_at);
+    }
+
+    /// Remove `(delegate, delegation_type)` from the owner's dense index using
+    /// swap-and-pop, keeping the index contiguous.
+    ///
+    /// Records created before the index existed have no slot; removal is a
+    /// no-op for them so cleanup still succeeds.
+    fn unindex_delegation(
+        e: &Env,
+        owner: &Address,
+        delegate: &Address,
+        delegation_type: &DelegationType,
+    ) {
+        let count_key = DataKey::OwnerDelegationCount(owner.clone());
+        let count: u32 = e.storage().persistent().get(&count_key).unwrap_or(0);
+        if count == 0 {
+            return;
+        }
+
+        let idx = match Self::find_owner_delegation_index(
+            e,
+            owner,
+            delegate,
+            delegation_type,
+            count,
+        ) {
+            Some(idx) => idx,
+            None => return,
+        };
+
+        let last_idx = count - 1;
+        if idx != last_idx {
+            let last_key = DataKey::OwnerDelegationAt(owner.clone(), last_idx);
+            if let Some(last) = e
+                .storage()
+                .persistent()
+                .get::<_, (Address, DelegationType)>(&last_key)
+            {
+                let idx_key = DataKey::OwnerDelegationAt(owner.clone(), idx);
+                e.storage().persistent().set(&idx_key, &last);
+                let moved_expiry = Self::owner_entry_expiry(e, owner, &last);
+                nonce::bump_owner_delegation_index_ttl(e, &idx_key, moved_expiry);
+            }
+            e.storage().persistent().remove(&last_key);
+        } else {
+            let idx_key = DataKey::OwnerDelegationAt(owner.clone(), idx);
+            e.storage().persistent().remove(&idx_key);
+        }
+
+        let new_count = count - 1;
+        if new_count == 0 {
+            e.storage().persistent().remove(&count_key);
+        } else {
+            e.storage().persistent().set(&count_key, &new_count);
+            nonce::bump_owner_delegation_index_ttl(e, &count_key, 0);
+        }
+    }
+
+    /// Scan the dense owner index for `(delegate, delegation_type)`.
+    fn find_owner_delegation_index(
+        e: &Env,
+        owner: &Address,
+        delegate: &Address,
+        delegation_type: &DelegationType,
+        count: u32,
+    ) -> Option<u32> {
+        let mut idx = 0;
+        while idx < count {
+            let key = DataKey::OwnerDelegationAt(owner.clone(), idx);
+            if let Some((d, t)) = e
+                .storage()
+                .persistent()
+                .get::<_, (Address, DelegationType)>(&key)
+            {
+                if d == *delegate && t == *delegation_type {
+                    return Some(idx);
+                }
+            }
+            idx += 1;
+        }
+        None
+    }
+
+    /// Return the expiry of the delegation referenced by an index entry, or
+    /// `0` if the record is missing.
+    fn owner_entry_expiry(e: &Env, owner: &Address, entry: &(Address, DelegationType)) -> u64 {
+        let key = DataKey::Delegation(owner.clone(), entry.0.clone(), entry.1.clone());
+        match Self::load_delegation(e, &key) {
+            Some(d) => d.expires_at,
+            None => 0,
+        }
     }
 
     fn mark_delegation_revoked(
@@ -1097,6 +1333,9 @@ mod test_pause_snapshots;
 
 #[cfg(test)]
 mod test_proposal_id_derivation;
+
+#[cfg(test)]
+mod test_owner_index;
 
 #[cfg(test)]
 mod test_delegation_ttl;
