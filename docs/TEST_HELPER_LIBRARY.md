@@ -62,6 +62,49 @@ fn test_transfer_participants() {
 
 Both helpers are re-exported at the crate root as `testutils::generate_many` and `testutils::distinct_pair`.
 
+### Ledger time and sequence
+
+Use the ledger helpers to set a timestamp or sequence number, or to advance
+time and ledgers without repeating `ledger().with_mut(...)` boilerplate.
+
+```rust
+use soroban_sdk::Env;
+use testutils::{advance_ledgers, advance_time, set_sequence, set_timestamp};
+
+fn prepare_ledger() {
+    let env = Env::default();
+    set_timestamp(&env, 1_000);
+    advance_time(&env, 60);
+    set_sequence(&env, 100);
+    advance_ledgers(&env, 5);
+}
+```
+
+`advance_time` and `advance_ledgers` check for overflow and panic rather than
+silently wrapping. All four helpers are re-exported at the crate root.
+
+### Stellar Asset Contract fixture
+
+Use `register_stellar_asset` to register a Stellar Asset Contract with an
+admin address. The helper returns the token address and its
+`StellarAssetClient`, which can mint balances for test accounts.
+
+```rust
+use soroban_sdk::{testutils::Address as _, Address, Env};
+use testutils::register_stellar_asset;
+
+fn prepare_token_account() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let (token_address, token_admin) = register_stellar_asset(&env, &admin);
+    let account = Address::generate(&env);
+    token_admin.mint(&account, &1_000);
+}
+```
+
+The helper is re-exported as `testutils::register_stellar_asset`.
+
 ### Vector Deduplication
 
 When tests require validating unique sets (e.g., ensuring a batch of items has no duplicates), use the stable deduplication helpers. These retain the original insertion order of elements.
