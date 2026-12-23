@@ -47,7 +47,6 @@ pub fn is_locked(e: &Env) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(test)]
 pub fn set_lock(e: &Env, value: bool) {
     e.storage()
         .instance()

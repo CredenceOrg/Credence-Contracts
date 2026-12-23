@@ -15,7 +15,6 @@ CI enforces per-contract ceilings via [`.github/workflows/wasm-size.yml`](../.gi
 | `credence_delegation` | 64 | 65 536 |
 | `credence_multisig` | 64 | 65 536 |
 | `credence_treasury` | 64 | 65 536 |
-| `bounty-escrow` | 64 | 65 536 |
 | `credence_registry` | 64 | 65 536 |
 | `fixed_duration_bond` | 64 | 65 536 |
 | `templates` | 64 | 65 536 |

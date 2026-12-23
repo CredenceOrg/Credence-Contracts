@@ -20,7 +20,10 @@ use soroban_sdk::{
     Address, Env, Vec,
 };
 
-fn setup() -> (Env, Address, Address, Address, Address) {
+fn setup_with_limits(
+    min_admins: u32,
+    max_admins: u32,
+) -> (Env, Address, Address, Address, Address) {
     let env = Env::default();
     env.ledger().set_timestamp(1_000_000);
     let contract_address = env.register_contract(None, AdminContract);
@@ -30,7 +33,7 @@ fn setup() -> (Env, Address, Address, Address, Address) {
 
     env.mock_all_auths();
     env.as_contract(&contract_address, || {
-        AdminContract::initialize(env.clone(), super_admin.clone(), 1, 10);
+        AdminContract::initialize(env.clone(), super_admin.clone(), min_admins, max_admins);
         AdminContract::add_admin(
             env.clone(),
             super_admin.clone(),
@@ -46,6 +49,10 @@ fn setup() -> (Env, Address, Address, Address, Address) {
     });
 
     (env, contract_address, super_admin, admin, operator)
+}
+
+fn setup() -> (Env, Address, Address, Address, Address) {
+    setup_with_limits(1, 10)
 }
 
 fn snapshot(
@@ -169,13 +176,24 @@ fn update_admin_role_same_role_is_a_noop_without_epoch_bump() {
 #[test]
 #[should_panic(expected = "Error(Contract, #107)")]
 fn update_admin_role_rejects_demoting_last_super_admin() {
-    let (env, contract_address, super_admin, _admin, _operator) = setup();
+    // API drift note: self-demotion is rejected earlier by the self-assignment
+    // guard with NotAdmin (#100), so the MinAdmins floor is exercised by a
+    // second SuperAdmin caller demoting another SuperAdmin. With min_admins
+    // configured to 2, demoting the target leaves only the caller effective,
+    // below the floor, and panics with InvalidPauseAction (#107).
+    let (env, contract_address, super_admin, admin, _operator) = setup_with_limits(2, 10);
 
     env.as_contract(&contract_address, || {
         AdminContract::update_admin_role(
             env.clone(),
             super_admin.clone(),
+            admin.clone(),
+            AdminRole::SuperAdmin,
+        );
+        AdminContract::update_admin_role(
+            env.clone(),
             super_admin.clone(),
+            admin.clone(),
             AdminRole::Admin,
         );
     });
@@ -192,10 +210,12 @@ fn update_admin_role_allows_demoting_super_admin_when_another_exists() {
             admin.clone(),
             AdminRole::SuperAdmin,
         );
+        // The caller must be a different SuperAdmin because self-demotion is
+        // rejected by the self-assignment guard with NotAdmin (#100).
         let updated = AdminContract::update_admin_role(
             env.clone(),
             super_admin.clone(),
-            super_admin.clone(),
+            admin.clone(),
             AdminRole::Admin,
         );
         assert_eq!(updated.role, AdminRole::Admin);
@@ -205,7 +225,13 @@ fn update_admin_role_allows_demoting_super_admin_when_another_exists() {
 #[test]
 #[should_panic(expected = "Error(Contract, #107)")]
 fn update_admin_role_rejects_demoting_last_effective_super_admin_when_others_suspended() {
-    let (env, contract_address, super_admin, admin, _operator) = setup();
+    // API drift note: self-demotion is rejected earlier by the self-assignment
+    // guard with NotAdmin (#100). Use a separate SuperAdmin caller and three
+    // SuperAdmins: suspending one leaves two effective SuperAdmins (meeting a
+    // min_admins floor of 2), then demoting another leaves only the caller
+    // effective, below the floor, and panics with InvalidPauseAction (#107).
+    let (env, contract_address, super_admin, admin, operator) = setup_with_limits(2, 10);
+    let until = env.ledger().timestamp() + 10_000;
 
     env.as_contract(&contract_address, || {
         AdminContract::update_admin_role(
@@ -214,17 +240,23 @@ fn update_admin_role_rejects_demoting_last_effective_super_admin_when_others_sus
             admin.clone(),
             AdminRole::SuperAdmin,
         );
+        AdminContract::update_admin_role(
+            env.clone(),
+            super_admin.clone(),
+            operator.clone(),
+            AdminRole::SuperAdmin,
+        );
         AdminContract::suspend_admin(
             env.clone(),
             super_admin.clone(),
             admin.clone(),
-            env.ledger().timestamp() + 10_000,
+            until,
         );
 
         AdminContract::update_admin_role(
             env.clone(),
             super_admin.clone(),
-            super_admin.clone(),
+            operator.clone(),
             AdminRole::Admin,
         );
     });
