@@ -1,40 +1,5 @@
 use soroban_sdk::contracterror;
 
-/// Canonical dispute status machine.
-///
-/// Valid transitions:
-///   Open      → Voting      (voting period begins — implicit at creation)
-///   Voting    → Resolving   (voting period ends, resolve_dispute called)
-///   Voting    → Cancelled   (cancel_dispute called by creator or admin)
-///   Resolving → Resolved    (outcome tallied and stored, outcome != 0)
-///   Resolving → Tied        (votes tallied with tie, outcome = 0 is reserved)
-///   Resolving → NoQuorum    (quorum requirements were not met, outcome = 0)
-///   Open      → Cancelled   (cancel before voting starts)
-///   Resolved  → Archived    (admin archives a finalized dispute)
-///   Tied      → Archived    (admin archives a tied dispute)
-///   NoQuorum  → Archived    (admin archives a dispute that missed quorum)
-///   Cancelled → Archived    (admin archives a cancelled dispute)
-///   Archived  → Voting      (admin reopens an archived dispute for new voting)
-///   Voting    → NoQuorum    (voting period expired, quorum was not met)
-///   Resolved  → Appealed    (party appeals within the appeal window)
-///   Tied      → Appealed    (party appeals within the appeal window)
-///   NoQuorum  → Appealed    (party appeals within the appeal window)
-///   Appealed  → Resolved    (round-two tally produces a clear winner)
-///   Appealed  → Tied        (round-two tally produces a tie)
-///   Appealed  → NoQuorum    (round-two quorum not met — final, no further appeal)
-///
-/// Tied state indicates the voting outcome was ambiguous (two or more outcomes
-/// tied for the highest weight). This is distinct from a definite ruling and must
-/// be handled separately by consumers, as outcome = 0 is reserved as invalid.
-///
-/// NoQuorum state indicates the voting period ended but the minimum quorum
-/// (weight or voter count) was not satisfied. Set by no_quorum_resolve().
-///
-/// Appealed state is non-terminal: the dispute enters a second voting round.
-/// A second-round result (Resolved, Tied, or NoQuorum from Appealed) is final
-/// and cannot be appealed again (appeal_count guards this).
-///
-/// All other transitions are rejected with InvalidTransition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[soroban_sdk::contracttype]
 pub enum DisputeStatus {
@@ -43,86 +8,44 @@ pub enum DisputeStatus {
     Resolving = 2,
     Resolved = 3,
     Cancelled = 4,
-    /// Vote resulted in a tie or no clear winner.
-    /// outcome field will be 0 in this state.
     Tied = 5,
-    /// Dispute has been finalized and archived by an admin.
-    /// Archived disputes can be reopened by an admin via reopen_dispute().
     Archived = 6,
-    /// Voting period ended but quorum (weight or voter count) was not met.
-    /// Set by no_quorum_resolve(). Appealable within the appeal window.
     NoQuorum = 7,
-    /// Dispute has been appealed and is in a second voting round.
-    /// Non-terminal: transitions to Resolved, Tied, or NoQuorum after round two.
     Appealed = 8,
 }
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ArbitrationError {
-    /// The requested dispute status transition is not allowed.
     InvalidTransition = 1,
-    /// The contract has already been initialized.
     AlreadyInitialized = 2,
-    /// The contract has not been initialized.
     NotInitialized = 3,
-    /// The caller is not the admin.
     NotAdmin = 4,
-    /// The caller is not a registered arbitrator.
     NotArbitrator = 5,
-    /// The voter has already cast a vote on this dispute.
     AlreadyVoted = 6,
-    /// The dispute is not in `Voting`, or the current ledger time is outside
-    /// the voting window (before `voting_start` or after `voting_end`).
     VotingInactive = 7,
-    /// The voting window has not yet ended.
     VotingNotEnded = 8,
-    /// The dispute id does not exist.
     DisputeNotFound = 9,
-    /// The supplied outcome is invalid (outcome 0 is reserved for tied or
-    /// no-quorum results).
     InvalidOutcome = 10,
-    /// The supplied arbitrator weight must be greater than zero.
     WeightNotPositive = 11,
-    /// The caller is not authorized for this action.
     NotAuthorized = 12,
-    /// The supplied reason exceeds the maximum length (256 bytes).
     ReasonTooLong = 14,
-    /// Quorum was not met. Currently unused: an unmet quorum finalizes the
-    /// dispute as `DisputeStatus::NoQuorum` instead of returning this error.
     QuorumNotMet = 13,
-    /// The actual outcome does not match the promised outcome.
     PromiseNotKept = 15,
-    /// Pagination cursor is out of range (cursor >= registry_len).
-    /// Triggered by: `get_arbitrators_page` when the supplied cursor
-    /// equals or exceeds the current arbitrator count. Accepting
-    /// cursor == registry_len would silently return a done=true result,
-    /// allowing a caller to synthesize a completed-scan response
-    /// without actually scanning any entries.
     CursorOutOfRange = 16,
-    /// Dispute is still active (Open, Voting, or Resolving).
-    /// Used to block operations that require the dispute to be inactive or resolved.
     DisputeActive = 17,
-    /// A creator already has an unresolved dispute tracked as active.
-    /// This is raised when stale/duplicate active markers are still present.
     OngoingDispute = 18,
-    /// Creator may not cancel after votes have been cast or the voting window ended.
     CancelNotAllowed = 19,
-    /// A dispute's creator cannot vote on their own dispute.
     ConflictOfInterest = 20,
-    /// The appeal window has closed; the dispute can no longer be appealed.
     AppealWindowClosed = 24,
-    /// The dispute has already been appealed once; a second appeal is not allowed.
     AlreadyAppealed = 25,
-    /// The dispute is not in an appealable status (must be Resolved, Tied, or NoQuorum).
     NotAppealable = 21,
-    /// The caller is not a party to the dispute (creator or appellant).
     NotAParty = 22,
-    /// The arbitrator voted in round one and is excluded from round two.
     ArbitratorVotedInRoundOne = 23,
+    /// Voting duration is outside the supported inclusive bounds.
+    InvalidDuration = 26,
 }
 
-/// Assert a status transition is valid, returning ArbitrationError::InvalidTransition otherwise.
 pub fn require_transition(from: DisputeStatus, to: DisputeStatus) -> Result<(), ArbitrationError> {
     let valid = matches!(
         (from, to),
@@ -153,7 +76,6 @@ pub fn require_transition(from: DisputeStatus, to: DisputeStatus) -> Result<(), 
     }
 }
 
-/// Check whether a dispute status is considered "active" (operations should be blocked).
 pub fn is_dispute_active(status: DisputeStatus) -> bool {
     matches!(
         status,
@@ -164,11 +86,6 @@ pub fn is_dispute_active(status: DisputeStatus) -> bool {
     )
 }
 
-/// Require that a dispute's status is inactive (Resolved, Cancelled, Tied,
-/// NoQuorum, or Archived).
-///
-/// Active disputes (Open, Voting, Resolving) block lease-modifying operations;
-/// resolved disputes allow them to proceed.
 pub fn require_dispute_inactive(status: DisputeStatus) -> Result<(), ArbitrationError> {
     if is_dispute_active(status) {
         Err(ArbitrationError::DisputeActive)
@@ -177,10 +94,6 @@ pub fn require_dispute_inactive(status: DisputeStatus) -> Result<(), Arbitration
     }
 }
 
-/// Assert that a promised outcome matches the actual outcome.
-///
-/// Returns `Ok(())` when the outcomes match (promise kept),
-/// or `Err(ArbitrationError::PromiseNotKept)` when they differ (promise broken).
 pub fn require_kept_promise(promised: u32, actual: u32) -> Result<(), ArbitrationError> {
     if promised == actual {
         Ok(())
@@ -189,20 +102,6 @@ pub fn require_kept_promise(promised: u32, actual: u32) -> Result<(), Arbitratio
     }
 }
 
-/// Assert that a dispute is in a resolved (terminal) state.
-///
-/// Active dispute states (`Open`, `Voting`, `Resolving`) indicate the dispute
-/// is still ongoing. Terminal states (`Resolved`, `Cancelled`, `Tied`, and
-/// `NoQuorum`) mean
-/// the dispute has concluded and downstream operations (e.g. lease/bond
-/// is still ongoing. Terminal states (`Resolved`, `Cancelled`, `Tied`, `NoQuorum`)
-/// mean the dispute has concluded and downstream operations (e.g. lease/bond
-/// actions) may proceed.
-///
-/// # Returns
-///
-/// - `Ok(())` when the dispute is in a terminal state.
-/// - `Err(ArbitrationError::DisputeActive)` when the dispute is still active.
 pub fn require_dispute_resolved(status: &DisputeStatus) -> Result<(), ArbitrationError> {
     match status {
         DisputeStatus::Resolved
@@ -226,6 +125,8 @@ pub fn require_dispute_resolved(status: &DisputeStatus) -> Result<(), Arbitratio
 mod tests {
     extern crate std;
     use super::*;
+    use std::vec;
+    use std::vec::Vec;
 
     #[test]
     fn status_error_discriminants_are_wire_stable() {
@@ -1218,7 +1119,7 @@ mod tests {
         #[test]
         fn all_status_values_covered() {
             // Ensure all 9 states are defined (7 original + NoQuorum + Appealed)
-            let states = vec![
+            let states = [
                 DisputeStatus::Open,
                 DisputeStatus::Voting,
                 DisputeStatus::Resolving,

@@ -1,6 +1,8 @@
 extern crate std;
 
-use crate::{ActionType, CredenceMultiSig, CredenceMultiSigClient, DataKey, ProposalStatus};
+use crate::{
+    ActionType, CredenceMultiSig, CredenceMultiSigClient, DataKey, ProposalCall, ProposalStatus,
+};
 use proptest::prelude::*;
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
@@ -230,6 +232,7 @@ fn test_remove_signer_invalidates_removed_signature_at_execute() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -265,6 +268,7 @@ fn test_remove_signer_keeps_proposal_executable_when_threshold_still_met() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -297,6 +301,7 @@ fn test_readd_signer_restores_prior_signature_at_execute() {
     let proposal_id = client.submit_proposal(
         &signers.get(0).unwrap(),
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -367,6 +372,7 @@ fn test_submit_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &description,
         &0_u64,
         &None,
@@ -398,6 +404,7 @@ fn test_submit_proposal_non_signer() {
         &None,
         &None,
         &None,
+        &None,
         &description,
         &0_u64,
         &None,
@@ -406,7 +413,7 @@ fn test_submit_proposal_non_signer() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #107)")]
+#[should_panic(expected = "Error(Contract, #267)")]
 fn test_submit_proposal_empty_description() {
     let e = Env::default();
     let (client, admin, signers) = setup(&e);
@@ -421,11 +428,213 @@ fn test_submit_proposal_empty_description() {
         &None,
         &None,
         &None,
+        &None,
         &description,
         &0_u64,
         &None,
         &BytesN::from_array(&e, &[3; 32]),
     );
+}
+
+#[test]
+fn test_submit_proposal_rejects_past_expiry_and_preserves_counter() {
+    let e = Env::default();
+    e.ledger().set_timestamp(1000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "Valid description");
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &999_u64,
+        &None,
+        &BytesN::from_array(&e, &[10; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::ExpiryInPast.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_rejects_expiry_equal_now_and_preserves_counter() {
+    let e = Env::default();
+    e.ledger().set_timestamp(1000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "Valid description");
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &1000_u64,
+        &None,
+        &BytesN::from_array(&e, &[11; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::ExpiryInPast.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_allows_zero_expiry() {
+    let e = Env::default();
+    e.ledger().set_timestamp(1000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "No expiry proposal");
+
+    let id = client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[12; 32]),
+    );
+    assert_eq!(id, 0);
+    assert_eq!(client.get_proposal_count(), 1);
+    assert_eq!(client.get_proposal(&id).expires_at, 0);
+}
+
+#[test]
+fn test_submit_proposal_description_at_cap_succeeds() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let max_str = std::vec![b'a'; crate::MAX_DESCRIPTION_LEN as usize];
+    let description = String::from_str(&e, core::str::from_utf8(&max_str).unwrap());
+
+    let id = client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[13; 32]),
+    );
+    assert_eq!(id, 0);
+    assert_eq!(client.get_proposal_count(), 1);
+}
+
+#[test]
+fn test_submit_proposal_description_over_cap_rejected_and_preserves_counter() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let over_str = std::vec![b'a'; (crate::MAX_DESCRIPTION_LEN + 1) as usize];
+    let description = String::from_str(&e, core::str::from_utf8(&over_str).unwrap());
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[14; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::BytesTooLarge.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_metadata_over_cap_rejected_and_preserves_counter() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "Valid description");
+    let over_str = std::vec![b'm'; (crate::MAX_DESCRIPTION_LEN + 1) as usize];
+    let metadata = Some(String::from_str(
+        &e,
+        core::str::from_utf8(&over_str).unwrap(),
+    ));
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &metadata,
+        &BytesN::from_array(&e, &[15; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(credence_errors::ContractError::BytesTooLarge.into()))
+    );
+    assert_eq!(client.get_proposal_count(), before);
+}
+
+#[test]
+fn test_submit_proposal_empty_description_preserves_counter() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+    let description = String::from_str(&e, "");
+    let before = client.get_proposal_count();
+
+    let res = client.try_submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &description,
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[16; 32]),
+    );
+    assert_eq!(
+        res,
+        Err(Ok(
+            credence_errors::ContractError::ParameterOutOfBounds.into()
+        ))
+    );
+    assert_eq!(client.get_proposal_count(), before);
 }
 
 #[test]
@@ -442,6 +651,7 @@ fn test_submit_multiple_proposals() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Proposal 1"),
         &0_u64,
         &None,
@@ -451,6 +661,7 @@ fn test_submit_multiple_proposals() {
     let id2 = client.submit_proposal(
         &proposer,
         &ActionType::Transfer,
+        &None,
         &None,
         &None,
         &None,
@@ -481,6 +692,7 @@ fn test_sign_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -506,6 +718,7 @@ fn test_sign_proposal_non_signer() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -545,6 +758,7 @@ fn test_double_sign() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -566,6 +780,7 @@ fn test_multiple_signers_sign() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -787,6 +1002,7 @@ fn test_execute_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -814,6 +1030,7 @@ fn test_execute_proposal_insufficient_signatures() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -853,6 +1070,7 @@ fn test_execute_already_executed() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -882,6 +1100,7 @@ fn identical_payload_cannot_execute_twice_with_same_salt() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Identical proposal"),
         &0_u64,
         &None,
@@ -895,6 +1114,7 @@ fn identical_payload_cannot_execute_twice_with_same_salt() {
     let id2 = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -928,6 +1148,7 @@ fn op_hash_is_derived_from_payload() {
         &Some(target.clone()),
         &Some(function_name.clone()),
         &Some(arguments.clone()),
+        &None,
         &description,
         &0,
         &None,
@@ -939,6 +1160,7 @@ fn op_hash_is_derived_from_payload() {
         &Some(target.clone()),
         &Some(function_name.clone()),
         &Some(arguments.clone()),
+        &None,
         &description,
         &0,
         &None,
@@ -950,6 +1172,7 @@ fn op_hash_is_derived_from_payload() {
         &Some(target.clone()),
         &Some(function_name.clone()),
         &Some(arguments.clone()),
+        &None,
         &salt,
     );
     assert_eq!(client.get_proposal(&id1).op_hash, expected);
@@ -962,6 +1185,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(Address::generate(&e)),
             &Some(function_name.clone()),
             &Some(arguments.clone()),
+            &None,
             &salt,
         )
     );
@@ -972,6 +1196,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(target.clone()),
             &Some(String::from_str(&e, "refund")),
             &Some(arguments.clone()),
+            &None,
             &salt,
         )
     );
@@ -982,6 +1207,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(target.clone()),
             &Some(function_name),
             &Some(soroban_sdk::Bytes::from_slice(&e, &[3, 2, 1])),
+            &None,
             &salt,
         )
     );
@@ -992,6 +1218,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(target),
             &Some(String::from_str(&e, "pay")),
             &Some(arguments),
+            &None,
             &salt,
         )
     );
@@ -1014,6 +1241,7 @@ fn different_payload_cannot_block_honest_proposal() {
         &Some(signer_c.clone()),
         &Some(String::from_str(&e, "pay")),
         &Some(soroban_sdk::Bytes::from_slice(&e, &[10])),
+        &None,
         &String::from_str(&e, "Honest transfer"),
         &0,
         &None,
@@ -1025,6 +1253,7 @@ fn different_payload_cannot_block_honest_proposal() {
         &Some(signer_a.clone()),
         &Some(String::from_str(&e, "change_config")),
         &Some(soroban_sdk::Bytes::from_slice(&e, &[20])),
+        &None,
         &String::from_str(&e, "Unrelated change"),
         &0,
         &None,
@@ -1060,6 +1289,10 @@ fn compute_op_hash_matches_stored() {
     let target = Some(Address::generate(&e));
     let function_name = Some(String::from_str(&e, "update"));
     let arguments = Some(soroban_sdk::Bytes::from_slice(&e, &[5, 6]));
+    let call = Some(ProposalCall {
+        func: Symbol::new(&e, "update"),
+        args: Vec::new(&e),
+    });
     let salt = BytesN::from_array(&e, &[88; 32]);
     let proposal_id = client.submit_proposal(
         &proposer,
@@ -1067,6 +1300,7 @@ fn compute_op_hash_matches_stored() {
         &target,
         &function_name,
         &arguments,
+        &call,
         &String::from_str(&e, "Update"),
         &0,
         &None,
@@ -1075,7 +1309,14 @@ fn compute_op_hash_matches_stored() {
 
     let proposal = client.get_proposal(&proposal_id);
     assert_eq!(
-        client.compute_op_hash(&action_type, &target, &function_name, &arguments, &salt,),
+        client.compute_op_hash(
+            &action_type,
+            &target,
+            &function_name,
+            &arguments,
+            &call,
+            &salt,
+        ),
         proposal.op_hash
     );
 }
@@ -1091,6 +1332,7 @@ fn test_execute_with_exact_threshold() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1126,6 +1368,7 @@ fn test_reject_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -1153,6 +1396,7 @@ fn test_reject_already_rejected() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -1175,6 +1419,7 @@ fn test_sign_rejected_proposal() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1209,6 +1454,7 @@ fn test_sign_expired_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &1500_u64, // expires at 1500
         &None,
@@ -1238,6 +1484,7 @@ fn test_execute_expired_proposal() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1280,6 +1527,7 @@ fn test_threshold_1_of_1() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test"),
         &0_u64,
         &None,
@@ -1304,6 +1552,7 @@ fn test_threshold_3_of_3() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1341,6 +1590,7 @@ fn test_threshold_2_of_5() {
     let proposal_id = client.submit_proposal(
         &signers.get(0).unwrap(),
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1401,6 +1651,7 @@ fn test_complex_scenario_multiple_proposals() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Proposal 1"),
         &0_u64,
         &None,
@@ -1413,6 +1664,7 @@ fn test_complex_scenario_multiple_proposals() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Proposal 2"),
         &0_u64,
         &None,
@@ -1422,6 +1674,7 @@ fn test_complex_scenario_multiple_proposals() {
     let id3 = client.submit_proposal(
         &signers.get(2).unwrap(),
         &ActionType::Custom,
+        &None,
         &None,
         &None,
         &None,
@@ -1475,6 +1728,7 @@ fn test_signer_management_workflow() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test"),
         &0_u64,
         &None,
@@ -1514,6 +1768,7 @@ fn test_prune_expired_proposals_basic() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Expired proposal"),
         &1200_u64,
         &None,
@@ -1527,6 +1782,7 @@ fn test_prune_expired_proposals_basic() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Pending proposal"),
         &2000_u64,
         &None,
@@ -1537,6 +1793,7 @@ fn test_prune_expired_proposals_basic() {
     let id2 = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1554,6 +1811,7 @@ fn test_prune_expired_proposals_basic() {
     let id3 = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1619,6 +1877,7 @@ fn test_prune_expired_proposals_max_iter() {
         client.submit_proposal(
             &proposer,
             &ActionType::ConfigChange,
+            &None,
             &None,
             &None,
             &None,
@@ -1822,4 +2081,259 @@ proptest! {
             assert_eq!(occurrences, 1, "SignerList must never contain duplicates after add/remove");
         }
     }
+}
+
+// ==================== Pagination / get_proposals_page Tests ====================
+
+/// Fresh contract: both helpers return zero / empty without panicking.
+#[test]
+fn test_pagination_empty_contract() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    assert_eq!(client.get_proposal_count(), 0);
+    let page = client.get_proposals_page(&0, &10);
+    assert_eq!(page.len(), 0);
+}
+
+/// get_proposal_count returns the number of proposals submitted.
+#[test]
+fn test_get_proposal_count() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    assert_eq!(client.get_proposal_count(), 0);
+
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "P1"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[200; 32]),
+    );
+    assert_eq!(client.get_proposal_count(), 1);
+
+    client.submit_proposal(
+        &proposer,
+        &ActionType::Transfer,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "P2"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[201; 32]),
+    );
+    assert_eq!(client.get_proposal_count(), 2);
+}
+
+/// A page smaller than the total returns exactly `limit` proposals.
+#[test]
+fn test_pagination_exact_pages() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    for i in 0_u8..5 {
+        client.submit_proposal(
+            &proposer,
+            &ActionType::ConfigChange,
+            &None,
+            &None,
+            &None,
+            &String::from_str(&e, "Proposal"),
+            &0_u64,
+            &None,
+            &BytesN::from_array(&e, &[210 + i; 32]),
+        );
+    }
+
+    // Page 0: ids 0–1
+    let page0 = client.get_proposals_page(&0, &2);
+    assert_eq!(page0.len(), 2);
+    assert_eq!(page0.get(0).unwrap().id, 0);
+    assert_eq!(page0.get(1).unwrap().id, 1);
+
+    // Page 1: ids 2–3
+    let page1 = client.get_proposals_page(&2, &2);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0).unwrap().id, 2);
+    assert_eq!(page1.get(1).unwrap().id, 3);
+
+    // Page 2: id 4 only (last)
+    let page2 = client.get_proposals_page(&4, &2);
+    assert_eq!(page2.len(), 1);
+    assert_eq!(page2.get(0).unwrap().id, 4);
+}
+
+/// limit == 0 must behave like DEFAULT_MAX_ITER (not panic, not return everything unbounded).
+#[test]
+fn test_pagination_limit_zero_uses_default() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    // Submit 3 proposals (fewer than DEFAULT_MAX_ITER).
+    for i in 0_u8..3 {
+        client.submit_proposal(
+            &proposer,
+            &ActionType::ConfigChange,
+            &None,
+            &None,
+            &None,
+            &String::from_str(&e, "Proposal"),
+            &0_u64,
+            &None,
+            &BytesN::from_array(&e, &[220 + i; 32]),
+        );
+    }
+
+    // limit 0 -> DEFAULT_MAX_ITER; all 3 proposals fit.
+    let page = client.get_proposals_page(&0, &0);
+    assert_eq!(page.len(), 3);
+}
+
+/// A limit above MAX_ITER_HARD_CAP is clamped; the call must not panic and must
+/// return at most MAX_ITER_HARD_CAP entries.
+#[test]
+fn test_pagination_limit_above_hard_cap() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    for i in 0_u8..5 {
+        client.submit_proposal(
+            &proposer,
+            &ActionType::ConfigChange,
+            &None,
+            &None,
+            &None,
+            &String::from_str(&e, "Proposal"),
+            &0_u64,
+            &None,
+            &BytesN::from_array(&e, &[230 + i; 32]),
+        );
+    }
+
+    // u32::MAX >> MAX_ITER_HARD_CAP; only 5 proposals exist so we get 5 back.
+    let page = client.get_proposals_page(&0, &u32::MAX);
+    assert_eq!(page.len(), 5);
+}
+
+/// start_id past the current counter returns an empty vec without panicking.
+#[test]
+fn test_pagination_start_past_end() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Proposal"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[240; 32]),
+    );
+
+    // Counter is 1 after one proposal; starting at id 100 must return empty.
+    let page = client.get_proposals_page(&100, &10);
+    assert_eq!(page.len(), 0);
+}
+
+/// Pruned (removed) ids in the middle of a range are silently skipped.
+#[test]
+fn test_pagination_spans_pruned_ids() {
+    let e = Env::default();
+    e.ledger().with_mut(|li| {
+        li.timestamp = 1000;
+    });
+
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+
+    let proposer = signers.get(0).unwrap();
+
+    // id 0: expires at 1200 (will be pruned)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Will expire"),
+        &1200_u64,
+        &None,
+        &BytesN::from_array(&e, &[250; 32]),
+    );
+
+    // id 1: no expiry (stays)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Stays"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[251; 32]),
+    );
+
+    // id 2: expires at 1200 (will be pruned)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Will expire too"),
+        &1200_u64,
+        &None,
+        &BytesN::from_array(&e, &[252; 32]),
+    );
+
+    // id 3: no expiry (stays)
+    client.submit_proposal(
+        &proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(&e, "Also stays"),
+        &0_u64,
+        &None,
+        &BytesN::from_array(&e, &[253; 32]),
+    );
+
+    // Advance time and prune expired proposals.
+    e.ledger().with_mut(|li| {
+        li.timestamp = 1300;
+    });
+    client.prune_expired_proposals(&0, &10);
+
+    // Page should return only the two surviving ids (1 and 3), skipping gaps.
+    let page = client.get_proposals_page(&0, &10);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap().id, 1);
+    assert_eq!(page.get(1).unwrap().id, 3);
 }

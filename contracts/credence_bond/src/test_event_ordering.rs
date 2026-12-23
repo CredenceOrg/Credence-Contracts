@@ -6,8 +6,11 @@ use proptest::prelude::*;
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
-    Address, Env, FromVal, Symbol,
+    Address, Env, FromVal, Symbol, Val, Vec as SorobanVec,
 };
+use std::vec::Vec;
+
+type TestEvent = (Address, SorobanVec<Val>, Val);
 
 fn setup() -> (Env, CredenceBondClient<'static>, Address, Address, Address) {
     let e = Env::default();
@@ -26,12 +29,18 @@ fn setup() -> (Env, CredenceBondClient<'static>, Address, Address, Address) {
     token_admin_client.mint(&identity, &100_000_i128);
     let token_client = TokenClient::new(&e, &token_addr);
     token_client.approve(&identity, &contract_id, &100_000_i128, &99999_u32);
+    let mut accepted = SorobanVec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     (e, client, admin, identity, contract_id)
 }
 
-fn event_name(e: &Env, event: &soroban_sdk::ContractEvent) -> Symbol {
+fn event_name(e: &Env, event: &TestEvent) -> Symbol {
     Symbol::from_val(e, &event.1.get(0).unwrap())
 }
 
@@ -39,7 +48,7 @@ fn event_name(e: &Env, event: &soroban_sdk::ContractEvent) -> Symbol {
 fn create_bond_emits_events_in_order() {
     let (e, client, _admin, identity, contract_id) = setup();
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -62,9 +71,9 @@ fn create_bond_emits_events_in_order() {
 
 #[test]
 fn withdraw_emits_events_in_order() {
-    let (e, client, _admin, identity, _contract_id) = setup();
+    let (e, client, _admin, identity, contract_id) = setup();
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -80,18 +89,14 @@ fn withdraw_emits_events_in_order() {
 
     let events = e.events().all();
 
-    let contract_id = events
-        .iter()
-        .find(|ev| ev.0 == e.current_contract())
-        .unwrap()
-        .0;
-    // Re-collect by contract_id
     let bond_events: Vec<_> = events
         .iter()
         .filter(|ev| {
-            let name = Symbol::from_val(&e, &ev.1.get(0).unwrap());
-            name == Symbol::new(&e, "bond_withdrawn")
-                || name == Symbol::new(&e, "bond_withdrawn_v2")
+            ev.0 == contract_id && {
+                let name = Symbol::from_val(&e, &ev.1.get(0).unwrap());
+                name == Symbol::new(&e, "bond_withdrawn")
+                    || name == Symbol::new(&e, "bond_withdrawn_v2")
+            }
         })
         .collect();
 
@@ -111,7 +116,7 @@ fn withdraw_emits_events_in_order() {
 fn top_up_emits_events_in_order() {
     let (e, client, _admin, identity, _contract_id) = setup();
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -148,7 +153,7 @@ fn top_up_emits_events_in_order() {
 fn multi_event_tx_ordering_create_bond() {
     let (e, client, _admin, identity, contract_id) = setup();
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -179,7 +184,7 @@ fn multi_event_tx_ordering_create_bond() {
 fn create_bond_no_tier_events_when_tier_unchanged() {
     let (e, client, _admin, identity, contract_id) = setup();
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -218,7 +223,7 @@ fn sad_path_no_events_on_panic() {
     let identity = Address::generate(&e);
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.create_bond_with_rolling(
+        client.create_bond(
             &identity,
             &10_000_i128,
             &credence_math::SECONDS_PER_DAY,

@@ -254,6 +254,12 @@ fn test_submit_proposal_rejects_non_signer() {
     let (client, _admin, _signers, attacker) = setup(&env);
     let op_hash = BytesN::from_array(&env, &[42u8; 32]);
     let description = soroban_sdk::String::from_str(&env, "test");
+    let target = Address::generate(&env);
+    let calldata = soroban_sdk::Bytes::from_slice(&env, &[1, 2, 3]);
+    let call = ProposalCall {
+        func: soroban_sdk::Symbol::new(&env, "ping"),
+        args: Vec::new(&env),
+    };
 
     env.mock_auths(&[soroban_sdk::testutils::MockAuth {
         address: &attacker,
@@ -266,6 +272,7 @@ fn test_submit_proposal_rejects_non_signer() {
                 Some(target.clone()),
                 None::<soroban_sdk::String>,
                 Some(calldata.clone()),
+                Some(call.clone()),
                 soroban_sdk::String::from_str(&env, "Unauthorized call"),
                 0_u64,
                 None::<soroban_sdk::String>,
@@ -283,6 +290,7 @@ fn test_submit_proposal_rejects_non_signer() {
             &Some(target),
             &None,
             &Some(calldata),
+            &Some(call),
             &soroban_sdk::String::from_str(&env, "Unauthorized call"),
             &0,
             &None,
@@ -300,6 +308,13 @@ fn test_submit_proposal_succeeds_as_signer() {
     let signer = signers.get(0).unwrap();
     let op_hash = BytesN::from_array(&env, &[43u8; 32]);
     let description = soroban_sdk::String::from_str(&env, "test");
+    let target = Address::generate(&env);
+    let calldata = soroban_sdk::Bytes::from_slice(&env, &[1, 2, 3]);
+    let call = ProposalCall {
+        func: soroban_sdk::Symbol::new(&env, "ping"),
+        args: Vec::new(&env),
+    };
+    let calldata = soroban_sdk::Bytes::from_slice(&env, &[4, 5, 6]);
 
     let proposal_id = client.submit_proposal(
         &signer,
@@ -307,6 +322,7 @@ fn test_submit_proposal_succeeds_as_signer() {
         &Some(target),
         &None,
         &Some(calldata),
+        &Some(call),
         &soroban_sdk::String::from_str(&env, "Authorized call"),
         &0,
         &None,
