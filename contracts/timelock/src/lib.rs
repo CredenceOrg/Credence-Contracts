@@ -489,7 +489,7 @@ impl TimelockContract {
         e.storage().persistent().set(&key, &op);
         bump_persistent_ttl(e, key);
 
-        // Also update the instance storage wrapper
+        // Also update the operation summary.
         let op_wrapper = QueuedOperation {
             id: op.id,
             op_hash: op.op_hash.clone(),
@@ -497,9 +497,7 @@ impl TimelockContract {
             expires_at: op.expires_at,
             status: op.status,
         };
-        e.storage()
-            .instance()
-            .set(&DataKey::Operation(op_id), &op_wrapper);
+        store_operation(e, &op_wrapper);
 
         // Emit event BEFORE the call
         e.events()
@@ -546,7 +544,7 @@ impl TimelockContract {
             e.storage().persistent().set(&call_bound_key, &op);
             bump_persistent_ttl(&e, call_bound_key);
 
-            // Update instance storage wrapper
+            // Update the operation summary.
             let op_wrapper = QueuedOperation {
                 id: op.id,
                 op_hash: op.op_hash.clone(),
@@ -554,9 +552,7 @@ impl TimelockContract {
                 expires_at: op.expires_at,
                 status: op.status,
             };
-            e.storage()
-                .instance()
-                .set(&DataKey::Operation(op_id), &op_wrapper);
+            store_operation(&e, &op_wrapper);
 
             e.events()
                 .publish(("operation_cancelled", op_id), op.op_hash);
@@ -637,8 +633,8 @@ impl TimelockContract {
     /// exist; nothing is fabricated in their place.
     ///
     /// `limit == 0` means [`MAX_PAGE_LIMIT`]; any larger `limit` is clamped to
-    /// it. Each returned entry has its persistent TTL bumped, exactly like
-    /// [`Self::get_operation`].
+    /// it. Persistent entries have their TTL bumped, exactly like
+    /// [`Self::get_operation`]. Legacy instance entries remain readable.
     pub fn get_operations_page(e: Env, offset: u64, limit: u32) -> Vec<QueuedOperation> {
         bump_instance_ttl(&e);
         let count: u64 = e
@@ -661,6 +657,8 @@ impl TimelockContract {
                 .get::<DataKey, QueuedOperation>(&key)
             {
                 bump_persistent_ttl(&e, key);
+                page.push_back(op);
+            } else if let Some(op) = e.storage().instance().get(&key) {
                 page.push_back(op);
             }
         }
@@ -726,9 +724,7 @@ impl TimelockContract {
             expires_at,
             status: OperationStatus::Pending,
         };
-        e.storage()
-            .instance()
-            .set(&DataKey::Operation(op_id), &op_wrapper);
+        store_operation(e, &op_wrapper);
         e.events().publish(
             (Symbol::new(e, "operation_queued"), op_id),
             (proposer.clone(), op_hash, eta, expires_at),
