@@ -997,6 +997,7 @@ dependencies = [
  "credence_math",
  "interfaces",
  "soroban-sdk",
+ "testutils",
 ]
 
 [[package]]
