@@ -42,6 +42,21 @@ use status::{require_transition, DisputeStatus};
 
 const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
 
+/// Minimum voting window accepted for new, appealed, and reopened disputes.
+/// Kept at 100 seconds so existing short-window integration fixtures remain
+/// meaningful while still rejecting zero-length windows.
+pub const MIN_VOTING_DURATION: u64 = 100;
+/// Maximum voting window accepted by the arbitration lifecycle.
+pub const MAX_VOTING_DURATION: u64 = 30 * 24 * 60 * 60;
+
+fn require_valid_duration(duration: u64) -> Result<(), ArbitrationError> {
+    if (MIN_VOTING_DURATION..=MAX_VOTING_DURATION).contains(&duration) {
+        Ok(())
+    } else {
+        Err(ArbitrationError::InvalidDuration)
+    }
+}
+
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
@@ -130,7 +145,10 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
 
     if matches!(
         dispute.status,
-        DisputeStatus::Open | DisputeStatus::Voting | DisputeStatus::Resolving
+        DisputeStatus::Open
+            | DisputeStatus::Voting
+            | DisputeStatus::Resolving
+            | DisputeStatus::Appealed
     ) {
         return Err(ArbitrationError::OngoingDispute);
     }
@@ -188,6 +206,16 @@ fn get_effective_voter_weight(
     dispute_id: u64,
     voter: &Address,
 ) -> Result<i128, ArbitrationError> {
+    // Unregistered arbitrators cannot cast new votes, even if they still appear
+    // in the dispute's frozen weight snapshot from before they were removed.
+    if !e
+        .storage()
+        .instance()
+        .has(&DataKey::Arbitrator(voter.clone()))
+    {
+        return Err(ArbitrationError::NotArbitrator);
+    }
+
     let snapshot_key = DataKey::DisputeWeightSnapshot(dispute_id);
     if let Some(snapshot) = e
         .storage()
@@ -328,7 +356,8 @@ impl CredenceArbitration {
     }
 
     /// Create a new dispute. Status starts as Open, then immediately transitions
-    /// to Voting (voting period begins at creation).
+    /// to Voting (voting period begins at creation). `duration` must be between
+    /// [`MIN_VOTING_DURATION`] and [`MAX_VOTING_DURATION`], inclusive.
     pub fn create_dispute(
         e: Env,
         creator: Address,
@@ -338,6 +367,7 @@ impl CredenceArbitration {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         creator.require_auth();
+        require_valid_duration(duration)?;
 
         require_no_ongoing_dispute(&e, &creator)?;
 
@@ -1046,6 +1076,7 @@ impl CredenceArbitration {
     }
 
     /// Appeal a dispute. Allowed only by a party (the dispute creator).
+    /// The new voting duration must be within the inclusive configured bounds.
     ///
     /// Conditions:
     /// - Status must be Resolved, Tied, or NoQuorum.
@@ -1063,6 +1094,7 @@ impl CredenceArbitration {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         appellant.require_auth();
+        require_valid_duration(duration)?;
 
         let mut dispute: Dispute = e
             .storage()
@@ -1447,7 +1479,8 @@ impl CredenceArbitration {
     }
 
     /// Reopen an archived dispute, moving it back to Voting status.
-    /// Only callable by admin. Voting period must be set fresh via duration parameter.
+    /// Only callable by admin. The fresh voting period must use a duration
+    /// within the inclusive configured bounds.
     pub fn reopen_dispute(
         e: Env,
         admin: Address,
@@ -1462,6 +1495,7 @@ impl CredenceArbitration {
             .get(&DataKey::Admin)
             .ok_or(ArbitrationError::NotInitialized)?;
         admin.require_auth();
+        require_valid_duration(duration)?;
         if admin != stored_admin {
             return Err(ArbitrationError::NotAdmin);
         }
@@ -1606,7 +1640,32 @@ mod test_events_schema;
 #[cfg(test)]
 mod test_creator_disputes;
 
+#[cfg(test)]
 mod test_appeal;
 #[cfg(test)]
 mod test_dispute_count;
+#[cfg(test)]
 mod test_unregister;
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+
+    #[test]
+    fn voting_duration_boundaries_are_inclusive() {
+        assert_eq!(
+            require_valid_duration(0),
+            Err(ArbitrationError::InvalidDuration)
+        );
+        assert_eq!(
+            require_valid_duration(MIN_VOTING_DURATION - 1),
+            Err(ArbitrationError::InvalidDuration)
+        );
+        assert!(require_valid_duration(MIN_VOTING_DURATION).is_ok());
+        assert!(require_valid_duration(MAX_VOTING_DURATION).is_ok());
+        assert_eq!(
+            require_valid_duration(MAX_VOTING_DURATION + 1),
+            Err(ArbitrationError::InvalidDuration)
+        );
+    }
+}

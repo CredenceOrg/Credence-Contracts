@@ -1,4 +1,5 @@
-test = [{ name = "event_catalog", path = "tests/event_catalog.rs" }, { name = "cross_contract_pause", path = "tests/cross_contract_pause.rs" }, { name = "e2e_protocol_lifecycle", path = "tests/e2e_protocol_lifecycle.rs" }, { name = "signature_domains_unique", path = "tests/signature_domains_unique.rs" }]
+test = [{ name = "event_catalog", path = "tests/event_catalog.rs" }, { name = "cross_contract_pause", path = "tests/cross_contract_pause.rs" }, { name = "e2e_protocol_lifecycle", path = "tests/e2e_protocol_lifecycle.rs" }, { name = "signature_domains_unique", path = "tests/signature_domains_unique.rs" }, { name = "balance_keying_docs", path = "tests/balance_keying_docs.rs" }, { name = "credence_registry_pause_docs", path = "tests/credence_registry_pause_docs.rs" }]
+test = [{ name = "event_catalog", path = "tests/event_catalog.rs" }, { name = "cross_contract_pause", path = "tests/cross_contract_pause.rs" }, { name = "e2e_protocol_lifecycle", path = "tests/e2e_protocol_lifecycle.rs" }, { name = "signature_domains_unique", path = "tests/signature_domains_unique.rs" }, { name = "delegation_auth_tree", path = "tests/delegation_auth_tree.rs" }]
 
 [workspace]
 resolver = "2"

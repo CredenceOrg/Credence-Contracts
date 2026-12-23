@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use super::*;
-use crate::receiver::FLASH_LOAN_SUCCESS;
 use credence_errors::ContractError;
 use soroban_sdk::testutils::{Address as _, MockAuth, MockAuthInvoke};
 use soroban_sdk::{token, Address, Bytes, Env, IntoVal};
@@ -130,10 +129,10 @@ mod panicking_receiver {
     }
 }
 
-use defaulter_receiver::{DefaulterReceiver, DefaulterReceiverClient};
-use panicking_receiver::{PanickingReceiver, PanickingReceiverClient};
-use valid_receiver::{ValidReceiver, ValidReceiverClient};
-use wrong_magic_receiver::{WrongMagicReceiver, WrongMagicReceiverClient};
+use defaulter_receiver::DefaulterReceiver;
+use panicking_receiver::PanickingReceiver;
+use valid_receiver::ValidReceiver;
+use wrong_magic_receiver::WrongMagicReceiver;
 
 struct Setup<'a> {
     treasury: CredenceTreasuryClient<'a>,
@@ -147,7 +146,9 @@ fn setup_test(e: &Env) -> Setup<'_> {
     let treasury_id = e.register(CredenceTreasury, ());
     let treasury = CredenceTreasuryClient::new(e, &treasury_id);
     let token_admin_addr = Address::generate(e);
-    let token = e.register_stellar_asset_contract(token_admin_addr);
+    let token = e
+        .register_stellar_asset_contract_v2(token_admin_addr)
+        .address();
     let token_admin = token::StellarAssetClient::new(e, &token);
     e.mock_all_auths();
     treasury.initialize(&admin, &token);
