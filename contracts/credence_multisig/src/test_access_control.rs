@@ -253,6 +253,8 @@ fn test_submit_proposal_rejects_non_signer() {
     let (client, _admin, _signers, attacker) = setup(&env);
     let op_hash = BytesN::from_array(&env, &[42u8; 32]);
     let description = soroban_sdk::String::from_str(&env, "test");
+    let target = Address::generate(&env);
+    let calldata = soroban_sdk::Bytes::from_slice(&env, &[1, 2, 3]);
 
     env.mock_auths(&[soroban_sdk::testutils::MockAuth {
         address: &attacker,
@@ -299,6 +301,8 @@ fn test_submit_proposal_succeeds_as_signer() {
     let signer = signers.get(0).unwrap();
     let op_hash = BytesN::from_array(&env, &[43u8; 32]);
     let description = soroban_sdk::String::from_str(&env, "test");
+    let target = Address::generate(&env);
+    let calldata = soroban_sdk::Bytes::from_slice(&env, &[4, 5, 6]);
 
     let proposal_id = client.submit_proposal(
         &signer,
