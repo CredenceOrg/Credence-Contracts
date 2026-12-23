@@ -82,6 +82,9 @@ mod test_per_source_reconciliation;
 mod test_events_schema;
 
 #[cfg(test)]
+mod test_admin_transfer;
+
+#[cfg(test)]
 mod test_corridor_settlement;
 
 #[cfg(test)]
