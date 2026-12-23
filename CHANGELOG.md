@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Relayed delegation signature verification** (`credence_delegation`): Bind Secp256r1 and MLDSA44 signatures to a canonical XDR/SHA-256 digest of the relayed action, reject empty signatures, and preserve Ed25519 Soroban authorization (closes #1920).
 - **Registry bond code hash validation and pause gate** (`credence_registry`): `set_bond_code_hash` now rejects any hash whose length is not exactly 32 bytes at write time — under-length (including empty) input fails with `InvalidStringifiedBytes` (#230) and over-length input with `BytesTooLarge` (#239) — so a malformed reference can no longer be pinned and surface only later as `ContractCodeVerificationFailed` on every `register_trustless` call. `set_bond_code_hash` is now pause-gated like every other admin mutator, and it, `get_bond_code_hash` and `register_trustless` all extend the instance TTL. Tests pin the 0/31/32/33-byte boundaries, the paused-rejection path, and that rejected writes leave the stored hash unchanged (closes #1945).
 
 - **Credence bond claim errors**: Replaced bare claim panics with typed contract errors, reusing `AmountMustBePositive` and appending wire-stable claim error codes 240–244. Added typed-error regression coverage and updated the error catalogue (closes #1700).

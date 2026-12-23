@@ -356,6 +356,7 @@ fn test_execute_delegated_delegate_accepts_exact_max_expiry() {
         &DelegationType::Management,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     assert_eq!(d.expires_at, expires_at);
@@ -385,6 +386,7 @@ fn test_execute_delegated_delegate_rejects_over_max_without_consuming_nonce() {
             &DelegationType::Management,
             &expires_at,
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .is_err());
     assert_eq!(client.get_nonce(&owner), 0);

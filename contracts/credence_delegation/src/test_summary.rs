@@ -169,7 +169,13 @@ fn test_revoked_at_set_on_execute_delegated_revoke() {
         1,
         0,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Management, &payload);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Management,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 
     let d = client.get_delegation(&owner, &delegate, &DelegationType::Management);
     assert_eq!(d.revoked_at, 3_000);
@@ -199,7 +205,12 @@ fn test_revoked_at_set_on_execute_delegated_revoke_attest() {
         1,
         0,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 
     let d = client.get_delegation(&attester, &subject, &DelegationType::Attestation);
     assert_eq!(d.revoked_at, 7_777);
@@ -294,6 +305,7 @@ fn test_scheme_stored_from_payload_scheme_field() {
         &DelegationType::Management,
         &credence_math::SECONDS_PER_DAY,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     let d = client.get_delegation(&owner, &delegate, &DelegationType::Management);
     assert_eq!(d.scheme, 1);
@@ -324,6 +336,7 @@ fn test_scheme_zero_via_payload() {
         &DelegationType::Attestation,
         &credence_math::SECONDS_PER_DAY,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     let d = client.get_delegation(&owner, &delegate, &DelegationType::Attestation);
     assert_eq!(d.scheme, 0);
