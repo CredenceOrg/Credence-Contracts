@@ -42,6 +42,8 @@ pub enum DataKey {
     PenaltyConfig,
     AccumulatedFees,
     PendingAdmin,
+    /// Emergency pause flag. Absent means not paused.
+    Paused,
 }
 
 // ─── Configuration Types ────────────────────────────────────────────────────
@@ -169,6 +171,20 @@ fn require_admin(e: &Env, caller: &Address) {
     credence_errors::require_admin!(e, caller, DataKey::Admin);
 }
 
+fn read_paused(e: &Env) -> bool {
+    e.storage()
+        .instance()
+        .get(&DataKey::Paused)
+        .unwrap_or(false)
+}
+
+/// Reject with `ContractPaused` while the contract is paused.
+fn require_not_paused(e: &Env) {
+    if read_paused(e) {
+        panic_with_error!(e, ContractError::ContractPaused);
+    }
+}
+
 /// Load the token address from storage, panicking if not initialized.
 fn load_token(e: &Env) -> Address {
     e.storage()
@@ -241,9 +257,40 @@ impl FixedDurationBond {
             .publish((Symbol::new(&e, "penalty_config_set"),), base_penalty_bps);
     }
 
+    /// Pause the contract. Admin only.
+    ///
+    /// Blocks `create_bond`, `withdraw_early` and `collect_fees`. `withdraw`
+    /// stays open so owners can always exit matured bonds. Idempotent: pausing
+    /// an already paused contract succeeds without emitting another event.
+    pub fn pause(e: Env, admin: Address) {
+        bump_instance_ttl(&e);
+        require_admin(&e, &admin);
+        if read_paused(&e) {
+            return;
+        }
+        e.storage().instance().set(&DataKey::Paused, &true);
+        e.events().publish((Symbol::new(&e, "paused"),), admin);
+    }
+
+    /// Unpause the contract. Admin only.
+    ///
+    /// Idempotent: unpausing a contract that is not paused succeeds without
+    /// emitting an event.
+    pub fn unpause(e: Env, admin: Address) {
+        bump_instance_ttl(&e);
+        require_admin(&e, &admin);
+        if !read_paused(&e) {
+            return;
+        }
+        e.storage().instance().set(&DataKey::Paused, &false);
+        e.events().publish((Symbol::new(&e, "unpaused"),), admin);
+    }
+
     /// Transfer all accrued creation fees to `recipient`. Panics if no fees.
+    /// Rejects with `ContractPaused` while paused.
     pub fn collect_fees(e: Env, admin: Address, recipient: Address) -> i128 {
         bump_instance_ttl(&e);
+        require_not_paused(&e);
         require_admin(&e, &admin);
 
         let fees: i128 = e
@@ -269,6 +316,7 @@ impl FixedDurationBond {
     }
 
     /// Lock `amount` USDC for `duration_secs`. One active bond per address.
+    /// Rejects with `ContractPaused` while paused.
     ///
     /// # CEI pattern
     ///
@@ -280,6 +328,7 @@ impl FixedDurationBond {
     /// observe inconsistent state.
     pub fn create_bond(e: Env, owner: Address, amount: i128, duration_secs: u64) -> FixedBond {
         bump_instance_ttl(&e);
+        require_not_paused(&e);
         owner.require_auth();
         require_positive_amount(&e, amount);
         require_no_active_bond(&e, &owner);
@@ -350,6 +399,8 @@ impl FixedDurationBond {
     }
 
     /// Withdraw full principal after lock period and remove the bond record.
+    ///
+    /// Intentionally not pause-gated: owners can always exit matured bonds.
     pub fn withdraw(e: Env, owner: Address) -> FixedBond {
         bump_instance_ttl(&e);
         owner.require_auth();
@@ -379,8 +430,10 @@ impl FixedDurationBond {
     }
 
     /// Withdraw before lock period with penalty deducted and remove the bond record.
+    /// Rejects with `ContractPaused` while paused.
     pub fn withdraw_early(e: Env, owner: Address) -> FixedBond {
         bump_instance_ttl(&e);
+        require_not_paused(&e);
         owner.require_auth();
         let mut bond: FixedBond = load_bond(&e, &owner)
             .unwrap_or_else(|| panic_with_error!(e, ContractError::BondNotFound));
@@ -439,6 +492,12 @@ impl FixedDurationBond {
     }
 
     // ── Queries ─────────────────────────────────────────────────────────────
+
+    /// True while the contract is paused.
+    pub fn is_paused(e: Env) -> bool {
+        bump_instance_ttl(&e);
+        read_paused(&e)
+    }
 
     /// Return the bond state for `owner`. Panics if none exists.
     pub fn get_bond(e: Env, owner: Address) -> FixedBond {
@@ -2309,5 +2368,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod test_pause;
 #[cfg(test)]
 mod test_reentrancy;
