@@ -31,8 +31,33 @@
 #![deny(clippy::float_arithmetic)]
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
-use credence_errors::ContractError;
-use soroban_sdk::{contract, contractimpl, contracttype, panic_with_error, Address, Env, Symbol};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, Symbol,
+};
+
+// ---------------------------------------------------------------------------
+// Error codes
+// ---------------------------------------------------------------------------
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum TemplateError {
+    /// Contract has not been initialized yet.
+    NotInitialized = 1,
+    /// Contract has already been initialized.
+    AlreadyInitialized = 2,
+    /// Caller is not authorized to perform the operation.
+    NotAuthorized = 3,
+    /// The requested record was not found in storage.
+    RecordNotFound = 4,
+    /// The record has expired and is no longer active.
+    RecordExpired = 5,
+    /// The record is not yet expired and cannot be purged.
+    RecordNotExpired = 6,
+    /// The supplied expiry timestamp is in the past.
+    ExpiryInPast = 7,
+}
 
 // ---------------------------------------------------------------------------
 // Storage keys
@@ -72,7 +97,7 @@ pub struct TemplateContract;
 fn read_admin(e: &Env) -> Address {
     match e.storage().instance().get(&DataKey::Admin) {
         Some(admin) => admin,
-        None => panic_with_error!(e, ContractError::NotInitialized),
+        None => panic_with_error!(e, TemplateError::NotInitialized),
     }
 }
 
@@ -85,10 +110,9 @@ impl TemplateContract {
     /// Initialise the contract. Requires the proposed admin's authorization
     /// and returns `AlreadyInitialized` if called more than once.
     pub fn initialize(e: Env, admin: Address) {
-        credence_errors::require_contract_uninitialized(
-            &e,
-            e.storage().instance().has(&DataKey::Admin),
-        );
+        if e.storage().instance().has(&DataKey::Admin) {
+            panic_with_error!(e, TemplateError::AlreadyInitialized);
+        }
         admin.require_auth();
         e.storage().instance().set(&DataKey::Admin, &admin);
         e.events().publish((Symbol::new(&e, "initialized"),), admin);
@@ -104,7 +128,7 @@ impl TemplateContract {
         admin.require_auth();
 
         if expires_at != 0 && expires_at <= e.ledger().timestamp() {
-            panic_with_error!(&e, ContractError::ExpiryInPast);
+            panic_with_error!(&e, TemplateError::ExpiryInPast);
         }
 
         let record = Record {
@@ -141,11 +165,11 @@ impl TemplateContract {
     pub fn get_record(e: Env, owner: Address) -> Record {
         let record: Record = match e.storage().instance().get(&DataKey::Record(owner)) {
             Some(record) => record,
-            None => panic_with_error!(&e, ContractError::BondNotFound),
+            None => panic_with_error!(&e, TemplateError::RecordNotFound),
         };
 
-        if credence_errors::is_expired(&e, record.expires_at) {
-            panic_with_error!(&e, ContractError::SignatureExpired);
+        if is_expired(&e, record.expires_at) {
+            panic_with_error!(&e, TemplateError::RecordExpired);
         }
 
         record
@@ -159,7 +183,7 @@ impl TemplateContract {
             .instance()
             .get::<_, Record>(&DataKey::Record(owner))
         {
-            return !credence_errors::is_expired(&e, record.expires_at);
+            return !is_expired(&e, record.expires_at);
         }
         false
     }
@@ -170,11 +194,11 @@ impl TemplateContract {
     pub fn purge_expired(e: Env, owner: Address) {
         let record: Record = match e.storage().instance().get(&DataKey::Record(owner.clone())) {
             Some(record) => record,
-            None => panic_with_error!(&e, ContractError::BondNotFound),
+            None => panic_with_error!(&e, TemplateError::RecordNotFound),
         };
 
-        if !credence_errors::is_expired(&e, record.expires_at) {
-            panic_with_error!(&e, ContractError::LockupNotExpired);
+        if !is_expired(&e, record.expires_at) {
+            panic_with_error!(&e, TemplateError::RecordNotExpired);
         }
 
         e.storage()
@@ -192,7 +216,7 @@ impl TemplateContract {
             .instance()
             .get::<_, Record>(&DataKey::Record(owner))
         {
-            return credence_errors::is_expired(&e, record.expires_at);
+            return is_expired(&e, record.expires_at);
         }
         false
     }
@@ -226,6 +250,17 @@ impl interfaces::governable::Governable for TemplateContract {
     fn set_admin(e: Env, new_admin: Address) {
         Self::transfer_admin(e, new_admin);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Returns `true` when a TTL timestamp has been reached or passed.
+///
+/// A zero `expires_at` is treated as "never expires" and returns `false`.
+fn is_expired(e: &Env, expires_at: u64) -> bool {
+    expires_at != 0 && e.ledger().timestamp() >= expires_at
 }
 
 // ---------------------------------------------------------------------------
