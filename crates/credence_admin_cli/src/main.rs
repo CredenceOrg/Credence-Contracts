@@ -70,13 +70,12 @@ struct Cli {
     command: Commands,
 }
 
-#[derive(Debug, Subcommand)]
 /// Maximum basis-points value accepted on-chain (100%).
 const MAX_BPS: i64 = 10_000;
 /// Maximum attestation weight cap accepted on-chain (`MAX_ATTESTATION_WEIGHT`).
 const MAX_WEIGHT: i64 = 1_000_000;
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Commands {
     /// Set early-exit penalty configuration on a credence_bond contract.
     ///

@@ -262,17 +262,14 @@ fn different_commands_produce_different_xdr() {
         "--enabled=true",
     ]);
 
-    #[allow(clippy::disallowed_macros)]
     assert_ne!(
         xdr_early_exit, xdr_weights,
         "early_exit and weights XDR should differ"
     );
-    #[allow(clippy::disallowed_macros)]
     assert_ne!(
         xdr_weights, xdr_pause,
         "weights and pause XDR should differ"
     );
-    #[allow(clippy::disallowed_macros)]
     assert_ne!(
         xdr_early_exit, xdr_pause,
         "early_exit and pause XDR should differ"
