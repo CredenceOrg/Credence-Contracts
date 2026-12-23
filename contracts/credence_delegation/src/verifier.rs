@@ -98,14 +98,13 @@ impl SchemeTag {
 /// 4. Panic with `VerificationFailed` for any validation error
 ///
 /// The `owner` address is assumed to contain or derive the public key material.
-/// The contract's auth engine (`owner.require_auth()`) is called separately.
 pub trait SignatureVerifier: Send + Sync {
     /// Verify a signature for a delegated action payload.
     ///
     /// # Arguments
     /// * `e` - The Soroban environment
     /// * `owner` - The account whose signature is being verified
-    /// * `message` - The serialized payload hash to be verified
+    /// * `message` - The canonical delegated-action digest to be verified
     /// * `signature` - The raw signature bytes for this scheme
     ///
     /// # Behavior
@@ -179,15 +178,15 @@ pub fn validate_scheme_registered(e: &Env, scheme: u32) {
 /// # Arguments
 /// * `e` - The Soroban environment
 /// * `owner` - The account whose signature is being verified
-/// * `message` - The serialized payload hash (typically the hash of DelegatedActionPayload)
+/// * `message` - The canonical XDR/SHA-256 delegated-action digest
 /// * `signature` - The raw signature bytes
 /// * `scheme` - The signature scheme tag (must be known)
 ///
 /// # Verification Semantics
 ///
 /// For **Ed25519** payloads:
-/// - The Soroban auth engine has already validated the signature via `owner.require_auth()`
-///   at the call site. This function returns success without additional verification.
+/// - This function calls `owner.require_auth()` so the Soroban auth engine validates
+///   the owner's transaction signature.
 /// - This ensures wire-stable backwards compatibility: signatures created before
 ///   multi-scheme support (which implicitly use Ed25519) continue to verify.
 ///
@@ -212,7 +211,7 @@ pub fn validate_scheme_registered(e: &Env, scheme: u32) {
 /// ```text
 /// // In execute_delegated_delegate():
 /// let scheme = domain::decode_scheme_safe(&payload);
-/// verifier::verify_delegated_signature(&e, &owner, &message_hash, &sig, scheme.to_u32());
+/// verifier::verify_delegated_signature(&e, &owner, &digest, &signature, scheme.to_u32());
 /// ```
 pub fn verify_delegated_signature(
     e: &Env,
@@ -223,14 +222,13 @@ pub fn verify_delegated_signature(
 ) {
     match SchemeTag::try_from_u32(scheme) {
         Some(SchemeTag::Ed25519) => {
-            // Ed25519 is implicitly verified via Soroban's auth engine.
-            // At the call site, owner.require_auth() has already validated
-            // the transaction signature. This function confirms the scheme
-            // is recognized and allows the caller to proceed with confidence.
-            // No additional signature verification is needed because Soroban
-            // has already authenticated the owner.
+            owner.require_auth();
         }
         Some(SchemeTag::Secp256r1) | Some(SchemeTag::MLDSA44) => {
+            if signature.is_empty() {
+                panic_with_error!(e, ContractError::VerificationFailed);
+            }
+
             // 1. Look up the registered verifier address for this scheme.
             let verifier_addr: Address = e
                 .storage()

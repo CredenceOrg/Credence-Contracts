@@ -47,19 +47,20 @@ Creates a new delegation record.
 
 ### `execute_delegated_delegate(...)`
 Creates a delegation through a relayed, domain-separated payload.
-* **Parameters**: `owner`, `delegate`, `delegation_type`, `expires_at`, `payload`.
-* **Authorization**: `owner.require_auth()` and a `DomainTag::Delegate` payload bound to the current contract address.
+* **Parameters**: `owner`, `delegate`, `delegation_type`, `expires_at`, `payload`, `signature: Bytes`.
+* **Authorization**: A `DomainTag::Delegate` payload bound to the current contract address; Ed25519 also requires `owner.require_auth()`, while Secp256r1 and MLDSA44 require a valid registered-verifier signature.
 * **Validation**: Applies the same expiry bounds as `delegate(...)` before nonce consumption, so an invalid over-long expiry cannot burn the owner's nonce.
+* **Non-Ed25519**: Verifies the canonical digest and the separate `signature` argument with the registered scheme verifier.
 
 ### `revoke_delegation(...)`
 Cancels a generic delegation.
-* **Parameters**: `owner`, `delegate`, `delegation_type`.
+* **Parameters**: `owner`, `delegate`, `delegation_type`, `nonce`.
 * **Authorization**: Only the `owner` can revoke.
 * **Logic**: Sets `revoked` to `true`.
 
 ### `revoke_attestation(...)`
 A specific helper function to revoke permissions specifically of the `Attestation` type.
-* **Parameters**: `attester` (the owner), `subject` (the delegate).
+* **Parameters**: `attester` (the owner), `subject` (the delegate), `nonce`.
 * **Authorization**: `attester.require_auth()`.
 
 ---
@@ -155,3 +156,45 @@ data   : (old_grace: u64, new_grace: u64)
 ```
 
 Indexers should subscribe to this event to track when the grace window changes.
+
+## Multi-Scheme Relayer Signatures
+
+The three relayer entrypoints accept a separate `signature: Bytes` argument;
+the signature is not part of `DelegatedActionPayload`. Ed25519 continues to
+use Soroban authorization (`owner.require_auth()` / `attester.require_auth()`)
+and ignores this argument. Secp256r1 and MLDSA44 use the separate signature
+without requiring Ed25519 authorization, and receive the 32-byte digest and
+signature bytes in the verifier call. An empty signature for either non-Ed25519
+scheme fails with `VerificationFailed`.
+
+The digest is `SHA-256(XDR(Vec<Val>))`, where the vector fields are encoded in
+this exact order:
+
+1. `signature_domain: String` (must be `"CredenceDelegation"`)
+2. `domain_tag: u32` (`Delegate = 0`, `RevokeDelegation = 1`, `RevokeAttestation = 2`)
+3. `owner: Address`
+4. `target: Address`
+5. `contract_id: Address`
+6. `nonce: u64`
+7. `scheme: u32`
+8. `ledger_number: u32`
+9. `delegation_type: u32` (`Attestation = 0`, `Management = 1`)
+10. `expires_at: u64`, present only for `Delegate`
+
+The delegation type is included to prevent reuse across permission scopes.
+The relayer must sign the digest for the exact entrypoint arguments and submit
+the signature separately. Use the current ledger sequence in `ledger_number`;
+the payload must be submitted within `MAX_PAYLOAD_AGE_LEDGERS` (200 ledger
+sequences). Use a fresh nonce from `get_nonce(owner)` for each request; the
+nonce is consumed only after successful verification.
+
+```rust
+execute_delegated_delegate(owner, delegate, delegation_type, expires_at, payload, signature)
+execute_delegated_revoke(owner, delegate, delegation_type, payload, signature)
+execute_delegated_revoke_attest(attester, subject, payload, signature)
+```
+
+`CONTRACT_SPEC_VERSION` is `3` for this ABI change. A pinned digest test vector
+is maintained in `domain.rs`; details and integration guidance are in
+[LEASE_SIGNATURES.md](LEASE_SIGNATURES.md) and
+[signature-scheme-upgrade.md](signature-scheme-upgrade.md).

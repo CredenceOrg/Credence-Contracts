@@ -76,6 +76,7 @@ fn nonce_increments_after_delegated_delegate() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 
@@ -86,6 +87,7 @@ fn nonce_increments_after_delegated_delegate() {
         &DelegationType::Management,
         &expiry,
         &payload2,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 2);
 }
@@ -113,6 +115,7 @@ fn cross_domain_replay_delegate_payload_in_revoke() {
         &DelegationType::Attestation,
         &expiry,
         &delegate_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     // Now build a *new* Delegate-tagged payload (wrong domain) and try to
@@ -126,6 +129,7 @@ fn cross_domain_replay_delegate_payload_in_revoke() {
         &delegate,
         &DelegationType::Attestation,
         &wrong_domain_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -158,6 +162,7 @@ fn cross_domain_replay_revoke_payload_in_delegate() {
         &DelegationType::Attestation,
         &expiry,
         &wrong_domain_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -182,7 +187,12 @@ fn cross_domain_replay_delegate_payload_in_revoke_attestation() {
         0,
     );
 
-    client.execute_delegated_revoke_attest(&attester, &subject, &wrong_payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &wrong_payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +214,7 @@ fn nonce_replay_rejected_same_domain() {
         &DelegationType::Attestation,
         &expiry,
         &payload.clone(),
+        &soroban_sdk::Bytes::new(&e),
     );
 
     // Replay the *same* payload (nonce = 0 is now stale).
@@ -213,6 +224,7 @@ fn nonce_replay_rejected_same_domain() {
         &DelegationType::Management,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -236,6 +248,7 @@ fn nonce_replay_rejected_cross_domain_stale_nonce() {
         &DelegationType::Attestation,
         &expiry,
         &p1,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     // Attacker attempts to use nonce 0 on the revoke path (stale nonce)
@@ -247,7 +260,13 @@ fn nonce_replay_rejected_cross_domain_stale_nonce() {
         &contract_id,
         0,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &p2);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &p2,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -279,6 +298,7 @@ fn cross_contract_replay_rejected() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -311,6 +331,7 @@ fn wrong_owner_in_payload_rejected() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -343,6 +364,7 @@ fn wrong_target_in_payload_rejected() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -365,9 +387,17 @@ fn partial_nonce_invalidation_skips_range_and_allows_next_nonce() {
         &DelegationType::Attestation,
         &expiry,
         &p0,
+        &soroban_sdk::Bytes::new(&e),
     );
     let p1 = make_payload(&e, DomainTag::Delegate, &owner, &delegate, &contract_id, 1);
-    client.execute_delegated_delegate(&owner, &delegate, &DelegationType::Management, &expiry, &p1);
+    client.execute_delegated_delegate(
+        &owner,
+        &delegate,
+        &DelegationType::Management,
+        &expiry,
+        &p1,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&owner), 2);
 
     // Invalidate [2, 4): nonce 2 and 3 become unusable.
@@ -382,6 +412,7 @@ fn partial_nonce_invalidation_skips_range_and_allows_next_nonce() {
         &DelegationType::Attestation,
         &expiry,
         &p4,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 5);
 }
@@ -408,6 +439,7 @@ fn full_nonce_invalidation_rejects_previously_valid_payload() {
         &DelegationType::Attestation,
         &expiry,
         &stale_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -447,6 +479,7 @@ fn happy_path_delegated_delegate_then_revoke() {
         &DelegationType::Attestation,
         &expiry,
         &p1,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(!d.revoked);
     assert_eq!(client.get_nonce(&owner), 1);
@@ -460,7 +493,13 @@ fn happy_path_delegated_delegate_then_revoke() {
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &p2);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &p2,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&owner), 2);
 
     // Delegation must now be marked revoked
@@ -483,6 +522,7 @@ fn revoke_replay_rejected_by_nonce() {
         &DelegationType::Attestation,
         &expiry,
         &create_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let revoke_payload = make_payload(
@@ -498,6 +538,7 @@ fn revoke_replay_rejected_by_nonce() {
         &delegate,
         &DelegationType::Attestation,
         &revoke_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 2);
 
@@ -508,6 +549,7 @@ fn revoke_replay_rejected_by_nonce() {
         &delegate,
         &DelegationType::Attestation,
         &revoke_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -526,6 +568,7 @@ fn revoke_with_fresh_nonce_after_revocation_rejected_as_already_revoked() {
         &DelegationType::Attestation,
         &expiry,
         &p1,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let p2 = make_payload(
@@ -536,7 +579,13 @@ fn revoke_with_fresh_nonce_after_revocation_rejected_as_already_revoked() {
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &p2);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &p2,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&owner), 2);
 
     let p3 = make_payload(
@@ -547,7 +596,13 @@ fn revoke_with_fresh_nonce_after_revocation_rejected_as_already_revoked() {
         &contract_id,
         2,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &p3);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &p3,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 #[test]
@@ -574,10 +629,20 @@ fn revoke_attest_replay_rejected_by_nonce() {
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &revoke_payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &revoke_payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&attester), 2);
 
-    client.execute_delegated_revoke_attest(&attester, &subject, &revoke_payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &revoke_payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 #[test]
@@ -604,7 +669,12 @@ fn revoke_attest_with_fresh_nonce_after_revocation_rejected_as_already_revoked()
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &revoke_payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &revoke_payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&attester), 2);
 
     let next_payload = make_payload(
@@ -615,7 +685,12 @@ fn revoke_attest_with_fresh_nonce_after_revocation_rejected_as_already_revoked()
         &contract_id,
         2,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &next_payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &next_payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -647,7 +722,12 @@ fn happy_path_delegated_revoke_attestation() {
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 
     assert!(matches!(
         client.get_attestation_status(&attester, &subject),
@@ -737,7 +817,13 @@ fn test_mixed_execution_interleaving() {
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 
     assert_eq!(client.get_nonce(&owner), 2);
 }
@@ -768,6 +854,7 @@ fn signature_domain_mismatch_rejected() {
         &DelegationType::Attestation,
         &expiry,
         &wrong_domain_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -793,6 +880,7 @@ fn cross_namespace_bond_payload_rejected_by_delegated_delegate_without_consuming
         &DelegationType::Attestation,
         &expiry,
         &replay,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -814,6 +902,7 @@ fn cross_namespace_bond_payload_rejected_by_delegated_delegate_without_consuming
         &DelegationType::Attestation,
         &expiry,
         &valid,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -843,6 +932,7 @@ fn cross_namespace_bond_payload_rejected_by_delegated_revoke_without_consuming_n
         &DelegationType::Attestation,
         &expiry,
         &create,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 
@@ -859,6 +949,7 @@ fn cross_namespace_bond_payload_rejected_by_delegated_revoke_without_consuming_n
         &delegate,
         &DelegationType::Attestation,
         &replay,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -874,7 +965,13 @@ fn cross_namespace_bond_payload_rejected_by_delegated_revoke_without_consuming_n
         &delegation_id,
         1,
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &valid);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &valid,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&owner), 2);
 }
 
@@ -906,7 +1003,12 @@ fn cross_namespace_bond_payload_rejected_by_delegated_revoke_attest_without_cons
         &bond_id,
         1,
     );
-    let result = client.try_execute_delegated_revoke_attest(&attester, &subject, &replay);
+    let result = client.try_execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &replay,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert!(
         result.is_err(),
         "bond-domain payload must not revoke attestation"
@@ -921,7 +1023,12 @@ fn cross_namespace_bond_payload_rejected_by_delegated_revoke_attest_without_cons
         &delegation_id,
         1,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &valid);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &valid,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&attester), 2);
 }
 
@@ -954,6 +1061,7 @@ fn invalidate_nonce_range_burns_delegation_window_without_cross_namespace_leakag
         &DelegationType::Attestation,
         &expiry,
         &stale_delegation,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(stale_result.is_err(), "delegation nonce 0 was burned");
     assert_eq!(client.get_nonce(&owner), 5);
@@ -965,6 +1073,7 @@ fn invalidate_nonce_range_burns_delegation_window_without_cross_namespace_leakag
         &DelegationType::Attestation,
         &expiry,
         &bond_namespace,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         bond_result.is_err(),
@@ -986,6 +1095,7 @@ fn invalidate_nonce_range_burns_delegation_window_without_cross_namespace_leakag
         &DelegationType::Management,
         &expiry,
         &valid,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 6);
 }
@@ -1038,6 +1148,7 @@ fn require_matching_contract_id_rejects_wrong_contract() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -1068,5 +1179,6 @@ fn require_matching_contract_id_rejects_zero_address() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }

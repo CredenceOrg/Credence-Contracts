@@ -9,10 +9,10 @@ This handbook covers the **CredenceDelegation** contract — the system that let
 | Entrypoint | Caller | Purpose | Auth |
 |------------|--------|---------|------|
 | `delegate` | Owner | Create/replace a delegation directly | `owner.require_auth()` |
-| `execute_delegated_delegate` | Relayer | Create a delegation via signed payload | `owner.require_auth()` + payload |
+| `execute_delegated_delegate` | Relayer | Create a delegation via signed payload | Ed25519: `owner.require_auth()`; Secp256r1/MLDSA44: verifier signature |
 | `revoke_delegation` | Owner | Revoke a delegation directly | `owner.require_auth()` |
-| `execute_delegated_revoke` | Relayer | Revoke a delegation via signed payload | `owner.require_auth()` + payload |
-| `execute_delegated_revoke_attest` | Relayer | Revoke an attestation via signed payload | `attester.require_auth()` + payload |
+| `execute_delegated_revoke` | Relayer | Revoke a delegation via signed payload | Ed25519: `owner.require_auth()`; Secp256r1/MLDSA44: verifier signature |
+| `execute_delegated_revoke_attest` | Relayer | Revoke an attestation via signed payload | Ed25519: `attester.require_auth()`; Secp256r1/MLDSA44: verifier signature |
 | `is_valid_delegate` | Anyone (view) | Check if a delegate is currently valid | None |
 | `get_delegation_summary` | Anyone (view) | Aggregated status for indexers | None |
 | `cleanup_expired` | Anyone | Remove expired delegation from storage | None |
@@ -122,14 +122,14 @@ Flow:
 
 ```rust
 // Relayer submits signed payload
-execute_delegated_revoke(e, owner, delegate, DelegationType::Management, payload)
-execute_delegated_revoke_attest(e, attester, subject, payload)
+execute_delegated_revoke(e, owner, delegate, DelegationType::Management, payload, signature)
+execute_delegated_revoke_attest(e, attester, subject, payload, signature)
 ```
 
 **Validation order (security-critical):**
 1. `verify_payload(payload, expected_domain, owner, target)` — domain/owner/target/contract binding
 2. `check_payload_age(payload)` — staleness guard (before nonce burn)
-3. `verify_delegated_signature(...)` — scheme dispatch
+3. `verify_delegated_signature(...)` — Ed25519 Soroban auth or registered-verifier signature dispatch
 4. `consume_nonce(owner, payload.nonce)` — **nonce consumed here**
 5. `mark_delegation_revoked(...)` — state transition
 
@@ -198,8 +198,8 @@ sequenceDiagram
     participant Owner
     participant Relayer
     participant Contract
-    Owner->>Relayer: Sign DelegatedActionPayload { domain: Delegate, owner, target: delegate, contract_id, nonce, scheme, ledger_number }
-    Relayer->>Contract: execute_delegated_delegate(owner, delegate, type, expires_at, payload)
+    Owner->>Relayer: Sign canonical digest for payload, type, and expires_at
+    Relayer->>Contract: execute_delegated_delegate(owner, delegate, type, expires_at, payload, signature)
     Contract->>Contract: verify_payload(domain=Delegate, ...)
     Contract->>Contract: check_payload_age(payload)
     Contract->>Contract: verify_delegated_signature(...)
@@ -217,11 +217,11 @@ payload = DelegatedActionPayload(
     target=delegate_address,
     contract_id=delegation_contract_address,
     nonce=current_nonce,           # from get_nonce(owner)
-    scheme=0,                      # 0 = Ed25519
+    scheme=1,                      # 1 = Secp256r1
     ledger_number=current_ledger   # from Horizon /ledgers/latest
 )
-signature = owner_private_key.sign(hash(payload))
-# Relayer submits: execute_delegated_delegate(owner, delegate, type, expires_at, payload)
+signature = owner_private_key.sign(canonical_digest(payload, type, expires_at))
+# Relayer submits: execute_delegated_delegate(owner, delegate, type, expires_at, payload, signature)
 ```
 
 ### 6.2 Checking Delegation Validity (On-Chain / Indexer)
@@ -252,12 +252,16 @@ payload = DelegatedActionPayload(
     target=delegate_address,
     contract_id=delegation_contract_address,
     nonce=current_nonce,
-    scheme=0,
+    scheme=1,
     ledger_number=current_ledger
 )
-signature = owner_private_key.sign(hash(payload))
-# Relayer submits: execute_delegated_revoke(owner, delegate, type, payload)
+signature = owner_private_key.sign(canonical_digest(payload, type))
+# Relayer submits: execute_delegated_revoke(owner, delegate, type, payload, signature)
 ```
+
+For Secp256r1 and MLDSA44, construct `canonical_digest` using the exact XDR
+field order in [LEASE_SIGNATURES.md](LEASE_SIGNATURES.md). Ed25519 instead
+relies on Soroban authorization and does not use the signature argument.
 
 ### 6.4 Key Rotation / Compromise Recovery
 
