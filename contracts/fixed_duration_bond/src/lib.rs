@@ -512,47 +512,6 @@ impl interfaces::governable::Governable for FixedDurationBond {
     }
 }
 
-// ─── Mock Stellar Asset for Tests ───────────────────────────────────────────
-
-#[cfg(test)]
-#[contract]
-pub struct MockStellarAsset;
-
-#[cfg(test)]
-#[contractimpl]
-impl MockStellarAsset {
-    pub fn decimals(_e: Env) -> u32 {
-        6 // USDC standard
-    }
-    pub fn symbol(e: Env) -> soroban_sdk::String {
-        soroban_sdk::String::from_str(&e, "USDC")
-    }
-    pub fn balance(e: Env, id: Address) -> i128 {
-        e.storage()
-            .instance()
-            .get(&id)
-            .unwrap_or(10_000_000_000_000_000_000_i128)
-    }
-    pub fn transfer(e: Env, from: Address, to: Address, amount: i128) {
-        let from_bal = Self::balance(e.clone(), from.clone());
-        let to_bal = Self::balance(e.clone(), to.clone());
-        e.storage().instance().set(&from, &(from_bal - amount));
-        e.storage().instance().set(&to, &(to_bal + amount));
-    }
-    pub fn transfer_from(e: Env, _spender: Address, from: Address, to: Address, amount: i128) {
-        Self::transfer(e, from, to, amount);
-    }
-    pub fn allowance(_e: Env, _from: Address, _spender: Address) -> i128 {
-        i128::MAX
-    }
-    pub fn approve(_e: Env, _from: Address, _spender: Address, _amount: i128, _expiration: u32) {}
-    pub fn mint(e: Env, to: Address, amount: i128) {
-        let current = Self::balance(e.clone(), to.clone());
-        e.storage().instance().set(&to, &(current + amount));
-    }
-    pub fn set_authorized(_e: Env, _id: Address, _auth: bool) {}
-}
-
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -565,17 +524,13 @@ mod tests {
         Address as _, Ledger, MockAuth, MockAuthInvoke,
     };
     use soroban_sdk::{token::StellarAssetClient, IntoVal};
+    use testutils::{register_stellar_asset, set_timestamp};
 
     const BOND_TTL_THRESHOLD: u32 = STORAGE_TTL_THRESHOLD;
 
-    /// Helper: set the ledger timestamp to an absolute value.
-    fn set_timestamp(e: &Env, ts: u64) {
-        e.ledger().with_mut(|li| li.timestamp = ts);
-    }
-
     /// Helper: create a test environment with:
     ///  - contract deployed and initialized
-    ///  - mock SAC token deployed accordingly
+    ///  - Stellar Asset Contract token deployed accordingly
     ///  - fee config set (0 bps by default)
     ///  - penalty config NOT set (call `set_penalty_config` afterward)
     fn setup<'a>() -> (Env, Address, Address, FixedDurationBondClient<'a>) {
@@ -587,9 +542,7 @@ mod tests {
 
         let admin = Address::generate(&e);
 
-        // Deploy a mock SAC token. The mock returns a huge default balance
-        // for any un-minted address, so token transfers always succeed.
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
 
         client.initialize(&admin, &token_addr);
 
@@ -600,6 +553,33 @@ mod tests {
         (e, admin, token_addr, client)
     }
 
+    fn fund_bond_owner<'a>(
+        e: &Env,
+        client: &FixedDurationBondClient<'a>,
+        owner: &Address,
+        amount: i128,
+    ) {
+        if amount > 0 {
+            let token_addr = e.as_contract(&client.address, || load_token(e));
+            let token_admin = StellarAssetClient::new(e, &token_addr);
+            let balance = token_admin.balance(owner);
+            if balance < amount {
+                token_admin.mint(owner, &(amount - balance));
+            }
+        }
+    }
+
+    fn create_bond_with_funds<'a>(
+        e: &Env,
+        client: &FixedDurationBondClient<'a>,
+        owner: &Address,
+        amount: &i128,
+        duration: &u64,
+    ) -> FixedBond {
+        fund_bond_owner(e, client, owner, *amount);
+        client.create_bond(owner, amount, duration)
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
     // Duration Bounds Validation Tests
     // ═══════════════════════════════════════════════════════════════════════════
@@ -608,7 +588,7 @@ mod tests {
     fn test_duration_at_minimum_bound() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &MIN_BOND_DURATION);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &MIN_BOND_DURATION);
         assert_eq!(bond.bond_duration, MIN_BOND_DURATION);
         assert!(bond.active);
         assert_eq!(
@@ -621,7 +601,7 @@ mod tests {
     fn test_duration_at_maximum_bound() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &MAX_BOND_DURATION);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &MAX_BOND_DURATION);
         assert_eq!(bond.bond_duration, MAX_BOND_DURATION);
         assert!(bond.active);
         assert_eq!(
@@ -635,7 +615,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         let one_day: u64 = 86_400;
-        let bond = client.create_bond(&owner, &1000_i128, &one_day);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &one_day);
         assert_eq!(bond.bond_duration, one_day);
     }
 
@@ -644,7 +624,7 @@ mod tests {
     fn test_duration_zero_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &0_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &0_u64);
     }
 
     #[test]
@@ -652,7 +632,7 @@ mod tests {
     fn test_duration_above_max_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &(MAX_BOND_DURATION + 1));
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &(MAX_BOND_DURATION + 1));
     }
 
     #[test]
@@ -660,7 +640,7 @@ mod tests {
     fn test_duration_well_above_max_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &(10 * 365 * 86_400));
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &(10 * 365 * 86_400));
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -672,7 +652,7 @@ mod tests {
     fn test_expiry_at_epoch_zero() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         assert_eq!(bond.bond_start, 0);
         assert_eq!(bond.bond_expiry, 86_400);
     }
@@ -690,12 +670,12 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
         // (u64::MAX - 10) + 11 = u64::MAX + 1 = overflow
-        client.create_bond(&owner, &1000_i128, &11_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &11_u64);
     }
 
     /// At u64::MAX, even MIN_BOND_DURATION (1) overflows.
@@ -711,11 +691,11 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &MIN_BOND_DURATION);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &MIN_BOND_DURATION);
     }
 
     /// At `u64::MAX - MAX_BOND_DURATION`, a max-duration bond should succeed
@@ -732,11 +712,11 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &MAX_BOND_DURATION);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &MAX_BOND_DURATION);
         assert_eq!(bond.bond_expiry, u64::MAX);
         assert!(bond.active);
     }
@@ -755,11 +735,11 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &(MAX_BOND_DURATION + 1));
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &(MAX_BOND_DURATION + 1));
     }
 
     /// At the overflow boundary, a sub-max duration still works.
@@ -775,12 +755,12 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
         let d = MAX_BOND_DURATION - 1;
-        let bond = client.create_bond(&owner, &1000_i128, &d);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &d);
         assert_eq!(bond.bond_duration, d);
         assert_eq!(bond.bond_expiry, boundary_ts + d);
         assert!(bond.active);
@@ -795,7 +775,7 @@ mod tests {
     fn test_withdraw_before_expiry_panics() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         // No time advancement — withdraw should fail.
         client.withdraw(&owner);
     }
@@ -804,7 +784,7 @@ mod tests {
     fn test_withdraw_after_expiry_succeeds() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
 
@@ -817,7 +797,7 @@ mod tests {
     fn test_is_matured_before_expiry() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         assert!(!client.is_matured(&owner));
     }
 
@@ -825,7 +805,7 @@ mod tests {
     fn test_is_matured_after_expiry() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
         assert!(client.is_matured(&owner));
@@ -835,7 +815,7 @@ mod tests {
     fn test_get_time_remaining_positive() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 43_200); // Halfway.
         let remaining = client.get_time_remaining(&owner);
@@ -846,7 +826,7 @@ mod tests {
     fn test_get_time_remaining_zero_after_expiry() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 200_000);
         let remaining = client.get_time_remaining(&owner);
@@ -870,7 +850,7 @@ mod tests {
     fn test_amount_zero_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &0_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &0_i128, &86_400_u64);
     }
 
     #[test]
@@ -878,14 +858,14 @@ mod tests {
     fn test_amount_negative_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &(-1000_i128), &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &(-1000_i128), &86_400_u64);
     }
 
     #[test]
     fn test_create_bond_happy_path() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &5000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
         assert!(bond.active);
         assert_eq!(bond.amount, 5000);
         assert_eq!(bond.bond_duration, 86_400);
@@ -898,8 +878,8 @@ mod tests {
     fn test_duplicate_bond_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &5000_i128, &86_400_u64);
-        client.create_bond(&owner, &5000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -915,9 +895,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
-
-        let token_admin = StellarAssetClient::new(&e, &token_addr);
+        let (token_addr, token_admin) = register_stellar_asset(&e, &admin);
         let treasury = Address::generate(&e);
         let owner = Address::generate(&e);
         token_admin.set_authorized(&owner, &true);
@@ -928,7 +906,7 @@ mod tests {
         // 5% creation fee (500 bps).
         client.set_fee_config(&admin, &treasury, &500_u32);
 
-        let bond = client.create_bond(&owner, &100_000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &100_000_i128, &86_400_u64);
         // 5% of 100_000 = 5_000 fee, net = 95_000.
         assert_eq!(bond.amount, 95_000);
         assert!(bond.active);
@@ -943,9 +921,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
-
-        let token_admin = StellarAssetClient::new(&e, &token_addr);
+        let (token_addr, token_admin) = register_stellar_asset(&e, &admin);
         let treasury = Address::generate(&e);
         let owner = Address::generate(&e);
         token_admin.set_authorized(&owner, &true);
@@ -954,7 +930,7 @@ mod tests {
         client.initialize(&admin, &token_addr);
         client.set_fee_config(&admin, &treasury, &0_u32);
 
-        let bond = client.create_bond(&owner, &100_000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &100_000_i128, &86_400_u64);
         assert_eq!(bond.amount, 100_000); // No fee deduction.
     }
 
@@ -968,7 +944,7 @@ mod tests {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         // No penalty config set — penalty_bps defaults to 0.
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         client.withdraw_early(&owner);
     }
 
@@ -981,9 +957,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
-
-        let token_admin = StellarAssetClient::new(&e, &token_addr);
+        let (token_addr, token_admin) = register_stellar_asset(&e, &admin);
         let treasury = Address::generate(&e);
         let penalty_treasury = Address::generate(&e);
         let owner = Address::generate(&e);
@@ -995,7 +969,7 @@ mod tests {
         // 10% penalty.
         client.set_penalty_config(&admin, &penalty_treasury, &1_000_u32);
 
-        let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         assert_eq!(bond.penalty_bps, 1_000);
 
         let result = client.withdraw_early(&owner);
@@ -1026,7 +1000,7 @@ mod tests {
     fn test_get_bond_returns_correct_data() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let created = client.create_bond(&owner, &10_000_i128, &(30 * 86_400_u64));
+        let created = create_bond_with_funds(&e, &client, &owner, &10_000_i128, &(30 * 86_400_u64));
         let retrieved = client.get_bond(&owner);
         assert_eq!(retrieved.owner, created.owner);
         assert_eq!(retrieved.amount, created.amount);
@@ -1038,7 +1012,7 @@ mod tests {
     fn bond_stored_in_persistent() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         let key = DataKey::Bond(owner);
         let contract_id = client.address.clone();
         e.as_contract(&contract_id, || {
@@ -1051,7 +1025,7 @@ mod tests {
     fn bond_ttl_extended_on_access() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         let key = DataKey::Bond(owner.clone());
         let contract_id = client.address.clone();
         e.ledger()
@@ -1083,7 +1057,7 @@ mod tests {
                 if first_owner.is_none() {
                     first_owner = Some(owner.clone());
                 }
-                client.create_bond(&owner, &1_i128, &MIN_BOND_DURATION);
+                create_bond_with_funds(&e, &client, &owner, &1_i128, &MIN_BOND_DURATION);
             }
             e.cost_estimate().budget().reset_default();
             client.get_bond(&first_owner.unwrap());
@@ -1102,7 +1076,7 @@ mod tests {
     fn withdrawn_bond_record_is_removed() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &MIN_BOND_DURATION);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &MIN_BOND_DURATION);
         set_timestamp(&e, MIN_BOND_DURATION);
         client.withdraw(&owner);
         let key = DataKey::Bond(owner);
@@ -1125,11 +1099,10 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let (token_addr, token_admin) = register_stellar_asset(&e, &admin);
         let treasury = Address::generate(&e);
         let collector = Address::generate(&e);
 
-        let token_admin = StellarAssetClient::new(&e, &token_addr);
         let owner = Address::generate(&e);
         token_admin.set_authorized(&owner, &true);
         token_admin.mint(&owner, &1_000_000_000_i128);
@@ -1140,7 +1113,7 @@ mod tests {
         client.set_fee_config(&admin, &treasury, &100_u32);
 
         // Create bond: fee = 1% of 100_000 = 1_000.
-        client.create_bond(&owner, &100_000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &100_000_i128, &86_400_u64);
 
         let collected = client.collect_fees(&admin, &collector);
         assert_eq!(collected, 1_000);
@@ -1163,7 +1136,7 @@ mod tests {
     fn test_withdraw_exactly_at_expiry() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, bond.bond_expiry);
         assert!(client.is_matured(&owner));
@@ -1185,7 +1158,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let penalty_treasury = Address::generate(&e);
 
@@ -1194,7 +1167,7 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury, &1_000_u32);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, bond.bond_expiry);
         client.withdraw_early(&owner);
@@ -1210,7 +1183,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let penalty_treasury = Address::generate(&e);
 
@@ -1219,7 +1192,7 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury, &1_000_u32);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, bond.bond_expiry - 1);
         assert!(!client.is_matured(&owner));
@@ -1238,7 +1211,7 @@ mod tests {
     fn test_double_withdraw_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
         client.withdraw(&owner);
@@ -1256,7 +1229,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let penalty_treasury = Address::generate(&e);
 
@@ -1265,7 +1238,7 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury, &1_000_u32);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
         client.withdraw(&owner);
@@ -1279,13 +1252,13 @@ mod tests {
     fn test_rebond_after_withdraw() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
         client.withdraw(&owner);
 
         // Same owner can create a fresh bond.
-        let bond2 = client.create_bond(&owner, &2000_i128, &86_400_u64);
+        let bond2 = create_bond_with_funds(&e, &client, &owner, &2000_i128, &86_400_u64);
         assert!(bond2.active);
         assert_eq!(bond2.amount, 2000);
         assert_eq!(bond2.bond_start, 86_401);
@@ -1302,7 +1275,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let penalty_treasury = Address::generate(&e);
 
@@ -1311,12 +1284,12 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury, &1_000_u32);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, 100);
         client.withdraw_early(&owner);
 
-        let bond2 = client.create_bond(&owner, &5000_i128, &86_400_u64);
+        let bond2 = create_bond_with_funds(&e, &client, &owner, &5000_i128, &86_400_u64);
         assert!(bond2.active);
         assert_eq!(bond2.amount, 5000);
         assert_eq!(bond2.bond_start, 100);
@@ -1386,7 +1359,7 @@ mod tests {
     fn test_amount_one_accepted() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1_i128, &86_400_u64);
         assert_eq!(bond.amount, 1);
         assert!(bond.active);
     }
@@ -1405,14 +1378,14 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
 
         client.initialize(&admin, &token_addr);
         client.set_fee_config(&admin, &treasury, &1_u32);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1_i128, &86_400_u64);
         // 1 * 1 / 10_000 = 0 fee.
         assert_eq!(bond.amount, 1);
     }
@@ -1427,14 +1400,14 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
 
         client.initialize(&admin, &token_addr);
         client.set_fee_config(&admin, &treasury, &1_u32);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &9_999_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &9_999_i128, &86_400_u64);
         // 9_999 * 1 / 10_000 = 0 (floor).
         assert_eq!(bond.amount, 9_999);
     }
@@ -1453,7 +1426,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let penalty_treasury = Address::generate(&e);
 
@@ -1462,7 +1435,7 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury, &1_u32);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1_i128, &86_400_u64);
 
         set_timestamp(&e, 100);
         let result = client.withdraw_early(&owner);
@@ -1485,7 +1458,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let penalty_treasury_a = Address::generate(&e);
         let penalty_treasury_b = Address::generate(&e);
@@ -1495,7 +1468,7 @@ mod tests {
         client.set_penalty_config(&admin, &penalty_treasury_a, &1_000_u32);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
         assert_eq!(bond.penalty_bps, 1_000);
 
         // Admin changes penalty config after bond creation.
@@ -1523,7 +1496,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
         let collector = Address::generate(&e);
 
@@ -1533,8 +1506,8 @@ mod tests {
 
         let owner_a = Address::generate(&e);
         let owner_b = Address::generate(&e);
-        client.create_bond(&owner_a, &100_000_i128, &86_400_u64);
-        client.create_bond(&owner_b, &200_000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner_a, &100_000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner_b, &200_000_i128, &86_400_u64);
 
         // Total fees = 1_000 + 2_000 = 3_000.
         let collected = client.collect_fees(&admin, &collector);
@@ -1610,7 +1583,7 @@ mod tests {
     fn test_get_time_remaining_saturates_far_past_expiry() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &1000_i128, &86_400_u64);
 
         // Advance far past expiry.
         set_timestamp(&e, u64::MAX - 1);
@@ -1628,8 +1601,8 @@ mod tests {
         let owner_a = Address::generate(&e);
         let owner_b = Address::generate(&e);
 
-        client.create_bond(&owner_a, &1000_i128, &86_400_u64);
-        client.create_bond(&owner_b, &2000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner_a, &1000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner_b, &2000_i128, &86_400_u64);
 
         set_timestamp(&e, 86_401);
         client.withdraw(&owner_a);
@@ -1653,14 +1626,14 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         let treasury = Address::generate(&e);
 
         client.initialize(&admin, &token_addr);
         client.set_fee_config(&admin, &treasury, &100_u32);
 
         let owner = Address::generate(&e);
-        let bond = client.create_bond(&owner, &100_000_i128, &86_400_u64);
+        let bond = create_bond_with_funds(&e, &client, &owner, &100_000_i128, &86_400_u64);
         assert_eq!(bond.amount, 99_000); // 1% fee.
 
         // Change fee to 10% — existing bond should be unaffected.
@@ -1688,7 +1661,7 @@ mod tests {
         let client = FixedDurationBondClient::new(&e, &contract_id);
 
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         // set_fee_config: one explicit auth entry for the admin.
@@ -1727,7 +1700,7 @@ mod tests {
         // auth entry for the admin.
         e.mock_all_auths();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &100_000_i128, &86_400_u64);
+        create_bond_with_funds(&e, &client, &owner, &100_000_i128, &86_400_u64);
 
         let collector = Address::generate(&e);
         e.mock_auths(&[MockAuth {
@@ -1781,7 +1754,7 @@ mod tests {
         let contract_id = e.register(FixedDurationBond, ());
         let client = FixedDurationBondClient::new(&e, &contract_id);
         let admin = Address::generate(&e);
-        let token_addr = e.register(MockStellarAsset, ());
+        let token_addr = register_stellar_asset(&e, &admin).0;
         client.initialize(&admin, &token_addr);
 
         assert_eq!(client.get_fee_config(), None);
@@ -1932,6 +1905,7 @@ mod tests {
             client.set_fee_config(&admin, &fee_treasury, &case.fee_bps);
             client.set_penalty_config(&admin, &penalty_treasury, &case.penalty_bps);
 
+            fund_bond_owner(&e, &client, &owner, case.principal);
             let owner_initial = token_client.balance(&owner);
             let penalty_treasury_initial = token_client.balance(&penalty_treasury);
             let fee_collector_initial = token_client.balance(&fee_collector);
@@ -1940,7 +1914,7 @@ mod tests {
             let start_ts: u64 = 1_000_000;
             set_timestamp(&e, start_ts);
 
-            let bond = client.create_bond(&owner, &case.principal, &case.duration);
+            let bond = create_bond_with_funds(&e, &client, &owner, &case.principal, &case.duration);
 
             set_timestamp(&e, start_ts + case.exit_offset);
             client.withdraw_early(&owner);
@@ -2021,10 +1995,11 @@ mod tests {
 
         client.set_penalty_config(&admin, &penalty_treasury, &0_u32);
 
+        fund_bond_owner(&e, &client, &owner, principal);
         let owner_initial = token_client.balance(&owner);
         let start_ts: u64 = 5_000;
         set_timestamp(&e, start_ts);
-        client.create_bond(&owner, &principal, &duration);
+        create_bond_with_funds(&e, &client, &owner, &principal, &duration);
 
         // Last-second early exit with 0 bps penalty must be rejected.
         set_timestamp(&e, start_ts + duration - 1);

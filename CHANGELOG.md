@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Shared ledger and Stellar Asset test fixtures**: Added timestamp, ledger-sequence, and Stellar Asset registration helpers to `testutils`; migrated `fixed_duration_bond` tests to the shared fixtures (closes #1914).
 - **DataKey fingerprint snapshots**: Added pinned XDR fingerprints for every `DataKey` variant in `credence_registry`, `credence_treasury`, `timelock`, `credence_multisig`, `fixed_duration_bond`, and `bounty-escrow` so storage-key changes cannot silently orphan ledger entries (closes #1758).
 - **Dispute-resolution event schema tests**: Pin the topic order and data types for `created`, `resolved`, and `closed`, and verify failed transitions emit no events (closes #1746).
 - **Dispute-resolution pause controls**: Added admin-configured pause administration with signer-threshold proposals; `create_dispute`, `resolve`, and `close` now reject writes while paused, while reads remain available (closes #1747).
