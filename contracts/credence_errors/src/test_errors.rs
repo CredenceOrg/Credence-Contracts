@@ -273,6 +273,7 @@ mod tests {
         assert_eq!(ContractError::TreasuryBeneficiaryMismatch as u32, 610);
         assert_eq!(ContractError::CorridorNotRegistered as u32, 611);
         assert_eq!(ContractError::TokenChangeWithBalance as u32, 612);
+        assert_eq!(ContractError::SignatureNotFound as u32, 613);
     }
 
     #[test]
@@ -517,6 +518,7 @@ mod tests {
             ContractError::TreasuryBeneficiaryMismatch,
             ContractError::CorridorNotRegistered,
             ContractError::TokenChangeWithBalance,
+            ContractError::SignatureNotFound,
         ];
         for v in &treasury_variants {
             assert_eq!(
@@ -1606,6 +1608,7 @@ mod tests {
             ContractError::TreasuryBeneficiaryMismatch => true, // call with the correct treasury address
             ContractError::CorridorNotRegistered => true, // admin registers the corridor, then retry
             ContractError::TokenChangeWithBalance => true, // drain treasury to zero, then retry
+            ContractError::SignatureNotFound => true, // sign before retrying
 
             // Registry pagination: caller can supply a valid cursor.
             ContractError::CursorOutOfRange => true,
@@ -2120,6 +2123,12 @@ mod tests {
     #[test]
     fn test_corridor_not_registered_is_recoverable() {
         assert!(ContractError::CorridorNotRegistered.is_recoverable());
+    }
+
+    /// SignatureNotFound: signer signs the proposal, then retries.
+    #[test]
+    fn test_signature_not_found_is_recoverable() {
+        assert!(ContractError::SignatureNotFound.is_recoverable());
     }
 
     /// DelegationNotExpired: caller waits for the delegation to expire.

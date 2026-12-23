@@ -1130,6 +1130,11 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     TokenChangeWithBalance = 612,
 
+    /// The signer has no active signature to revoke from the proposal.
+    /// Contracts: multisig
+    /// Wire-stable: do not renumber this error code.
+    SignatureNotFound = 613,
+
     // --- Arithmetic (700-799) ---
     /// Integer overflow detected during a checked arithmetic operation.
     /// Replaces: .expect("... overflow")
@@ -1414,7 +1419,8 @@ impl ErrorExt for ContractError {
             | ContractError::SlippageExceeded
             | ContractError::TreasuryBeneficiaryMismatch
             | ContractError::CorridorNotRegistered
-            | ContractError::TokenChangeWithBalance => ErrorCategory::Treasury,
+            | ContractError::TokenChangeWithBalance
+            | ContractError::SignatureNotFound => ErrorCategory::Treasury,
 
             ContractError::Overflow
             | ContractError::Underflow
@@ -1755,6 +1761,7 @@ impl ErrorExt for ContractError {
             ContractError::TokenChangeWithBalance => {
                 "Cannot change accounting token while treasury holds a non-zero balance"
             }
+            ContractError::SignatureNotFound => "Signer has not signed this proposal",
             ContractError::Overflow => "Integer overflow in checked arithmetic",
             ContractError::Underflow => "Integer underflow in checked arithmetic",
             ContractError::DivisionByZero => "Division by a zero denominator",
@@ -2009,7 +2016,8 @@ impl ErrorExt for ContractError {
             | ContractError::ProposalExpired            // create a new proposal
             | ContractError::SlippageExceeded           // retry with looser min_amount_out
             | ContractError::TreasuryBeneficiaryMismatch // call with correct treasury address
-            | ContractError::CorridorNotRegistered => true, // admin registers corridor, then retry
+            | ContractError::CorridorNotRegistered
+            | ContractError::SignatureNotFound => true, // signer may sign before retrying
             ContractError::TokenChangeWithBalance => true, // drain treasury to zero, then retry
 
             // FATAL Treasury: protocol-level failures.
