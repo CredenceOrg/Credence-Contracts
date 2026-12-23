@@ -1,7 +1,7 @@
 //! Boundary tests for the configurable post-expiry revocation grace window.
 
 use super::*;
-use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
 use soroban_sdk::Env;
 
 fn setup() -> (Env, CredenceDelegationClient<'static>, Address) {
@@ -22,7 +22,10 @@ fn grace_zero_preserves_hard_cliff_status_and_unlimited_late_revoke() {
     let expires_at = 100_u64;
 
     // Verify the default grace period is non-zero (standard grace window).
-    assert_eq!(client.get_revocation_grace_period(), DEFAULT_REVOCATION_GRACE_PERIOD);
+    assert_eq!(
+        client.get_revocation_grace_period(),
+        DEFAULT_REVOCATION_GRACE_PERIOD
+    );
 
     // Explicitly set grace to 0 to test the legacy hard-cliff behaviour.
     client.set_revocation_grace_period(&admin, &0_u64);
@@ -206,7 +209,10 @@ fn non_admin_cannot_set_grace_period() {
 fn admin_can_update_and_read_grace_period() {
     let (e, client, admin) = setup();
     let _ = e;
-    assert_eq!(client.get_revocation_grace_period(), DEFAULT_REVOCATION_GRACE_PERIOD);
+    assert_eq!(
+        client.get_revocation_grace_period(),
+        DEFAULT_REVOCATION_GRACE_PERIOD
+    );
     client.set_revocation_grace_period(&admin, &120_u64);
     assert_eq!(client.get_revocation_grace_period(), 120_u64);
     client.set_revocation_grace_period(&admin, &0_u64);
@@ -223,7 +229,10 @@ fn default_grace_window_provides_post_expiry_buffer() {
     // With the default grace window, status is InGrace immediately at
     // expires_at (not Expired), and late revocation is allowed within
     // the default window.
-    assert_eq!(client.get_revocation_grace_period(), DEFAULT_REVOCATION_GRACE_PERIOD);
+    assert_eq!(
+        client.get_revocation_grace_period(),
+        DEFAULT_REVOCATION_GRACE_PERIOD
+    );
 
     client.delegate(
         &owner,
@@ -309,4 +318,95 @@ fn status_transitions_at_each_boundary() {
         client.get_attestation_status(&owner, &delegate),
         AttestationStatus::Expired
     );
+}
+
+// ---------------------------------------------------------------------------
+// MAX_REVOCATION_GRACE_PERIOD bound and grace_period_set event tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn set_grace_period_at_max_accepted() {
+    let (e, client, admin) = setup();
+    let _ = e;
+    // MAX_REVOCATION_GRACE_PERIOD (7 days) must be accepted.
+    client.set_revocation_grace_period(&admin, &MAX_REVOCATION_GRACE_PERIOD);
+    assert_eq!(client.get_revocation_grace_period(), MAX_REVOCATION_GRACE_PERIOD);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #516)")]
+fn set_grace_period_above_max_rejected() {
+    let (e, client, admin) = setup();
+    let _ = e;
+    // MAX_REVOCATION_GRACE_PERIOD + 1 must be rejected with ParameterOutOfBounds.
+    client.set_revocation_grace_period(&admin, &(MAX_REVOCATION_GRACE_PERIOD + 1));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #516)")]
+fn set_grace_period_u64_max_rejected() {
+    let (e, client, admin) = setup();
+    let _ = e;
+    // u64::MAX must be rejected — it would make every delegation stay InGrace forever.
+    client.set_revocation_grace_period(&admin, &u64::MAX);
+}
+
+#[test]
+fn set_grace_period_emits_event_with_old_and_new() {
+    let (e, client, admin) = setup();
+
+    // Start from the default, then change to 60 s.
+    let old = DEFAULT_REVOCATION_GRACE_PERIOD;
+    let new = 60_u64;
+    client.set_revocation_grace_period(&admin, &new);
+
+    // The last event must be `grace_period_set` carrying (old, new).
+    let events = e.events().all();
+    assert!(!events.is_empty(), "expected at least one event");
+    let (_, topics, data) = events.last().unwrap();
+
+    // Topics: (Symbol("grace_period_set"), admin_address)
+    let topic_sym: soroban_sdk::Symbol = topics.get(0).unwrap();
+    assert_eq!(topic_sym, soroban_sdk::Symbol::new(&e, "grace_period_set"));
+
+    // Data: (old_grace, new_grace)
+    let (emitted_old, emitted_new): (u64, u64) =
+        soroban_sdk::FromVal::from_val(&e, &data);
+    assert_eq!(emitted_old, old);
+    assert_eq!(emitted_new, new);
+}
+
+#[test]
+fn set_grace_period_event_tracks_successive_changes() {
+    let (e, client, admin) = setup();
+
+    // First change: default → 120 s.
+    client.set_revocation_grace_period(&admin, &120_u64);
+    // Second change: 120 → 0.
+    client.set_revocation_grace_period(&admin, &0_u64);
+
+    let events = e.events().all();
+    let grace_sym = soroban_sdk::Symbol::new(&e, "grace_period_set");
+
+    let grace_events: std::vec::Vec<_> = events
+        .iter()
+        .filter(|(_, topics, _)| {
+            topics
+                .get(0)
+                .map(|s: soroban_sdk::Symbol| s == grace_sym)
+                .unwrap_or(false)
+        })
+        .collect();
+
+    assert_eq!(grace_events.len(), 2);
+
+    let (_, _, data1) = &grace_events[0];
+    let (old1, new1): (u64, u64) = soroban_sdk::FromVal::from_val(&e, data1);
+    assert_eq!(old1, DEFAULT_REVOCATION_GRACE_PERIOD);
+    assert_eq!(new1, 120_u64);
+
+    let (_, _, data2) = &grace_events[1];
+    let (old2, new2): (u64, u64) = soroban_sdk::FromVal::from_val(&e, data2);
+    assert_eq!(old2, 120_u64);
+    assert_eq!(new2, 0_u64);
 }

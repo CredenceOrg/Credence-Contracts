@@ -1,4 +1,5 @@
 use crate::*;
+use credence_errors::ContractError;
 use soroban_sdk::{Address, Env, Symbol};
 
 mod pausable_tests {
@@ -7,7 +8,7 @@ mod pausable_tests {
 
     fn setup() -> (Env, CredenceRegistryClient<'static>, Address) {
         let e = Env::default();
-        let contract_id = e.register_contract(None, CredenceRegistry);
+        let contract_id = e.register(CredenceRegistry, ());
         let client = CredenceRegistryClient::new(&e, &contract_id);
         let admin = Address::generate(&e);
         e.mock_all_auths();
@@ -227,6 +228,41 @@ mod pausable_tests {
             result.is_err(),
             "pause threshold updates must be disabled while paused"
         );
+    }
+
+    #[test]
+    fn test_set_bond_code_hash_is_rejected_while_paused() {
+        let (e, client, admin) = setup();
+
+        let hash = soroban_sdk::Bytes::from_array(&e, &[7u8; 32]);
+        client.set_bond_code_hash(&hash);
+
+        client.pause(&admin);
+        assert!(client.is_paused());
+
+        // Rotation is a state mutation, so it is blocked like every other
+        // admin write while the registry is paused (issue #1945).
+        let rotated = soroban_sdk::Bytes::from_array(&e, &[8u8; 32]);
+        let err = client
+            .try_set_bond_code_hash(&rotated)
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(
+            err,
+            soroban_sdk::Error::from_contract_error(ContractError::ContractPaused as u32)
+        );
+
+        // Reads still work and the pinned reference survived the pause intact.
+        assert_eq!(
+            client.get_bond_code_hash(),
+            hash,
+            "a rejected rotation must leave the pinned hash unchanged"
+        );
+
+        // Recovery: the same rotation succeeds once the registry is live again.
+        client.unpause(&admin);
+        client.set_bond_code_hash(&rotated);
+        assert_eq!(client.get_bond_code_hash(), rotated);
     }
 
     #[test]

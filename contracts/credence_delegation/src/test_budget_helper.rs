@@ -135,19 +135,19 @@ pub fn assert_budget_under(e: &Env, ceiling: BudgetCeiling) {
     if cpu > ceiling.cpu_max {
         std::panic!(
             "budget ceiling EXCEEDED for CPU instructions: \
-             actual={cpu} ceiling={max} excess={excess}",
-            cpu = cpu,
-            max = ceiling.cpu_max,
-            excess = cpu - ceiling.cpu_max,
+             actual={} ceiling={} excess={}",
+            cpu,
+            ceiling.cpu_max,
+            cpu - ceiling.cpu_max,
         );
     }
     if mem > ceiling.mem_max {
         std::panic!(
             "budget ceiling EXCEEDED for memory bytes: \
-             actual={mem} ceiling={max} excess={excess}",
-            mem = mem,
-            max = ceiling.mem_max,
-            excess = mem - ceiling.mem_max,
+             actual={} ceiling={} excess={}",
+            mem,
+            ceiling.mem_max,
+            mem - ceiling.mem_max,
         );
     }
 }

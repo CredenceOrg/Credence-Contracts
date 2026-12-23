@@ -197,6 +197,7 @@ fn test_consecutive_topups_allow_slash_after_last_advance() {
 /// Same-ledger record followed by immediate guard call must panic with
 /// `ContractError::SameLedgerSlashBlocked`.
 #[test]
+#[should_panic(expected = "Error(Contract, #242)")]
 fn test_blocked_message_matches_public_constant() {
     let e = Env::default();
     let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);

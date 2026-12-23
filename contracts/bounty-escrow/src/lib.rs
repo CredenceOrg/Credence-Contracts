@@ -7,10 +7,16 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, panic_with_error, token, Address, Env, Symbol, Vec,
 };
 
+pub mod pausable;
+
 const DAY_IN_LEDGERS: u32 = 17_280;
 const PERSISTENT_TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
 const MAX_SCAN_LIMIT: u32 = 200;
+
+fn effective_limit(limit: u32) -> u32 {
+    limit.min(MAX_SCAN_LIMIT)
+}
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +47,16 @@ pub enum DataKey {
     NextId,
     EscrowIndex,
     Escrow(u64),
+    // pause‑governance keys (mirrored from credence_registry)
+    Paused,
+    PauseSigner(Address),
+    PauseSignerCount,
+    PauseThreshold,
+    PauseProposalCounter,
+    PauseProposal(u32),
+    PauseApproval(u32, Address),
+    PauseApprovalCount(u32),
+    PendingAdmin,
 }
 
 #[contracttype]
@@ -73,9 +89,11 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
         .unwrap_or(Vec::new(&env));
     let mut results = Vec::new(&env);
     let mut count = 0u32;
+    let capped_limit = effective_limit(limit);
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
+    let mut i = start.min(len);
+    while i < scan_end && count < capped_limit {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -105,9 +123,11 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
     let deadline = now.saturating_add(window_seconds);
     let mut results = Vec::new(&env);
     let mut count = 0u32;
+    let capped_limit = effective_limit(limit);
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
+    let mut i = start.min(len);
+    while i < scan_end && count < capped_limit {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -138,7 +158,8 @@ pub fn get_depositor_stats(env: Env, depositor: Address, start: u32, limit: u32)
     let mut total_remaining: i128 = 0;
     let mut active_count: u32 = 0;
     let len = index.len();
-    let end = start.saturating_add(limit).min(len);
+    let capped_limit = effective_limit(limit);
+    let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
     while i < end {
         let bounty_id = index.get(i).unwrap();
@@ -174,7 +195,7 @@ pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> Aggreg
     let mut total_value_locked: i128 = 0;
     let mut total_original_amount: i128 = 0;
     let mut active_count: u32 = 0;
-    let capped_limit = limit.min(MAX_SCAN_LIMIT);
+    let capped_limit = effective_limit(limit);
     let len = index.len();
     let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
@@ -233,6 +254,16 @@ impl BountyEscrow {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::NextId, &1u64);
+        env.storage().instance().set(&DataKey::Paused, &false);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseSignerCount, &0_u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseThreshold, &0_u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseProposalCounter, &0_u32);
     }
 
     pub fn lock(
@@ -242,6 +273,7 @@ impl BountyEscrow {
         amount: i128,
         expires_at: u64,
     ) -> u64 {
+        pausable::require_not_paused(&env);
         depositor.require_auth();
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
@@ -302,6 +334,7 @@ impl BountyEscrow {
     /// Pays the full remaining balance to the beneficiary. `caller` must be the
     /// escrow's depositor or the contract admin and must authorize the call.
     pub fn release(env: Env, caller: Address, id: u64) {
+        pausable::require_not_paused(&env);
         caller.require_auth();
         let key = DataKey::Escrow(id);
         let mut escrow = load_escrow(&env, &key);
@@ -338,6 +371,7 @@ impl BountyEscrow {
     /// Returns `amount` to the depositor once the escrow has expired. Leaves the
     /// escrow `PartiallyRefunded` until the remaining balance reaches zero.
     pub fn refund(env: Env, id: u64, amount: i128) {
+        // Refund stays available during pauses so depositors can recover expired funds.
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
         }
@@ -376,13 +410,24 @@ impl BountyEscrow {
     }
 
     pub fn get_escrow(env: Env, id: u64) -> Option<Escrow> {
-        env.storage().persistent().get(&DataKey::Escrow(id))
+        let key = DataKey::Escrow(id);
+        let escrow: Option<Escrow> = env.storage().persistent().get(&key);
+        // Refresh the TTL on read so monitoring/indexer polling keeps live
+        // records from expiring.
+        if escrow.is_some() {
+            bump_persistent(&env, &key);
+        }
+        escrow
     }
 
+    /// Returns up to `limit` matching bounty IDs, with `limit` capped at
+    /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u32) -> Vec<u64> {
         get_high_value_bounties(env, min_amount, start, limit)
     }
 
+    /// Returns up to `limit` expiring bounty IDs, with `limit` capped at
+    /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn query_expiring_bounties(
         env: Env,
         window_seconds: u64,
@@ -392,6 +437,8 @@ impl BountyEscrow {
         query_expiring_bounties(env, window_seconds, start, limit)
     }
 
+    /// Aggregates depositor stats over up to `limit` index entries, with
+    /// `limit` capped at `MAX_SCAN_LIMIT` (200).
     pub fn get_depositor_stats(
         env: Env,
         depositor: Address,
@@ -401,10 +448,118 @@ impl BountyEscrow {
         get_depositor_stats(env, depositor, start, limit)
     }
 
+    /// Aggregates stats over up to `limit` index entries, with `limit` capped
+    /// at `MAX_SCAN_LIMIT` (200).
     pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> AggregateStats {
         get_aggregate_stats_full_scan(env, start, limit)
     }
+
+    pub fn get_admin(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized))
+    }
+
+    pub fn pause(e: Env, caller: Address) -> Option<u32> {
+        pausable::pause(&e, &caller)
+    }
+    pub fn unpause(e: Env, caller: Address) -> Option<u32> {
+        pausable::unpause(&e, &caller)
+    }
+    pub fn is_paused(e: Env) -> bool {
+        pausable::is_paused(&e)
+    }
+    pub fn get_pause_state(e: Env) -> pausable::PauseState {
+        pausable::get_pause_state(&e)
+    }
+    pub fn set_pause_signer(e: Env, admin: Address, signer: Address, enabled: bool) {
+        pausable::set_pause_signer(&e, &admin, &signer, enabled)
+    }
+    pub fn set_pause_threshold(e: Env, admin: Address, threshold: u32) {
+        pausable::set_pause_threshold(&e, &admin, threshold)
+    }
+    pub fn approve_pause_proposal(e: Env, signer: Address, proposal_id: u32) {
+        pausable::approve_pause_proposal(&e, &signer, proposal_id)
+    }
+    pub fn execute_pause_proposal(e: Env, proposal_id: u32) {
+        pausable::execute_pause_proposal(&e, proposal_id)
+    }
+
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    pub fn propose_admin(env: Env, new_admin: Address) {
+        let current_admin = Self::get_admin(env.clone());
+        current_admin.require_auth();
+
+        if new_admin == current_admin {
+            panic_with_error!(&env, ContractError::AdminUnchanged);
+        }
+        if new_admin == env.current_contract_address() {
+            panic_with_error!(&env, ContractError::InvalidAdminAddress);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_proposed"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    pub fn accept_admin(env: Env) {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NoPendingAdmin));
+        pending.require_auth();
+
+        let current_admin = Self::get_admin(env.clone());
+
+        env.storage().instance().set(&DataKey::Admin, &pending);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_transferred"),),
+            (current_admin, pending),
+        );
+    }
+
+    pub fn cancel_admin_proposal(env: Env) {
+        let current_admin = Self::get_admin(env.clone());
+        current_admin.require_auth();
+
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NoPendingAdmin));
+
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_proposal_cancelled"),),
+            (current_admin, pending),
+        );
+    }
 }
+
+#[cfg(test)]
+mod test_events_schema;
+
+#[cfg(test)]
+mod test_ttl;
+
+#[cfg(test)]
+mod test_admin;
+
+#[cfg(test)]
+mod test_pausable;
 
 #[cfg(test)]
 mod tests {
@@ -634,5 +789,307 @@ mod tests {
         assert_eq!(first.total_deposited + second.total_deposited, 25_000);
         assert_eq!(first.total_remaining + second.total_remaining, 25_000);
         assert_eq!(first.active_count + second.active_count, 250);
+    }
+
+    #[test]
+    fn pagination_start_at_or_after_end() {
+        let f = setup();
+        let _id1 = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+        let _id2 = f.client.lock(&f.depositor, &f.beneficiary, &2_000, &2_000);
+
+        // len is 2. Test start == len (at the end)
+        assert_eq!(f.client.get_high_value_bounties(&0, &2, &10), vec![&f.env]);
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &2, &10),
+            vec![&f.env]
+        );
+        let dep_stats_at_end = f.client.get_depositor_stats(&f.depositor, &2, &10);
+        assert_eq!(dep_stats_at_end.active_count, 0);
+        assert_eq!(dep_stats_at_end.total_deposited, 0);
+        assert_eq!(dep_stats_at_end.total_remaining, 0);
+        let agg_stats_at_end = f.client.get_aggregate_stats_full_scan(&2, &10);
+        assert_eq!(agg_stats_at_end.active_count, 0);
+        assert_eq!(agg_stats_at_end.total_original_amount, 0);
+        assert_eq!(agg_stats_at_end.total_value_locked, 0);
+
+        // Test start > len (after the end)
+        assert_eq!(f.client.get_high_value_bounties(&0, &5, &10), vec![&f.env]);
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &5, &10),
+            vec![&f.env]
+        );
+        let dep_stats_after = f.client.get_depositor_stats(&f.depositor, &5, &10);
+        assert_eq!(dep_stats_after.active_count, 0);
+        assert_eq!(dep_stats_after.total_deposited, 0);
+        assert_eq!(dep_stats_after.total_remaining, 0);
+        let agg_stats_after = f.client.get_aggregate_stats_full_scan(&5, &10);
+        assert_eq!(agg_stats_after.active_count, 0);
+        assert_eq!(agg_stats_after.total_original_amount, 0);
+        assert_eq!(agg_stats_after.total_value_locked, 0);
+    }
+
+    #[test]
+    fn pagination_limit_zero() {
+        let f = setup();
+        let _id1 = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+        let _id2 = f.client.lock(&f.depositor, &f.beneficiary, &2_000, &2_000);
+
+        // limit = 0 from start = 0
+        assert_eq!(f.client.get_high_value_bounties(&0, &0, &0), vec![&f.env]);
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &0, &0),
+            vec![&f.env]
+        );
+        let dep_stats = f.client.get_depositor_stats(&f.depositor, &0, &0);
+        assert_eq!(dep_stats.active_count, 0);
+        assert_eq!(dep_stats.total_deposited, 0);
+        assert_eq!(dep_stats.total_remaining, 0);
+        let agg_stats = f.client.get_aggregate_stats_full_scan(&0, &0);
+        assert_eq!(agg_stats.active_count, 0);
+        assert_eq!(agg_stats.total_original_amount, 0);
+        assert_eq!(agg_stats.total_value_locked, 0);
+
+        // limit = 0 from non-zero start
+        assert_eq!(f.client.get_high_value_bounties(&0, &1, &0), vec![&f.env]);
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &1, &0),
+            vec![&f.env]
+        );
+        let dep_stats_mid = f.client.get_depositor_stats(&f.depositor, &1, &0);
+        assert_eq!(dep_stats_mid.active_count, 0);
+        assert_eq!(dep_stats_mid.total_deposited, 0);
+        assert_eq!(dep_stats_mid.total_remaining, 0);
+        let agg_stats_mid = f.client.get_aggregate_stats_full_scan(&1, &0);
+        assert_eq!(agg_stats_mid.active_count, 0);
+        assert_eq!(agg_stats_mid.total_original_amount, 0);
+        assert_eq!(agg_stats_mid.total_value_locked, 0);
+    }
+
+    #[test]
+    fn pagination_limit_larger_than_cap() {
+        let f = setup();
+        for _ in 0..250 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        // MAX_SCAN_LIMIT is 200. Passing limit = 250 must be capped at 200.
+        f.env.cost_estimate().budget().reset_default();
+        let agg = f.client.get_aggregate_stats_full_scan(&0, &250);
+        assert_eq!(agg.active_count, 200);
+        assert_eq!(agg.total_original_amount, 20_000);
+        assert_eq!(agg.total_value_locked, 20_000);
+
+        // Passing limit larger than total count and cap (e.g. u32::MAX)
+        f.env.cost_estimate().budget().reset_default();
+        let agg_max = f.client.get_aggregate_stats_full_scan(&0, &u32::MAX);
+        assert_eq!(agg_max.active_count, 200);
+        assert_eq!(agg_max.total_original_amount, 20_000);
+        assert_eq!(agg_max.total_value_locked, 20_000);
+    }
+
+    #[test]
+    fn pagination_u32_max_capped_on_all_views() {
+        let f = setup();
+        for _ in 0..250 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&0, &0, &u32::MAX).len(),
+            200
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &0, &u32::MAX)
+                .len(),
+            200
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        let stats = f.client.get_depositor_stats(&f.depositor, &0, &u32::MAX);
+        assert_eq!(stats.active_count, 200);
+        assert_eq!(stats.total_deposited, 20_000);
+        assert_eq!(stats.total_remaining, 20_000);
+    }
+
+    #[test]
+    fn pagination_sparse_filters_stop_after_max_scan() {
+        let f = setup();
+        for _ in 0..200 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &9_000);
+        }
+        for _ in 0..50 {
+            f.client.lock(&f.depositor, &f.beneficiary, &1_000, &3_000);
+        }
+
+        // Matching entries exist only after the first MAX_SCAN_LIMIT slots.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&1_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+
+        // The same data is still reachable by starting at the next slot.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .get_high_value_bounties(&1_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
+    }
+
+    #[test]
+    fn pagination_exact_multiple_page_sizes() {
+        let f = setup();
+        let id1 = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+        let id2 = f.client.lock(&f.depositor, &f.beneficiary, &2_000, &2_000);
+        let id3 = f.client.lock(&f.depositor, &f.beneficiary, &3_000, &2_000);
+        let id4 = f.client.lock(&f.depositor, &f.beneficiary, &4_000, &2_000);
+
+        // 4 items with page size = 2 (exact multiple: 2 pages of 2 items)
+        let page1 = f.client.get_high_value_bounties(&0, &0, &2);
+        let page2 = f.client.get_high_value_bounties(&0, &2, &2);
+        let page3 = f.client.get_high_value_bounties(&0, &4, &2);
+
+        assert_eq!(page1, vec![&f.env, id1, id2]);
+        assert_eq!(page2, vec![&f.env, id3, id4]);
+        assert_eq!(page3, vec![&f.env]);
+
+        let exp1 = f.client.query_expiring_bounties(&5_000, &0, &2);
+        let exp2 = f.client.query_expiring_bounties(&5_000, &2, &2);
+        let exp3 = f.client.query_expiring_bounties(&5_000, &4, &2);
+
+        assert_eq!(exp1, vec![&f.env, id1, id2]);
+        assert_eq!(exp2, vec![&f.env, id3, id4]);
+        assert_eq!(exp3, vec![&f.env]);
+
+        let dep1 = f.client.get_depositor_stats(&f.depositor, &0, &2);
+        let dep2 = f.client.get_depositor_stats(&f.depositor, &2, &2);
+        let dep3 = f.client.get_depositor_stats(&f.depositor, &4, &2);
+
+        assert_eq!(dep1.active_count, 2);
+        assert_eq!(dep1.total_deposited, 3_000);
+        assert_eq!(dep2.active_count, 2);
+        assert_eq!(dep2.total_deposited, 7_000);
+        assert_eq!(dep3.active_count, 0);
+        assert_eq!(dep3.total_deposited, 0);
+
+        let agg1 = f.client.get_aggregate_stats_full_scan(&0, &2);
+        let agg2 = f.client.get_aggregate_stats_full_scan(&2, &2);
+        let agg3 = f.client.get_aggregate_stats_full_scan(&4, &2);
+
+        assert_eq!(agg1.active_count, 2);
+        assert_eq!(agg1.total_original_amount, 3_000);
+        assert_eq!(agg2.active_count, 2);
+        assert_eq!(agg2.total_original_amount, 7_000);
+        assert_eq!(agg3.active_count, 0);
+        assert_eq!(agg3.total_original_amount, 0);
+    }
+
+    #[test]
+    fn pagination_stats_accumulation_across_pages() {
+        let f = setup();
+        let other_depositor = Address::generate(&f.env);
+        token::StellarAssetClient::new(&f.env, &f.token.address).mint(&other_depositor, &50_000);
+
+        // Escrow 1: Depositor, 1000, Locked
+        let _id1 = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+        // Escrow 2: Depositor, 2000, PartiallyRefunded (refund 500 -> remaining 1500)
+        let id2 = f.client.lock(&f.depositor, &f.beneficiary, &2_000, &2_000);
+        // Escrow 3: Depositor, 3000, Released (inactive)
+        let id3 = f.client.lock(&f.depositor, &f.beneficiary, &3_000, &2_000);
+        // Escrow 4: Depositor, 4000, Refunded (inactive)
+        let id4 = f.client.lock(&f.depositor, &f.beneficiary, &4_000, &2_000);
+        // Escrow 5: Other depositor, 5000, Locked
+        let _id5 = f
+            .client
+            .lock(&other_depositor, &f.beneficiary, &5_000, &2_000);
+        // Escrow 6: Depositor, 6000, Locked
+        let _id6 = f.client.lock(&f.depositor, &f.beneficiary, &6_000, &2_000);
+
+        // Set up statuses
+        f.client.release(&f.depositor, &id3);
+        f.env.ledger().with_mut(|li| li.timestamp = 2_000);
+        f.client.refund(&id2, &500);
+        f.client.refund(&id4, &4_000);
+
+        // Total 6 escrows, page size = 2 (3 pages total)
+        let mut agg_tvl = 0i128;
+        let mut agg_orig = 0i128;
+        let mut agg_active = 0u32;
+
+        let mut dep_deposited = 0i128;
+        let mut dep_remaining = 0i128;
+        let mut dep_active = 0u32;
+
+        for page in 0..3 {
+            let start = page * 2;
+            let agg = f.client.get_aggregate_stats_full_scan(&start, &2);
+            agg_tvl += agg.total_value_locked;
+            agg_orig += agg.total_original_amount;
+            agg_active += agg.active_count;
+
+            let dep = f.client.get_depositor_stats(&f.depositor, &start, &2);
+            dep_deposited += dep.total_deposited;
+            dep_remaining += dep.total_remaining;
+            dep_active += dep.active_count;
+        }
+
+        // Expected aggregate:
+        // Active: id1 (1000/1000), id2 (2000/1500), id5 (5000/5000), id6 (6000/6000)
+        // Original: 1000 + 2000 + 5000 + 6000 = 14000
+        // Locked: 1000 + 1500 + 5000 + 6000 = 13500
+        // Count: 4
+        assert_eq!(agg_active, 4);
+        assert_eq!(agg_orig, 14_000);
+        assert_eq!(agg_tvl, 13_500);
+
+        // Expected depositor:
+        // Active for f.depositor: id1 (1000/1000), id2 (2000/1500), id6 (6000/6000)
+        // Deposited: 1000 + 2000 + 6000 = 9000
+        // Remaining: 1000 + 1500 + 6000 = 8500
+        // Count: 3
+        assert_eq!(dep_active, 3);
+        assert_eq!(dep_deposited, 9_000);
+        assert_eq!(dep_remaining, 8_500);
+
+        // Also test accumulating aggregate stats for 250 items across MAX_SCAN_LIMIT boundaries
+        let f2 = setup();
+        for _ in 0..250 {
+            f2.client.lock(&f2.depositor, &f2.beneficiary, &100, &2_000);
+        }
+        f2.env.cost_estimate().budget().reset_default();
+        let agg_page1 = f2.client.get_aggregate_stats_full_scan(&0, &200);
+        f2.env.cost_estimate().budget().reset_default();
+        let agg_page2 = f2.client.get_aggregate_stats_full_scan(&200, &200);
+
+        assert_eq!(agg_page1.active_count, 200);
+        assert_eq!(agg_page2.active_count, 50);
+        assert_eq!(
+            agg_page1.total_original_amount + agg_page2.total_original_amount,
+            25_000
+        );
+        assert_eq!(
+            agg_page1.total_value_locked + agg_page2.total_value_locked,
+            25_000
+        );
+        assert_eq!(agg_page1.active_count + agg_page2.active_count, 250);
     }
 }

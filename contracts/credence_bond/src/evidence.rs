@@ -6,12 +6,10 @@
 ///
 /// ## Key Features
 /// - `**IPFS/Hash Storage**`: Store content-addressed evidence references
-/// - `**Slash Request Linking**`
-: Evidence tied to specific slash proposals
+/// - `**Slash Request Linking**`: Evidence tied to specific slash proposals
 /// - `**Tamper Prevention**`: Immutable evidence once submitted
 /// - `**Multiple Evidence**`: Support for multiple evidence items per proposal
-/// - `**Event Emission**`
-: Track all evidence submissions
+/// - `**Event Emission**`: Track all evidence submissions
 /// - `**Query Support**`: Retrieve evidence by proposal or hash
 ///
 /// ## Security Considerations
@@ -61,19 +59,23 @@ pub const MAX_HASH_LEN: u32 = 128;
 /// Maximum allowed length for an evidence description (bytes).
 pub const MAX_DESCRIPTION_LEN: u32 = 500;
 
-/// Storage keys for evidence module
+/// Storage key helpers — these delegate to the global DataKey enum in lib.rs
+#[inline]
 fn key_evidence_counter() -> crate::DataKey {
     crate::DataKey::EvidenceCounter
 }
 
+#[inline]
 fn key_evidence(evidence_id: u64) -> crate::DataKey {
     crate::DataKey::Evidence(evidence_id)
 }
 
+#[inline]
 fn key_proposal_evidence(proposal_id: u64) -> crate::DataKey {
     crate::DataKey::ProposalEvidence(proposal_id)
 }
 
+#[inline]
 fn key_hash_exists(hash: &String) -> crate::DataKey {
     crate::DataKey::HashExists(hash.clone())
 }

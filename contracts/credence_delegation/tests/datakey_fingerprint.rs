@@ -20,9 +20,10 @@ use soroban_sdk::xdr::{FromXdr, ToXdr};
 use soroban_sdk::{Address, Bytes, Env};
 
 fn hex(bytes: &Bytes) -> String {
+    use std::fmt::Write as _;
     let mut s = String::with_capacity(bytes.len() as usize * 2);
     for byte in bytes.iter() {
-        s.push_str(&format!("{byte:02x}"));
+        let _ = write!(s, "{byte:02x}");
     }
     s
 }
@@ -57,6 +58,15 @@ fn fingerprints(env: &Env) -> Vec<(&'static str, String)> {
         ("Nonce", fp(DataKey::Nonce(a.clone()))),
         ("Verifier", fp(DataKey::Verifier(0))),
         ("RevocationGracePeriod", fp(DataKey::RevocationGracePeriod)),
+        (
+            "OwnerDelegationCount",
+            fp(DataKey::OwnerDelegationCount(a.clone())),
+        ),
+        (
+            "OwnerDelegationAt",
+            fp(DataKey::OwnerDelegationAt(a.clone(), 0)),
+        ),
+        ("PendingAdmin", fp(DataKey::PendingAdmin)),
     ]
 }
 
@@ -88,6 +98,9 @@ Delegation = 0000001000000001000000040000000f0000000a44656c65676174696f6e0000000
 Nonce = 0000001000000001000000020000000f000000054e6f6e636500000000000012000000010000000000000000000000000000000000000000000000000000000000000001
 Verifier = 0000001000000001000000020000000f0000000856657269666965720000000300000000
 RevocationGracePeriod = 0000001000000001000000010000000f000000155265766f636174696f6e4772616365506572696f64000000
+OwnerDelegationCount = 00000010000000020000000f000000144f776e657244656c65676174696f6e436f756e7400000012000000010000000000000000000000000000000000000000000000000000000000000001
+OwnerDelegationAt = 00000010000000030000000f000000114f776e657244656c65676174696f6e4174000000000000120000000100000000000000000000000000000000000000000000000000000000000000010000000300000000
+PendingAdmin = 0000001000000001000000010000000f0000000c50656e64696e6741646d696e
 ";
 
 #[test]

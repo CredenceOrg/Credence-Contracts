@@ -5,10 +5,11 @@ use super::*;
 use soroban_sdk::{
     contract, contractimpl,
     testutils::{Address as _, Ledger},
-    Address, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
 
-// ── mock target contract ─────────────────────────────────────────────────
+// ?? mock target contract ?????????????????????????????????????????????????
 
 #[contract]
 pub struct MockTarget;
@@ -100,15 +101,23 @@ fn empty_args(env: &Env) -> Vec<Val> {
     Vec::new(env)
 }
 
-// ── acceptance criteria ──────────────────────────────────────────────────
+// ?? acceptance criteria ??????????????????????????????????????????????????
 
 #[test]
 fn call_bound_op_invokes_target() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[1; 32]);
 
-    let op_id = client.queue_call(&admin, &target.address, &func, &args, &min_delay_seconds());
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
     let op = client.get_operation(&op_id).unwrap();
 
     // The queued call is inspectable and bound to the operation.
@@ -137,8 +146,16 @@ fn call_bound_op_not_before_eta() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[2; 32]);
 
-    let op_id = client.queue_call(&admin, &target.address, &func, &args, &min_delay_seconds());
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
     let op = client.get_operation(&op_id).unwrap();
 
     env.ledger().with_mut(|li| li.timestamp = op.eta - 1);
@@ -159,8 +176,16 @@ fn call_bound_op_executes_once() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[3; 32]);
 
-    let op_id = client.queue_call(&admin, &target.address, &func, &args, &min_delay_seconds());
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
     let op = client.get_operation(&op_id).unwrap();
 
     env.ledger().with_mut(|li| li.timestamp = op.eta);
@@ -179,8 +204,16 @@ fn failing_target_reverts_status() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "panic_call");
     let args = empty_args(&env);
+    let salt = BytesN::from_array(&env, &[4; 32]);
 
-    let op_id = client.queue_call(&admin, &target.address, &func, &args, &min_delay_seconds());
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
     let op = client.get_operation(&op_id).unwrap();
 
     env.ledger().with_mut(|li| li.timestamp = op.eta);
@@ -233,13 +266,128 @@ fn hash_binds_all_fields() {
     assert_eq!(base, client.hash_call(&target.address, &func, &args, &salt));
 }
 
+// ?? hash pre-image pinning (#1963) ???????????????????????????????????????
+
+/// Builds the documented pre-image by hand:
+/// `xdr(network_id) || xdr(timelock_address) || xdr(target) || xdr(func) || xdr(args) || xdr(salt)`.
+fn manual_preimage(
+    env: &Env,
+    timelock: &Address,
+    target: &Address,
+    func: &Symbol,
+    args: &Vec<Val>,
+    salt: &BytesN<32>,
+) -> Bytes {
+    let mut preimage = Bytes::new(env);
+    preimage.append(&env.ledger().network_id().to_xdr(env));
+    preimage.append(&timelock.to_xdr(env));
+    preimage.append(&target.to_xdr(env));
+    preimage.append(&func.to_xdr(env));
+    preimage.append(&args.to_xdr(env));
+    preimage.append(&salt.to_xdr(env));
+    preimage
+}
+
+/// `hash_call` is exactly `sha256` over the documented pre-image, which
+/// starts with the network id.
+#[test]
+fn hash_call_matches_manual_network_bound_preimage() {
+    let (env, client, _admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[11; 32]);
+
+    let expected: BytesN<32> = env
+        .crypto()
+        .sha256(&manual_preimage(
+            &env,
+            &client.address,
+            &target.address,
+            &func,
+            &args,
+            &salt,
+        ))
+        .to_bytes();
+
+    assert_eq!(
+        client.hash_call(&target.address, &func, &args, &salt),
+        expected,
+        "hash_call must equal sha256 of the network-id-bound pre-image"
+    );
+
+    // The same bytes hashed WITHOUT the leading network id must differ,
+    // pinning that the network id genuinely participates in the pre-image.
+    let mut without_network = Bytes::new(&env);
+    without_network.append(&client.address.to_xdr(&env));
+    without_network.append(&target.address.to_xdr(&env));
+    without_network.append(&func.to_xdr(&env));
+    without_network.append(&args.to_xdr(&env));
+    without_network.append(&salt.to_xdr(&env));
+    let legacy: BytesN<32> = env.crypto().sha256(&without_network).to_bytes();
+
+    assert_ne!(
+        client.hash_call(&target.address, &func, &args, &salt),
+        legacy,
+        "the network id must change the hash"
+    );
+}
+
+/// `hash_call` delegates to the same pre-image helper the queue path uses.
+#[test]
+fn hash_call_delegates_to_compute_call_hash() {
+    let (env, client, _admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 9);
+    let salt = BytesN::from_array(&env, &[12; 32]);
+
+    assert_eq!(
+        client.hash_call(&target.address, &func, &args, &salt),
+        compute_call_hash(&env, &target.address, &func, &args, &salt),
+        "hash_call and the queue path must share one pre-image helper"
+    );
+}
+
+/// The `op_hash` stored on a queued call-bound operation is exactly
+/// `hash_call(target, func, args, salt)` for the same network.
+#[test]
+fn queued_op_hash_equals_hash_call() {
+    let (env, client, admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[13; 32]);
+
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
+    let op = client.get_operation(&op_id).unwrap();
+
+    assert_eq!(
+        op.op_hash,
+        client.hash_call(&target.address, &func, &args, &salt),
+        "the queued operation's stored hash must equal hash_call"
+    );
+}
+
 #[test]
 fn cancelled_call_never_runs() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[5; 32]);
 
-    let op_id = client.queue_call(&admin, &target.address, &func, &args, &min_delay_seconds());
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
     let op = client.get_operation(&op_id).unwrap();
 
     client.cancel_operation(&admin, &op_id);
@@ -253,7 +401,7 @@ fn cancelled_call_never_runs() {
     assert!(!client.is_operation_executed(&op.op_hash));
 }
 
-// ── supporting behaviour ─────────────────────────────────────────────────
+// ?? supporting behaviour ?????????????????????????????????????????????????
 
 #[test]
 fn queue_call_requires_admin() {
@@ -261,12 +409,14 @@ fn queue_call_requires_admin() {
     let stranger = Address::generate(&env);
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[8; 32]);
 
     let res = client.try_queue_call(
         &stranger,
         &target.address,
         &func,
         &args,
+        &salt,
         &min_delay_seconds(),
     );
     assert!(res.is_err(), "only the admin may queue calls");
@@ -277,12 +427,14 @@ fn queue_call_obeys_minimum_delay() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[9; 32]);
 
     let res = client.try_queue_call(
         &admin,
         &target.address,
         &func,
         &args,
+        &salt,
         &(min_delay_seconds() - 1),
     );
     assert!(res.is_err(), "delays below the minimum must be rejected");
@@ -314,8 +466,16 @@ fn call_bound_execution_emits_target_and_func() {
     let (env, client, admin, target) = setup_with_target();
     let func = Symbol::new(&env, "set_value");
     let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[6; 32]);
 
-    let op_id = client.queue_call(&admin, &target.address, &func, &args, &min_delay_seconds());
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
     let op = client.get_operation(&op_id).unwrap();
 
     env.ledger().with_mut(|li| li.timestamp = op.eta);
@@ -323,16 +483,23 @@ fn call_bound_execution_emits_target_and_func() {
     client.execute_operation(&op_id);
 
     let all = env.events().all();
-    assert_eq!(all.len(), 1, "call-bound execute emits exactly one event");
-    let ev = all.iter().next().unwrap();
-    // Topics: (operation_executed, op_id)
-    assert_eq!(ev.1.len(), 2);
-    let topics = ev.1;
-    let op_id_emitted: u64 = u64::try_from_val(&env, &topics.get(1).unwrap()).unwrap();
+    assert_eq!(all.len(), 2, "call-bound execute emits two events");
+    let executed_event = all.iter().next().unwrap();
+    assert_eq!(executed_event.1.len(), 2);
+    let executed_topics = executed_event.1;
+    let event_name: Symbol = Symbol::try_from_val(&env, &executed_topics.get(0).unwrap()).unwrap();
+    assert_eq!(event_name, Symbol::new(&env, "operation_executed"));
+    let op_id_emitted: u64 = u64::try_from_val(&env, &executed_topics.get(1).unwrap()).unwrap();
     assert_eq!(op_id_emitted, op_id);
-    // Data: (op_hash, target, func)
-    let (hash, emitted_target, emitted_func): (BytesN<32>, Address, Symbol) =
-        <(BytesN<32>, Address, Symbol)>::try_from_val(&env, &ev.2).unwrap();
+    let hash: BytesN<32> = BytesN::try_from_val(&env, &executed_event.2).unwrap();
+
+    let call_event = all.iter().nth(1).unwrap();
+    assert_eq!(call_event.1.len(), 2);
+    let call_topics = call_event.1;
+    let call_event_name: Symbol = Symbol::try_from_val(&env, &call_topics.get(0).unwrap()).unwrap();
+    assert_eq!(call_event_name, Symbol::new(&env, "call_executed"));
+    let (emitted_target, emitted_func): (Address, Symbol) =
+        <(Address, Symbol)>::try_from_val(&env, &call_event.2).unwrap();
     assert_eq!(hash, op.op_hash);
     assert_eq!(emitted_target, target.address);
     assert_eq!(emitted_func, func);

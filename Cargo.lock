@@ -504,6 +504,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "credence-contracts"
+version = "0.1.0"
+dependencies = [
+ "admin",
+ "credence_arbitration",
+ "credence_bond",
+ "credence_delegation",
+ "credence_registry",
+ "credence_treasury",
+ "serde",
+ "serde_json",
+ "soroban-sdk",
+ "timelock",
+]
+
+[[package]]
 name = "credence_admin_cli"
 version = "0.1.0"
 dependencies = [
@@ -514,6 +530,7 @@ dependencies = [
  "serde_json",
  "soroban-client",
  "stellar-baselib",
+ "stellar-strkey 0.0.15",
  "tokio",
 ]
 
@@ -524,6 +541,7 @@ dependencies = [
  "credence_errors",
  "interfaces",
  "soroban-sdk",
+ "testutils",
 ]
 
 [[package]]
@@ -535,6 +553,7 @@ dependencies = [
  "interfaces",
  "proptest",
  "soroban-sdk",
+ "testutils",
  "timelock",
 ]
 
@@ -542,7 +561,6 @@ dependencies = [
 name = "credence_delegation"
 version = "0.1.0"
 dependencies = [
- "credence_bond",
  "credence_errors",
  "credence_math",
  "insta",
@@ -587,6 +605,7 @@ dependencies = [
  "credence_errors",
  "interfaces",
  "soroban-sdk",
+ "testutils",
  "timelock",
 ]
 
@@ -599,7 +618,6 @@ dependencies = [
  "interfaces",
  "proptest",
  "soroban-sdk",
- "timelock",
 ]
 
 [[package]]
@@ -810,6 +828,9 @@ dependencies = [
 name = "dispute_resolution"
 version = "0.1.0"
 dependencies = [
+ "credence_arbitration",
+ "credence_errors",
+ "interfaces",
  "soroban-sdk",
 ]
 
@@ -976,6 +997,7 @@ dependencies = [
  "credence_math",
  "interfaces",
  "soroban-sdk",
+ "testutils",
 ]
 
 [[package]]
@@ -2939,7 +2961,9 @@ version = "0.1.0"
 dependencies = [
  "credence_errors",
  "interfaces",
+ "proptest",
  "soroban-sdk",
+ "testutils",
 ]
 
 [[package]]

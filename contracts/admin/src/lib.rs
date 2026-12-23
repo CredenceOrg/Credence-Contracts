@@ -7,18 +7,10 @@
     dead_code,
     unused_assignments,
     unused_mut,
-    mismatched_lifetime_syntaxes,
-    clippy::all,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::cargo,
-    clippy::restriction
+    mismatched_lifetime_syntaxes
 )]
-// Must come AFTER `#![allow(clippy::restriction, ...)]` above: the
-// `clippy::disallowed_macros` lint belongs to the `restriction` group, so
-// a later allow would re-silence it. cargo build --release / WASM build
-// is the only mode where this deny fires (tests
-// stay free to use format!/write! for diagnostics).
+// cargo build --release / WASM build is the only mode where this deny fires
+// (tests stay free to use format!/write! for diagnostics).
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
 //! # Serialization and retry contract
@@ -2160,3 +2152,31 @@ mod test_concurrency_race_safety;
 
 #[cfg(test)]
 mod test_get_all_admins_failure_boundary;
+
+#[cfg(test)]
+mod test_pause_boundary_recovery;
+
+#[cfg(test)]
+mod test_admins_by_role_failure_boundaries;
+
+#[cfg(test)]
+mod test_is_paused_failure_boundary;
+
+#[cfg(test)]
+mod test_pending_owner_failure_boundaries;
+mod test_add_admin_failure_boundaries;
+
+#[cfg(test)]
+mod test_initialize_failure_boundaries;
+
+#[cfg(test)]
+mod test_get_admin_info_boundaries;
+
+#[cfg(test)]
+mod test_get_admin_count_failure_boundaries;
+
+#[cfg(test)]
+mod test_update_admin_role_boundaries;
+
+#[cfg(test)]
+mod test_bump_instance_ttl_boundaries;

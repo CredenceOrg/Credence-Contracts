@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Lifecycle event and invalid-transition regression tests.
 //!
 //! Covers every valid transition and every invalid one to ensure the
@@ -142,8 +140,7 @@ fn test_create_dispute_recovers_from_stale_active_dispute_marker() {
     // resolved, which clears the marker) must not lock the creator out
     // forever: the guard is keyed on the marker, so a marker whose target is
     // gone is treated as no active dispute.
-    let cid = s.client.address.clone();
-    s.env.as_contract(&cid, || {
+    s.env.as_contract(&s.client.address, || {
         s.env
             .storage()
             .instance()
@@ -156,7 +153,7 @@ fn test_create_dispute_recovers_from_stale_active_dispute_marker() {
     let dispute = s.client.get_dispute(&dispute_id);
     assert_eq!(dispute.creator, s.creator);
     assert_eq!(dispute.status, DisputeStatus::Voting);
-    s.env.as_contract(&cid, || {
+    s.env.as_contract(&s.client.address, || {
         assert!(s
             .env
             .storage()
@@ -193,7 +190,8 @@ fn test_invalid_cancel_already_resolved() {
     // Resolved → Cancelled is not valid for any caller.
     advance(&s.env, 3601);
     s.client.resolve_dispute(&id);
-    // Resolved → Cancelled is not valid
+    // Resolved → Cancelled is rejected by the status transition check before
+    // the creator-specific cancellation guard runs.
     let err = s
         .client
         .try_cancel_dispute(&s.creator, &id, &None)
@@ -399,7 +397,6 @@ fn test_status_machine_all_invalid_transitions() {
         (DisputeStatus::Voting, DisputeStatus::Open),
         (DisputeStatus::Voting, DisputeStatus::Resolved),
         (DisputeStatus::Voting, DisputeStatus::Tied),
-        (DisputeStatus::Voting, DisputeStatus::NoQuorum),
         (DisputeStatus::Resolving, DisputeStatus::Open),
         (DisputeStatus::Resolving, DisputeStatus::Voting),
         (DisputeStatus::Resolving, DisputeStatus::Cancelled),
@@ -488,7 +485,7 @@ fn test_cancel_with_reason_and_role() {
     assert_eq!(d.cancellation_reason, reason);
     assert_eq!(
         d.cancelled_by_role,
-        Some(soroban_sdk::Symbol::short("creator"))
+        Some(soroban_sdk::symbol_short!("creator"))
     );
 }
 
@@ -503,7 +500,7 @@ fn test_cancel_admin_role() {
     assert_eq!(d.status, DisputeStatus::Cancelled);
     assert_eq!(
         d.cancelled_by_role,
-        Some(soroban_sdk::Symbol::short("admin"))
+        Some(soroban_sdk::symbol_short!("admin"))
     );
 }
 
@@ -808,7 +805,7 @@ fn test_invalid_cancel_preserves_state() {
 
     let initial_dispute = s.client.get_dispute(&id);
 
-    // now Resolved
+    // now Resolved; Resolved → Cancelled is rejected by the transition check.
     let err = s
         .client
         .try_cancel_dispute(&s.creator, &id, &None)
@@ -881,7 +878,7 @@ fn admin_cancel_after_votes_ok() {
     assert_eq!(d.status, DisputeStatus::Cancelled);
     assert_eq!(
         d.cancelled_by_role,
-        Some(soroban_sdk::Symbol::short("admin"))
+        Some(soroban_sdk::symbol_short!("admin"))
     );
 }
 

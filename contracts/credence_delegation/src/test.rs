@@ -1,6 +1,7 @@
 use super::*;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::Env;
+use soroban_sdk::{Env, String};
+use soroban_sdk::Symbol;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -31,10 +32,12 @@ fn delegate_payload(
         contract_id: contract_id.clone(),
         nonce,
         scheme: 0, // Default to Ed25519 for backwards compatibility
-        ledger_number: 0,
+        ledger_number: e.ledger().sequence(),
+        signature_domain: String::from_str(e, domain::SIGNATURE_DOMAIN),
     }
 }
 
+#[allow(dead_code)]
 fn delegate_payload_with_scheme(
     e: &Env,
     domain: DomainTag,
@@ -42,7 +45,7 @@ fn delegate_payload_with_scheme(
     target: &Address,
     contract_id: &Address,
     nonce: u64,
-    scheme: u8,
+    scheme: u32,
 ) -> DelegatedActionPayload {
     DelegatedActionPayload {
         domain,
@@ -51,7 +54,8 @@ fn delegate_payload_with_scheme(
         contract_id: contract_id.clone(),
         nonce,
         scheme,
-        ledger_number: 0,
+        ledger_number: e.ledger().sequence(),
+        signature_domain: String::from_str(e, domain::SIGNATURE_DOMAIN),
     }
 }
 
@@ -128,13 +132,7 @@ fn test_revoke_delegation() {
         &credence_math::SECONDS_PER_DAY,
         &0_u64,
     );
-    client.revoke_delegation(
-        &owner,
-        &delegate,
-        &DelegationType::Attestation,
-        &1_u64,
-        &1_u64,
-    );
+    client.revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &1_u64);
 
     let d = client.get_delegation(&owner, &delegate, &DelegationType::Attestation);
     assert!(d.revoked);

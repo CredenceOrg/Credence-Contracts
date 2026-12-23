@@ -29,8 +29,9 @@ extern crate alloc;
 extern crate std;
 
 use crate::*;
+use credence_errors::ContractError;
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::{Address, Env, IntoVal, Val, Vec};
+use soroban_sdk::{Address, Env, IntoVal};
 
 fn setup(env: &Env) -> (CredenceRegistryClient<'_>, Address, Address) {
     env.mock_all_auths();
@@ -248,7 +249,7 @@ fn test_exhaustive_uninitialized_rejected() {
 #[test]
 fn test_admin_success_on_all_privileged_entrypoints() {
     let env = Env::default();
-    let (client, admin, _attacker) = setup(&env);
+    let (client, _admin, _attacker) = setup(&env);
 
     // register (admin)
     let identity = Address::generate(&env);
@@ -268,14 +269,64 @@ fn test_admin_success_on_all_privileged_entrypoints() {
     let entry = client.get_bond_contract(&identity);
     assert!(entry.active);
 
-    // transfer_admin (admin)
+    // transfer_admin (admin) starts a two-step proposal; accept to complete
     let new_admin = Address::generate(&env);
     client.transfer_admin(&new_admin);
+    // Admin has NOT changed yet — proposal is pending
+    assert_eq!(client.get_admin(), _admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    // new_admin accepts to complete the handover
+    client.accept_admin();
     assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(client.get_pending_admin(), None);
 
     // set_bond_code_hash (admin)
     let hash = soroban_sdk::Bytes::from_array(&env, &[1u8; 32]);
     client.set_bond_code_hash(&hash);
     let stored = client.get_bond_code_hash();
     assert_eq!(stored, hash);
+}
+
+/// `set_bond_code_hash` accepts exactly 32-byte hashes and rejects every other
+/// length at write time (issue #1945). Empty, under-length and over-length
+/// inputs fail with typed errors and leave the pinned reference unchanged.
+#[test]
+fn test_set_bond_code_hash_length_boundaries() {
+    let env = Env::default();
+    let (client, _admin, _attacker) = setup(&env);
+
+    let valid = soroban_sdk::Bytes::from_array(&env, &[1u8; 32]);
+    client.set_bond_code_hash(&valid);
+    assert_eq!(client.get_bond_code_hash(), valid);
+
+    let empty = soroban_sdk::Bytes::new(&env);
+    assert_eq!(empty.len(), 0);
+    let err = client.try_set_bond_code_hash(&empty).unwrap_err().unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(ContractError::InvalidStringifiedBytes as u32),
+        "an empty hash must be rejected as malformed input"
+    );
+
+    let under = soroban_sdk::Bytes::from_array(&env, &[1u8; 31]);
+    let err = client.try_set_bond_code_hash(&under).unwrap_err().unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(ContractError::InvalidStringifiedBytes as u32),
+        "a 31-byte hash must be rejected as malformed input"
+    );
+
+    let over = soroban_sdk::Bytes::from_array(&env, &[1u8; 33]);
+    let err = client.try_set_bond_code_hash(&over).unwrap_err().unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(ContractError::BytesTooLarge as u32),
+        "a 33-byte hash must be rejected as oversized input"
+    );
+
+    assert_eq!(
+        client.get_bond_code_hash(),
+        valid,
+        "rejected writes must leave the pinned hash unchanged"
+    );
 }

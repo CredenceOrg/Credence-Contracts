@@ -19,12 +19,17 @@ use std::path::Path;
 /// Utility crates (credence_errors, credence_math, templates) and the
 /// admin CLI / testutils are excluded — they are not deployed contracts
 /// that participate in cross-contract signature replay.
+///
+/// `fixed_duration_bond` is included even though it currently signs nothing:
+/// it still carries a domain so that any future signed-payload path is
+/// protected against cross-contract replay from day one.
 const CONTRACT_CRATES: &[&str] = &[
     "credence_bond",
     "credence_delegation",
     "credence_registry",
     "credence_treasury",
     "credence_multisig",
+    "fixed_duration_bond",
     "timelock",
     "arbitration",
     "admin",

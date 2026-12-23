@@ -31,6 +31,20 @@ Canonical Soroban contract template for the Credence workspace. Copy this crate 
 | `updated_at` | u64  | Ledger timestamp of the last write                           |
 | `expires_at` | u64  | Ledger timestamp when the record expires (0 = never expires) |
 
+### `TemplateError`
+
+| Code | Variant | Condition |
+| ---: | --- | --- |
+| 1 | `RecordNotFound` | No record exists for the requested owner |
+| 2 | `RecordExpired` | The requested record has expired |
+| 3 | `RecordNotExpired` | A purge was requested before the record expired |
+
+Use a contract-local error enum for failures specific to a contract's domain,
+and assign its discriminants explicitly so they remain stable for clients and
+indexers. Use the shared `credence_errors::ContractError` catalogue only when
+an existing shared variant accurately describes the failure (for example,
+initialization and expiry validation); do not borrow unrelated shared variants.
+
 ## Contract Functions
 
 ### `initialize(admin: Address)`
@@ -47,7 +61,11 @@ Delete the record for `owner`. Requires admin authorization. No-op if the record
 
 ### `get_record(owner: Address) -> Record`
 
-Return the record for `owner`. Returns `BondNotFound` if none exists, or `SignatureExpired` if the current timestamp is >= `expires_at`. This is a read-only operation: it never purges storage. A failed invocation rolls back all writes, so cleanup must not be combined with an erroring read.
+Return the record for `owner`. Returns `TemplateError::RecordNotFound` if none
+exists, or `TemplateError::RecordExpired` if the current timestamp is >=
+`expires_at`. This is a read-only operation: it never purges storage. A failed
+invocation rolls back all writes, so cleanup must not be combined with an
+erroring read.
 
 ### `has_record(owner: Address) -> bool`
 
@@ -55,7 +73,12 @@ Return `true` if an active record exists for `owner`, `false` otherwise. This re
 
 ### `purge_expired(owner: Address)`
 
-Permissionlessly remove an expired record and emit `record_purged`. Permissionless cleanup is safe because it can only remove data that is already expired. Returns `BondNotFound` if the record does not exist and `LockupNotExpired` if it is not yet expired. Keep cleanup in this separate successful invocation: Soroban rolls back writes if an invocation panics.
+Permissionlessly remove an expired record and emit `record_purged`.
+Permissionless cleanup is safe because it can only remove data that is already
+expired. Returns `TemplateError::RecordNotFound` if the record does not exist
+and `TemplateError::RecordNotExpired` if it is not yet expired. Keep cleanup in
+this separate successful invocation: Soroban rolls back writes if an
+invocation panics.
 
 ### `is_expired(owner: Address) -> bool`
 
@@ -98,6 +121,47 @@ Return the current admin address through the `Governable` interface. Returns the
 3. Rename `TemplateContract` and `TemplateContractClient` throughout.
 4. Replace `DataKey`, `Record`, and entry points with your contract's logic.
 5. Keep the test harness structure — add tests for every new entry point.
+
+## Accrual helper template
+
+[`contracts/templates/accrual_helper_template.rs`](../contracts/templates/accrual_helper_template.rs)
+is a copyable pseudocode pattern for idempotently accruing interest to the
+current ledger timestamp. It outlines the timestamp check, checked interest
+math, debt and reserve updates, and the final timestamp write. The file is kept
+outside `src/`, so it is not compiled as part of the `templates` crate; its
+placeholder module declaration and commented code must be adapted before use.
+
+To adopt it:
+
+1. Copy the helper into your contract as `src/accrual.rs` and declare the module
+   from `src/lib.rs` (`mod accrual;` or `pub mod accrual;`, depending on your API).
+2. Remove the template's placeholder `pub module accrual_helper_template` line
+   and replace the pseudocode with your contract's storage access, error handling,
+   interest model, and checked-arithmetic helpers.
+3. Add the keys used by your implementation to your `DataKey` enum. The example
+   refers to `LastAccrualTimestamp` (`u64`), `InterestRatePerSecond` (`i128`),
+   `TotalDebt` (`i128`), and optionally `TotalReserves` (`i128`) when interest
+   fees are tracked. Choose appropriate defaults and initialization rules for
+   each key; these names are examples, not keys exported by the template crate.
+4. Call `ensure_accrued(&e)` at the start of each borrow or repay path that must
+   use fresh debt state, before reading or changing principal.
+
+## Accrual test templates
+
+[`contracts/templates/accrual_tests_template.rs`](../contracts/templates/accrual_tests_template.rs)
+contains skeleton tests for borrow-triggered accrual, repay-triggered accrual,
+and avoiding duplicate accrual in one operation. It deliberately leaves the
+fixture, client methods, storage readers, rate configuration, and expected math
+as comments because those details depend on the adopting contract.
+
+To adopt it, copy the relevant tests into `src/test_accrual.rs` and include that
+module under `#[cfg(test)]`, or place them in an integration test under `tests/`.
+Replace `YourLendingClient`, `setup`, and the commented operations with the real
+contract API, and calculate expectations with the same documented rounding and
+checked-arithmetic rules as production. The tests use the same example keys as
+the helper: `LastAccrualTimestamp`, `InterestRatePerSecond`, `TotalDebt`, and
+optionally `TotalReserves`. Add a test-only accrual counter only if needed for
+the no-double-accrual case; it is not a required production storage key.
 
 ## Build & test
 
