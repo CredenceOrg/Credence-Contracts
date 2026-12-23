@@ -681,9 +681,8 @@ impl CredenceTreasury {
 
     /// Execute a withdrawal proposal. Callable by anyone once approval count >= threshold.
     ///
-    /// This function marks a proposal as executed and updates the internal balance tracking.
-    /// The actual token transfer is caller's responsibility (use the proposal details to arrange
-    /// transfer externally or via callback contract).
+    /// This function transfers the tokens to the recipient, marks the proposal as executed,
+    /// and updates the internal balance tracking.
     ///
     /// # Arguments
     /// * `proposal_id`   - ID of the approved withdrawal proposal.
@@ -832,7 +831,6 @@ impl CredenceTreasury {
         // observers can verify both the recipient settlement and the treasury
         // debit (which differ for fee-on-transfer tokens).
         release_withdrawal_lock(&e);
-        // Emit (recipient, min_amount_out, actual_amount) so observers can verify settlement.
         e.events().publish(
             (Symbol::new(&e, "treasury_withdrawal_executed"), proposal_id),
             (
