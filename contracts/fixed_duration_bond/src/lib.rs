@@ -354,7 +354,9 @@ impl FixedDurationBond {
                     .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow))
                     .checked_div(BPS_DENOMINATOR)
                     .unwrap_or_else(|| panic_with_error!(e, ContractError::Overflow));
-                let net = amount - fee;
+                let net = amount
+                    .checked_sub(fee)
+                    .unwrap_or_else(|| panic_with_error!(&e, ContractError::Underflow));
                 (fee, net)
             } else {
                 (0, amount)
@@ -371,9 +373,12 @@ impl FixedDurationBond {
                 .instance()
                 .get(&DataKey::AccumulatedFees)
                 .unwrap_or(0);
+            let next_accumulated = accumulated
+                .checked_add(fee)
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
             e.storage()
                 .instance()
-                .set(&DataKey::AccumulatedFees, &(accumulated + fee));
+                .set(&DataKey::AccumulatedFees, &next_accumulated);
         }
 
         let bond = FixedBond {
@@ -468,7 +473,7 @@ impl FixedDurationBond {
             .storage()
             .instance()
             .get(&DataKey::PenaltyConfig)
-            .expect("penalty config required for early exit penalty routing");
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::EarlyExitConfigNotSet));
 
         // CEI: deactivate bond before external transfers.
         bond.active = false;
@@ -2440,6 +2445,51 @@ mod tests {
         set_timestamp(&e, start_ts + duration);
         client.withdraw(&owner);
         assert_eq!(token_client.balance(&owner), owner_initial);
+    }
+
+    #[test]
+    fn test_withdraw_early_missing_penalty_config_returns_typed_error() {
+        let (e, admin, _token_addr, client) = setup();
+        let penalty_treasury = Address::generate(&e);
+        let owner = Address::generate(&e);
+        let principal: i128 = 10_000;
+        let duration: u64 = 1_000;
+
+        client.set_penalty_config(&admin, &penalty_treasury, &1_000_u32);
+        set_timestamp(&e, 5_000);
+        create_bond_with_funds(&e, &client, &owner, &principal, &duration);
+
+        e.as_contract(&client.address, || {
+            e.storage().instance().remove(&DataKey::PenaltyConfig);
+        });
+
+        assert_eq!(
+            client.try_withdraw_early(&owner),
+            Err(Ok(ContractError::EarlyExitConfigNotSet.into()))
+        );
+    }
+
+    #[test]
+    fn test_create_bond_accumulated_fees_overflow_returns_typed_error() {
+        let (e, admin, _token_addr, client) = setup();
+        let treasury = Address::generate(&e);
+        let owner = Address::generate(&e);
+        let principal: i128 = 10_000;
+        let duration: u64 = 1_000;
+
+        client.set_fee_config(&admin, &treasury, &100_u32);
+        fund_bond_owner(&e, &client, &owner, principal);
+
+        e.as_contract(&client.address, || {
+            e.storage()
+                .instance()
+                .set(&DataKey::AccumulatedFees, &(i128::MAX - 50));
+        });
+
+        assert_eq!(
+            client.try_create_bond(&owner, &principal, &duration),
+            Err(Ok(ContractError::Overflow.into()))
+        );
     }
 }
 
