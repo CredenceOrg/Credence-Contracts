@@ -60,6 +60,24 @@ The contract implements the `Governable` interface, exposing two additional entr
 
 ---
 
+## Emergency Pause
+
+The admin can halt the contract with `pause(admin)` and resume it with `unpause(admin)`. Unlike the multi-sig flow in [emergency.md](emergency.md), there are no pause signers or proposals: the admin's call takes effect immediately. Any other caller is rejected with `NotAdmin`.
+
+| Entrypoint       | While paused                      | Reason                                                              |
+| ---------------- | --------------------------------- | ------------------------------------------------------------------- |
+| `create_bond`    | Rejected with `ContractPaused`    | No new funds enter during an incident.                              |
+| `withdraw_early` | Rejected with `ContractPaused`    | Early exit is optional and also pays the penalty treasury.          |
+| `collect_fees`   | Rejected with `ContractPaused`    | Protocol revenue can wait until the incident is resolved.           |
+| `withdraw`       | **Allowed**                       | Owners can always exit matured bonds; a pause cannot trap principal. |
+
+- Queries and admin configuration (`set_fee_config`, `set_penalty_config`, `transfer_admin`, `set_admin`) stay available.
+- Pausing does not extend or stop the lock period: bonds keep maturing while paused.
+- `withdraw` still transfers through the configured token, so it can fail if the token itself is frozen or broken.
+- `pause` and `unpause` are idempotent. Repeating a call succeeds, changes nothing and emits no event.
+
+---
+
 ## Data Structures
 
 ### `FixedBond`
@@ -91,6 +109,8 @@ pub struct FixedBond {
 9. **CEI pattern** — Bond state is removed from storage _before_ any token transfer.
 10. **Positive amounts only** — `amount <= 0` panics.
 11. **Bounded duration** — duration must be between 1 second and 365 days inclusive; out-of-range values panic.
+12. **Bounded creation fee** — `fee_bps` must be at most `MAX_FEE_BPS` (1,000 bps = 10%); higher values panic with `InvalidFeeBps`. `create_bond` also rejects with `InvalidBondAmount` any bond whose net amount after fees would be zero, before writing state.
+12. **Two-step admin transfer** — Admin handover requires two separate transactions: `propose_admin` by the current admin followed by `accept_admin` by the pending admin. A single compromised transaction or typo cannot silently move governance. `cancel_admin_proposal` lets the current admin abort an in-flight proposal at any time before acceptance.
 
 ---
 

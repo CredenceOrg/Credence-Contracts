@@ -16,13 +16,34 @@ use soroban_sdk::{
     Env, String,
 };
 
-fn setup() -> (Env, CredenceDelegationClient<'static>) {
+mod valid_verifier {
+    use soroban_sdk::{contract, contractimpl, Address, Bytes};
+
+    #[contract]
+    pub struct AlwaysValidVerifier;
+
+    #[contractimpl]
+    impl AlwaysValidVerifier {
+        pub fn verify(_owner: Address, _message: Bytes, _signature: Bytes) -> bool {
+            true
+        }
+    }
+}
+
+use valid_verifier::AlwaysValidVerifier;
+
+fn setup_with_admin() -> (Env, CredenceDelegationClient<'static>, Address) {
     let e = Env::default();
     e.mock_all_auths();
     let contract_id = e.register(CredenceDelegation, ());
     let client = CredenceDelegationClient::new(&e, &contract_id);
     let admin = Address::generate(&e);
     client.initialize(&admin);
+    (e, client, admin)
+}
+
+fn setup() -> (Env, CredenceDelegationClient<'static>) {
+    let (e, client, _) = setup_with_admin();
     (e, client)
 }
 
@@ -250,11 +271,14 @@ fn test_scheme_defaults_to_zero_for_direct_delegate() {
 /// `execute_delegated_delegate` stores the scheme from the payload.
 #[test]
 fn test_scheme_stored_from_payload_scheme_field() {
-    let (e, client) = setup();
+    let (e, client, admin) = setup_with_admin();
     let owner = Address::generate(&e);
     let delegate = Address::generate(&e);
 
-    // Scheme 1 = Secp256r1
+    // Scheme 1 = Secp256r1 requires a registered verifier for dispatch.
+    let verifier = e.register(AlwaysValidVerifier, ());
+    client.register_verifier(&admin, &1_u32, &verifier);
+
     let payload = make_payload(
         &e,
         DomainTag::Delegate,
@@ -338,6 +362,49 @@ fn test_legacy_defaults_observable_through_summary() {
     );
     assert_eq!(summary.scheme, 0, "scheme default must be 0 (Ed25519)");
     assert!(summary.is_valid);
+}
+
+/// A pre-v2 `LegacyDelegation` stored under `DataKey::Delegation` must be
+/// readable through `get_delegation`, upgraded with `revoked_at = 0` and
+/// `scheme = 0`, and re-saved in the current `Delegation` layout.
+#[test]
+fn test_legacy_delegation_upgraded_and_resaved_on_read() {
+    let (e, client) = setup();
+    let owner = Address::generate(&e);
+    let delegate = Address::generate(&e);
+    let delegation_type = DelegationType::Attestation;
+    let expires_at = 5_000_u64;
+    let key = DataKey::Delegation(owner.clone(), delegate.clone(), delegation_type.clone());
+    let contract_id = client.address.clone();
+
+    e.as_contract(&contract_id, || {
+        let legacy = LegacyDelegation {
+            owner: owner.clone(),
+            delegate: delegate.clone(),
+            delegation_type: delegation_type.clone(),
+            expires_at,
+            revoked: false,
+        };
+        e.storage().persistent().set(&key, &legacy);
+    });
+
+    let upgraded = client.get_delegation(&owner, &delegate, &delegation_type);
+    assert_eq!(upgraded.owner, owner);
+    assert_eq!(upgraded.delegate, delegate);
+    assert_eq!(upgraded.expires_at, expires_at);
+    assert!(!upgraded.revoked);
+    assert_eq!(upgraded.revoked_at, 0);
+    assert_eq!(upgraded.scheme, 0);
+
+    e.as_contract(&contract_id, || {
+        let stored: Delegation = e
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("upgraded record must be re-saved under the same key");
+        assert_eq!(stored.revoked_at, 0);
+        assert_eq!(stored.scheme, 0);
+    });
 }
 
 // ---------------------------------------------------------------------------

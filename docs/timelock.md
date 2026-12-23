@@ -9,9 +9,9 @@ The Timelock contract enforces a mandatory delay before high-impact administrati
 ## Architecture
 
 ```
-Admin ──queue_call / queue_operation──> Timelock ──(wait min_delay)──> execute_operation
+Admin ??queue_call / queue_operation??> Timelock ??(wait min_delay)??> execute_operation
                                            ^
-Admin ──cancel_operation───────────────────┘
+Admin ??cancel_operation????????????????????
 ```
 
 **Lifecycle of an operation:**
@@ -25,6 +25,22 @@ Admin ──cancel_operation─────────────────�
 3. After the ETA, anyone can call `execute_operation(op_id)` to execute it, provided it is within the grace window (`eta <= now <= expires_at`). A call-bound operation invokes its queued `(target, func, args)`; a hash-only operation only records that it executed.
 4. At any point before execution, the admin can call `cancel_operation(admin, op_id)` to discard it.
 
+## Timing bounds
+
+Queue delays are inclusive from `min_delay_seconds()` (86,400 seconds) through
+`MAX_DELAY` (31,536,000 seconds / 365 days). Short delays retain the
+`TimelockNotReady` error; delays above the maximum return `ParameterOutOfBounds`
+before timestamp arithmetic. This applies to hash-only, call-bound and batched
+operations. `propose_admin` uses the fixed minimum delay and has no delay argument.
+
+`set_grace_period` accepts `MIN_GRACE_PERIOD` (3,600 seconds / one hour) through
+`MAX_GRACE_PERIOD` (2,592,000 seconds / 30 days), inclusive. Out-of-range values
+return `ParameterOutOfBounds` without changing the configured period. The default
+remains 86,400 seconds. New operations and admin proposals use the configured
+period; existing entries retain their original expiry. Timestamp arithmetic still
+uses checked addition and can return `Overflow` if the ledger timestamp itself
+is too close to `u64::MAX`.
+
 ## Call-bound operations
 
 A hash-only operation enforces a delay on **nothing**: the delayed action still
@@ -32,13 +48,13 @@ has to be performed by the admin key directly, and no on-chain link exists
 between the queued hash and that action. Call-bound operations close that gap.
 
 ```
-Admin ──queue_call(target, func, args, salt, delay)──> Timelock
-                                                   │  (wait, then anyone executes)
-                                                   ▼
+Admin ??queue_call(target, func, args, salt, delay)??> Timelock
+                                                   ?  (wait, then anyone executes)
+                                                   ?
                                      target.func(args) as the timelock
-Admin ──queue_call(proposer, target, func, args, salt, delay)──> Timelock
-                                                                    │  (wait, then anyone executes)
-                                                                    ▼
+Admin ??queue_call(proposer, target, func, args, salt, delay)??> Timelock
+                                                                    ?  (wait, then anyone executes)
+                                                                    ?
                                                       target.func(args) as the timelock
 ```
 
@@ -47,21 +63,23 @@ Admin ──queue_call(proposer, target, func, args, salt, delay)──> Timeloc
 `op_hash` is computed on-chain by `hash_call(target, func, args, salt)`:
 
 ```
-op_hash = sha256(xdr(timelock_address) ‖ xdr(target) ‖ xdr(func) ‖ xdr(args) ‖ xdr(salt))
+op_hash = sha256(xdr(network_id) ? xdr(timelock_address) ? xdr(target) ? xdr(func) ? xdr(args) ? xdr(salt))
 ```
 
 Pre-image field order (matching `TimelockContract::hash_call` in `contracts/timelock/src/lib.rs`):
 
-1. `timelock_address` (`Address`) — `e.current_contract_address()`, binding the hash to this timelock instance.
-2. `target` (`Address`) — the contract to invoke on execution.
-3. `func` (`Symbol`) — the function name to call on `target`.
-4. `args` (`Vec<Val>`) — the arguments passed to `target.func`.
-5. `salt` (`BytesN<32>`) — caller-supplied 32-byte salt, allowing identical `(target, func, args)` calls to produce distinct `op_hash` values across separate executions.
+1. `network_id` (`Hash`) - `e.ledger().network_id()`, binding the hash to the deployment's network so the same queued payload hashes differently on testnet and mainnet even when the contract is deployed at the same address on both.
+2. `timelock_address` (`Address`) - `e.current_contract_address()`, binding the hash to this timelock instance.
+3. `target` (`Address`) - the contract to invoke on execution.
+4. `func` (`Symbol`) - the function name to call on `target`.
+5. `args` (`Vec<Val>`) - the arguments passed to `target.func`.
+6. `salt` (`BytesN<32>`) - caller-supplied 32-byte salt, allowing identical `(target, func, args)` calls to produce distinct `op_hash` values across separate executions.
 
 Notes:
-- Each field is length-delimited by its XDR encoding (`to_xdr`), so changing any byte of `timelock_address`, `target`, `func`, `args`, or `salt` produces a different hash.
-- `network_id` is **not** included in `hash_call`'s pre-image (domain separation is provided by `timelock_address` and the caller-supplied `salt`).
+- Each field is length-delimited by its XDR encoding (`to_xdr`), so changing any byte of `network_id`, `timelock_address`, `target`, `func`, `args`, or `salt` produces a different hash.
+- `network_id` **is** included in `hash_call`'s pre-image, as its documentation states; together with `timelock_address` and the caller-supplied `salt` this provides full domain separation across networks and deployments.
 - Observers and off-chain tools can call `hash_call(target, func, args, salt)` directly to verify the `op_hash` of a queued operation against the `CallSpec` returned by `get_call(op_id)`.
+- Pending operations queued before this network-id binding was added still execute: execution compares the stored `op_hash`, not a recomputed one. `ExecutedOp` replay flags keyed by the old (network-id-less) hash also remain valid for already-executed operations.
 
 ### Execute ordering
 
@@ -73,7 +91,7 @@ Any address may call `execute_operation(op_id)` once the delay has elapsed. On a
 4. invokes `target.func(args)` through `e.invoke_contract`,
 5. emits `call_executed` with topic `("call_executed", op_id)` and body `(target, func)`.
 
-If the inner call panics, the entire transaction — including the status update, replay key, and events — is rolled back, so the operation stays `Pending` and remains executable until `expires_at`.
+If the inner call panics, the entire transaction - including the status update, replay key, and events - is rolled back, so the operation stays `Pending` and remains executable until `expires_at`.
 
 ### Integration: who authorizes the timelock?
 
@@ -121,16 +139,16 @@ the only non-terminal status; `Executed` and `Cancelled` are permanent and
 cannot transition to any other status.
 
 ```
-                    ┌────────────────────┐
-                    │       Pending       │◄── created by queue_operation
-                    └──────────┬──────────┘
-              eta <= now       │      admin calls
-              <= expires_at    │      cancel_operation
-                    │          │      (any time before execution)
-                    ▼          ▼
-          ┌──────────────┐ ┌──────────────┐
-          │   Executed   │ │  Cancelled   │
-          └──────────────┘ └──────────────┘
+                    ??????????????????????
+                    ?       Pending       ???? created by queue_operation
+                    ???????????????????????
+              eta <= now       ?      admin calls
+              <= expires_at    ?      cancel_operation
+                    ?          ?      (any time before execution)
+                    ?          ?
+          ???????????????? ????????????????
+          ?   Executed   ? ?  Cancelled   ?
+          ???????????????? ????????????????
              (terminal)        (terminal)
 ```
 
@@ -138,12 +156,12 @@ cannot transition to any other status.
 
 | # | Sequence | Notes |
 |---|----------|-------|
-| 1 | `operation_queued` → `operation_executed` | Normal path once `now` reaches `[eta, expires_at]`. |
-| 2 | `operation_queued` → `operation_cancelled` | Admin discards the operation before it executes. |
+| 1 | `operation_queued` ? `operation_executed` | Normal path once `now` reaches `[eta, expires_at]`. |
+| 2 | `operation_queued` ? `operation_cancelled` | Admin discards the operation before it executes. |
 
 `operation_queued` always precedes any other event for a given `op_id`,
 and exactly one of `operation_executed` or `operation_cancelled` may follow
-it — never both, and never more than once.
+it - never both, and never more than once.
 
 ### Invalid transitions
 
@@ -152,17 +170,17 @@ on-chain event log for a single `op_id`:
 
 | Attempted transition | Rejected by | Error |
 |-----------------------|-------------|-------|
-| `Executed` → `Executed` (double execution) | `execute_operation` status check | `ContractError::ProposalAlreadyExecuted` |
-| `Executed` → `Cancelled` | `cancel_operation` status check | `ContractError::ProposalAlreadyExecuted` |
-| `Cancelled` → `Executed` | `execute_operation` status check | `ContractError::ProposalAlreadyExecuted` |
-| `Cancelled` → `Cancelled` (double cancel) | `cancel_operation` status check | `ContractError::ProposalAlreadyExecuted` |
-| `Pending` → `Executed` before `eta` | `execute_operation` ETA check | `ContractError::TimelockNotReady` |
-| `Pending` → `Executed` after `expires_at` | `execute_operation` expiry check | `ContractError::OperationExpired` |
+| `Executed` ? `Executed` (double execution) | `execute_operation` status check | `ContractError::ProposalAlreadyExecuted` |
+| `Executed` ? `Cancelled` | `cancel_operation` status check | `ContractError::ProposalAlreadyExecuted` |
+| `Cancelled` ? `Executed` | `execute_operation` status check | `ContractError::ProposalAlreadyExecuted` |
+| `Cancelled` ? `Cancelled` (double cancel) | `cancel_operation` status check | `ContractError::ProposalAlreadyExecuted` |
+| `Pending` ? `Executed` before `eta` | `execute_operation` ETA check | `ContractError::TimelockNotReady` |
+| `Pending` ? `Executed` after `expires_at` | `execute_operation` expiry check | `ContractError::OperationExpired` |
 | Re-queueing an already-executed `op_hash` | `queue_operation` replay guard | `ContractError::ProposalAlreadyExecuted` |
 
 Both status checks in `execute_operation` and `cancel_operation` test for
 `op.status != OperationStatus::Pending`, so `Executed` and `Cancelled` are
-indistinguishable to a caller trying to act on them again — either terminal
+indistinguishable to a caller trying to act on them again - either terminal
 status surfaces the same `ProposalAlreadyExecuted` error.
 
 ## Function Reference
@@ -277,7 +295,7 @@ Cancels a pending operation.
 - `get_operation(op_id) -> Option<QueuedOperation>`
 - `get_operation_count() -> u64`
 - `get_operations_page(offset, limit) -> Vec<QueuedOperation>`
-- `get_call(op_id) -> Option<CallSpec>` — `None` for hash-only operations
+- `get_call(op_id) -> Option<CallSpec>` - `None` for hash-only operations
 - `is_operation_executed(op_hash) -> bool`
 - `get_admin() -> Address`
 - `get_pending_admin() -> Option<PendingAdmin>`

@@ -6,6 +6,7 @@
 //! retried and committed exactly once.
 
 #![cfg(test)]
+#![allow(deprecated)]
 
 use crate::*;
 use soroban_sdk::{
