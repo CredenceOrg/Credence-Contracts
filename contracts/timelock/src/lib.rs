@@ -32,16 +32,31 @@ use soroban_sdk::{
 const SIGNATURE_DOMAIN: &str = "Timelock";
 
 const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
-const CALL_BOUND_OPERATION_TTL: u32 = 3600;
+
+/// Ledgers per second assumed by every TTL conversion below. Stellar closes a
+/// ledger about every 5 seconds, so `n` seconds is `n / 5` ledgers.
+const SECONDS_PER_LEDGER: u64 = 5;
+
+/// The network's maximum entry TTL. `extend_ttl` rejects any larger value.
+pub const MAX_PERSISTENT_TTL: u32 = 6_311_520; // ~1 year
 
 /// Persistent entries (operations, which carry their `(target, func, args)`
 /// call) must be kept alive for at least as long as the longest execution
 /// window. The limits are kept below the network's maximum entry TTL
-/// (`6_311_520` ledgers) so that `extend_ttl` is always valid.
-#[allow(dead_code, reason = "reserved for future TTL-extension wiring")]
-const PERSISTENT_TTL_THRESHOLD: u32 = 518_400; // ~30 days
-#[allow(dead_code, reason = "reserved for future TTL-extension wiring")]
-const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400; // ~180 days
+/// (`MAX_PERSISTENT_TTL`) so that `extend_ttl` is always valid.
+pub const PERSISTENT_TTL_THRESHOLD: u32 = 518_400; // ~30 days
+pub const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400; // ~180 days
+
+/// Compile-time guard: the default extend-to must cover the shortest legal
+/// execution window (minimum delay plus the default grace period).
+const _: () = assert!(
+    PERSISTENT_TTL_EXTEND_TO > ((min_delay_seconds() + GRACE_PERIOD) / SECONDS_PER_LEDGER) as u32
+);
+/// Compile-time guard: the threshold must stay below the extend-to value,
+/// otherwise `extend_ttl` rejects the pair.
+const _: () = assert!(PERSISTENT_TTL_THRESHOLD < PERSISTENT_TTL_EXTEND_TO);
+/// Compile-time guard: the extend-to value must stay within the network limit.
+const _: () = assert!(PERSISTENT_TTL_EXTEND_TO <= MAX_PERSISTENT_TTL);
 
 /// Hard cap on the page size accepted by
 /// [`TimelockContract::get_operations_page`].
@@ -66,12 +81,42 @@ fn bump_instance_ttl(e: &Env) {
         .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
 }
 
-fn bump_persistent_ttl(e: &Env, key: impl core::borrow::Borrow<DataKey>) {
-    e.storage().persistent().extend_ttl(
-        key.borrow(),
-        CALL_BOUND_OPERATION_TTL / 2,
-        CALL_BOUND_OPERATION_TTL,
-    );
+/// Ledgers needed to keep an entry alive from `now` until `expires_at`.
+///
+/// Rounds up, so a window that is not a whole number of ledgers is still
+/// covered, and clamps to [`MAX_PERSISTENT_TTL`] because the network rejects a
+/// larger extend-to value.
+pub fn ledgers_until(expires_at: u64, now: u64) -> u32 {
+    if expires_at <= now {
+        return 0;
+    }
+    let seconds = expires_at - now;
+    let ledgers = seconds
+        .checked_add(SECONDS_PER_LEDGER - 1)
+        .map(|rounded| rounded / SECONDS_PER_LEDGER)
+        .unwrap_or(u64::MAX);
+    if ledgers > u64::from(MAX_PERSISTENT_TTL) {
+        MAX_PERSISTENT_TTL
+    } else {
+        ledgers as u32
+    }
+}
+
+/// Extend a persistent entry so that it outlives `expires_at`.
+///
+/// A queued operation must stay readable until its execution window closes,
+/// otherwise `execute_operation` fails with `ProposalNotFound`. The window is
+/// `[eta, expires_at]`, and both `delay` and the configured grace period are
+/// caller-supplied, so the extend-to value is derived from the record itself
+/// instead of a fixed constant. It is never shorter than
+/// [`PERSISTENT_TTL_EXTEND_TO`], and never longer than the network maximum, so
+/// a window farther out than [`MAX_PERSISTENT_TTL`] ledgers is only covered up
+/// to that maximum; reading the record again extends it further.
+fn bump_persistent_ttl(e: &Env, key: impl core::borrow::Borrow<DataKey>, expires_at: u64) {
+    let extend_to = ledgers_until(expires_at, e.ledger().timestamp()).max(PERSISTENT_TTL_EXTEND_TO);
+    e.storage()
+        .persistent()
+        .extend_ttl(key.borrow(), PERSISTENT_TTL_THRESHOLD, extend_to);
 }
 
 pub const fn min_delay_seconds() -> u64 {
@@ -83,6 +128,12 @@ pub fn is_ready(eta: u64, now: u64) -> bool {
 }
 
 pub const GRACE_PERIOD: u64 = 86_400; // 24 hours
+/// Minimum execution grace window: one hour.
+pub const MIN_GRACE_PERIOD: u64 = 3_600;
+/// Maximum execution grace window: 30 days.
+pub const MAX_GRACE_PERIOD: u64 = 30 * 86_400;
+/// Maximum delay accepted by either queue path, including batches: 365 days.
+pub const MAX_DELAY: u64 = 365 * 86_400;
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,6 +178,16 @@ pub struct QueuedOperation {
     pub status: OperationStatus,
 }
 
+/// Roles that separate proposer, executor, and canceller authority.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum TimelockRole {
+    Proposer = 0,
+    Executor = 1,
+    Canceller = 2,
+}
+
 /// Call-bound operation that stores its target, function, arguments, and hash salt.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -162,6 +223,41 @@ pub enum DataKey {
     CallBoundOperation(u64),
     /// Optional configured grace period; absent entries use `GRACE_PERIOD`.
     GracePeriod,
+    /// Role membership: (role, address) → bool.
+    Role(TimelockRole, Address),
+    /// When false, execute_operation requires the Executor role.
+    /// Defaults to true (permissionless execution, preserving legacy behaviour).
+    OpenExecution,
+    /// Once true, role changes must go through a queued self-call.
+    RolesFinalized,
+}
+
+/// Grant a role to an address in instance storage.
+fn set_role(e: &Env, role: TimelockRole, addr: &Address, value: bool) {
+    if value {
+        e.storage()
+            .instance()
+            .set(&DataKey::Role(role, addr.clone()), &true);
+    } else {
+        e.storage()
+            .instance()
+            .remove(&DataKey::Role(role, addr.clone()));
+    }
+}
+
+/// Check whether `addr` holds `role`.
+fn check_role(e: &Env, role: TimelockRole, addr: &Address) -> bool {
+    e.storage()
+        .instance()
+        .get(&DataKey::Role(role, addr.clone()))
+        .unwrap_or(false)
+}
+
+/// Require `addr` to hold `role`, panic with `NotAdmin` otherwise.
+fn require_role(e: &Env, role: TimelockRole, addr: &Address) {
+    if !check_role(e, role, addr) {
+        panic_with_error!(e, ContractError::NotAdmin);
+    }
 }
 
 #[contract]
@@ -218,14 +314,14 @@ fn load_operation(e: &Env, op_id: u64) -> QueuedOperation {
         .persistent()
         .get(&key)
         .unwrap_or_else(|| panic_with_error!(e, ContractError::ProposalNotFound));
-    bump_persistent_ttl(e, key);
+    bump_persistent_ttl(e, key, op.expires_at);
     op
 }
 
 fn store_operation(e: &Env, op: &QueuedOperation) {
     let key = DataKey::Operation(op.id);
     e.storage().persistent().set(&key, op);
-    bump_persistent_ttl(e, key);
+    bump_persistent_ttl(e, key, op.expires_at);
 }
 
 #[contractimpl]
@@ -241,12 +337,29 @@ impl TimelockContract {
         e.storage()
             .instance()
             .set(&DataKey::OperationCounter, &0_u64);
+
+        // Bootstrap: grant admin all three roles so existing behaviour is preserved.
+        set_role(&e, TimelockRole::Proposer, &admin, true);
+        set_role(&e, TimelockRole::Executor, &admin, true);
+        set_role(&e, TimelockRole::Canceller, &admin, true);
+
+        // Open execution by default (permissionless, legacy behaviour).
+        e.storage().instance().set(&DataKey::OpenExecution, &true);
+        // Roles not yet finalized — direct grant/revoke still allowed.
+        e.storage()
+            .instance()
+            .set(&DataKey::RolesFinalized, &false);
     }
 
-    /// Set the grace period applied to newly queued operations.
+    /// Set the grace period applied to newly queued operations and admin proposals.
+    /// Values outside the inclusive one-hour to 30-day range are rejected with
+    /// `ParameterOutOfBounds`; existing operations retain their expiry times.
     pub fn set_grace_period(e: Env, admin: Address, grace_period: u64) {
         bump_instance_ttl(&e);
         Self::require_proposer_admin(&e, &admin);
+        if !(MIN_GRACE_PERIOD..=MAX_GRACE_PERIOD).contains(&grace_period) {
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
         let previous = Self::get_grace_period(e.clone());
         e.storage()
             .instance()
@@ -272,7 +385,8 @@ impl TimelockContract {
     /// stores only the hash and does not invoke any contract on execution.
     pub fn queue_operation(e: Env, proposer: Address, op_hash: BytesN<32>, delay: u64) -> u64 {
         bump_instance_ttl(&e);
-        Self::require_proposer_admin(&e, &proposer);
+        proposer.require_auth();
+        require_role(&e, TimelockRole::Proposer, &proposer);
         Self::require_valid_delay(&e, delay);
 
         // Replay guard: cannot queue an operation that was already executed
@@ -385,6 +499,17 @@ impl TimelockContract {
     pub fn execute_operation(e: Env, op_id: u64) {
         bump_instance_ttl(&e);
 
+        // If open execution is disabled, permissionless callers are rejected.
+        // Use execute_operation_as(executor, op_id) instead.
+        let open: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::OpenExecution)
+            .unwrap_or(true);
+        if !open {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
         // First check if this is a call-bound operation in persistent storage
         let call_bound_key = DataKey::CallBoundOperation(op_id);
         if e.storage().persistent().has(&call_bound_key) {
@@ -487,7 +612,7 @@ impl TimelockContract {
 
         op.status = OperationStatus::Executed;
         e.storage().persistent().set(&key, &op);
-        bump_persistent_ttl(e, key);
+        bump_persistent_ttl(e, key, op.expires_at);
 
         // Also update the instance storage wrapper
         let op_wrapper = QueuedOperation {
@@ -502,30 +627,29 @@ impl TimelockContract {
             .set(&DataKey::Operation(op_id), &op_wrapper);
 
         // Emit event BEFORE the call
-        e.events()
-            .publish(("operation_executed", op_id), op.op_hash.clone());
+        e.events().publish(
+            (Symbol::new(e, "operation_executed"), op_id),
+            op.op_hash.clone(),
+        );
 
         // Invoke the target contract
         e.invoke_contract::<Val>(&op.target, &op.func, op.args.clone());
 
         // Emit post-execution event
         e.events()
-            .publish(("call_executed", op_id), (op.target, op.func));
+            .publish((Symbol::new(e, "call_executed"), op_id), (op.target, op.func));
+        e.events().publish(
+            (Symbol::new(e, "call_executed"), op_id),
+            (op.target, op.func),
+        );
     }
 
-    /// Cancel a pending operation in the queue. Only callable by admin.
+    /// Cancel a pending operation in the queue. Requires the Canceller role.
     pub fn cancel_operation(e: Env, admin: Address, op_id: u64) {
         bump_instance_ttl(&e);
         admin.require_auth();
-        let stored_admin: Address = e
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
 
-        if admin != stored_admin {
-            panic_with_error!(&e, ContractError::NotAdmin);
-        }
+        require_role(&e, TimelockRole::Canceller, &admin);
 
         // Check if this is a call-bound operation
         let call_bound_key = DataKey::CallBoundOperation(op_id);
@@ -544,7 +668,7 @@ impl TimelockContract {
 
             op.status = OperationStatus::Cancelled;
             e.storage().persistent().set(&call_bound_key, &op);
-            bump_persistent_ttl(&e, call_bound_key);
+            bump_persistent_ttl(&e, call_bound_key, op.expires_at);
 
             // Update instance storage wrapper
             let op_wrapper = QueuedOperation {
@@ -559,7 +683,7 @@ impl TimelockContract {
                 .set(&DataKey::Operation(op_id), &op_wrapper);
 
             e.events()
-                .publish(("operation_cancelled", op_id), op.op_hash);
+                .publish((Symbol::new(&e, "operation_cancelled"), op_id), op.op_hash);
         } else {
             // Hash-only operation
             let key = DataKey::Operation(op_id);
@@ -577,13 +701,13 @@ impl TimelockContract {
             op.status = OperationStatus::Cancelled;
             if e.storage().persistent().has(&key) {
                 e.storage().persistent().set(&key, &op);
-                bump_persistent_ttl(&e, key);
+                bump_persistent_ttl(&e, key, op.expires_at);
             } else {
                 e.storage().instance().set(&key, &op);
             }
 
             e.events()
-                .publish(("operation_cancelled", op_id), op.op_hash);
+                .publish((Symbol::new(&e, "operation_cancelled"), op_id), op.op_hash);
         }
     }
 
@@ -592,9 +716,9 @@ impl TimelockContract {
         bump_instance_ttl(&e);
         let key = DataKey::Operation(op_id);
         let op: Option<QueuedOperation> = e.storage().persistent().get(&key);
-        if op.is_some() {
-            bump_persistent_ttl(&e, key);
-            return op;
+        if let Some(op) = op {
+            bump_persistent_ttl(&e, key, op.expires_at);
+            return Some(op);
         }
         e.storage().instance().get(&key)
     }
@@ -604,7 +728,7 @@ impl TimelockContract {
         let key = DataKey::CallBoundOperation(op_id);
         let op: Option<CallBoundOperation> = e.storage().persistent().get(&key);
         if let Some(op) = op {
-            bump_persistent_ttl(&e, key);
+            bump_persistent_ttl(&e, key, op.expires_at);
             Some(CallSpec {
                 target: op.target,
                 func: op.func,
@@ -660,7 +784,7 @@ impl TimelockContract {
                 .persistent()
                 .get::<DataKey, QueuedOperation>(&key)
             {
-                bump_persistent_ttl(&e, key);
+                bump_persistent_ttl(&e, key, op.expires_at);
                 page.push_back(op);
             }
         }
@@ -669,20 +793,15 @@ impl TimelockContract {
 
     fn require_proposer_admin(e: &Env, proposer: &Address) {
         proposer.require_auth();
-        let admin: Address = e
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic_with_error!(e, ContractError::NotInitialized));
-
-        if proposer != &admin {
-            panic_with_error!(e, ContractError::NotAdmin);
-        }
+        require_role(e, TimelockRole::Proposer, proposer);
     }
 
     fn require_valid_delay(e: &Env, delay: u64) {
         if delay < min_delay_seconds() {
             panic_with_error!(e, ContractError::TimelockNotReady);
+        }
+        if delay > MAX_DELAY {
+            panic_with_error!(e, ContractError::ParameterOutOfBounds);
         }
     }
 
@@ -717,7 +836,7 @@ impl TimelockContract {
         };
         let op_key = DataKey::CallBoundOperation(op_id);
         e.storage().persistent().set(&op_key, &op);
-        bump_persistent_ttl(e, op_key);
+        bump_persistent_ttl(e, op_key, expires_at);
 
         let op_wrapper = QueuedOperation {
             id: op_id,
@@ -813,6 +932,192 @@ impl TimelockContract {
         );
     }
 
+    // -----------------------------------------------------------------------
+    // Role management
+    // -----------------------------------------------------------------------
+
+    /// Grant a role to an address.
+    ///
+    /// Before `finalize_roles`, the admin may call this directly.
+    /// After `finalize_roles`, this must be called via a queued self-call
+    /// (i.e. `invoker == e.current_contract_address()`).
+    pub fn grant_role(e: Env, invoker: Address, role: TimelockRole, addr: Address) {
+        bump_instance_ttl(&e);
+        invoker.require_auth();
+
+        let finalized: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::RolesFinalized)
+            .unwrap_or(false);
+
+        if finalized {
+            if invoker != e.current_contract_address() {
+                panic_with_error!(&e, ContractError::NotAdmin);
+            }
+        } else {
+            let admin = Self::get_admin(e.clone());
+            if invoker != admin {
+                panic_with_error!(&e, ContractError::NotAdmin);
+            }
+        }
+
+        set_role(&e, role, &addr, true);
+
+        e.events().publish(
+            (Symbol::new(&e, "role_granted"), role),
+            (addr,),
+        );
+    }
+
+    /// Revoke a role from an address.
+    ///
+    /// Same authorization rules as `grant_role`.
+    pub fn revoke_role(e: Env, invoker: Address, role: TimelockRole, addr: Address) {
+        bump_instance_ttl(&e);
+        invoker.require_auth();
+
+        let finalized: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::RolesFinalized)
+            .unwrap_or(false);
+
+        if finalized {
+            if invoker != e.current_contract_address() {
+                panic_with_error!(&e, ContractError::NotAdmin);
+            }
+        } else {
+            let admin = Self::get_admin(e.clone());
+            if invoker != admin {
+                panic_with_error!(&e, ContractError::NotAdmin);
+            }
+        }
+
+        set_role(&e, role, &addr, false);
+
+        e.events().publish(
+            (Symbol::new(&e, "role_revoked"), role),
+            (addr,),
+        );
+    }
+
+    /// Check whether `addr` holds `role`.
+    pub fn has_role(e: Env, role: TimelockRole, addr: Address) -> bool {
+        bump_instance_ttl(&e);
+        check_role(&e, role, &addr)
+    }
+
+    /// Set the open-execution flag.
+    ///
+    /// When `open = true` (default), `execute_operation` is permissionless.
+    /// When `open = false`, only addresses with the Executor role may call
+    /// `execute_operation_as`.
+    ///
+    /// Requires admin auth (pre-finalize) or self-call (post-finalize).
+    pub fn set_open_execution(e: Env, invoker: Address, open: bool) {
+        bump_instance_ttl(&e);
+        invoker.require_auth();
+
+        let finalized: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::RolesFinalized)
+            .unwrap_or(false);
+
+        if finalized {
+            if invoker != e.current_contract_address() {
+                panic_with_error!(&e, ContractError::NotAdmin);
+            }
+        } else {
+            let admin = Self::get_admin(e.clone());
+            if invoker != admin {
+                panic_with_error!(&e, ContractError::NotAdmin);
+            }
+        }
+
+        e.storage().instance().set(&DataKey::OpenExecution, &open);
+    }
+
+    /// Finalize the role configuration.
+    ///
+    /// After this call, role changes (`grant_role`, `revoke_role`,
+    /// `set_open_execution`) require the invoker to be the contract itself,
+    /// i.e. they must come through a queued, time-delayed self-call.
+    ///
+    /// Requires admin auth. Idempotent (calling again is a no-op).
+    pub fn finalize_roles(e: Env, admin: Address) {
+        bump_instance_ttl(&e);
+        admin.require_auth();
+        let stored_admin = Self::get_admin(e.clone());
+        if admin != stored_admin {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::RolesFinalized, &true);
+
+        e.events()
+            .publish((Symbol::new(&e, "roles_finalized"),), admin);
+    }
+
+    /// Execute a queued operation with explicit executor auth.
+    ///
+    /// When `OpenExecution = false`, use this instead of `execute_operation`.
+    /// The `executor` must hold the `Executor` role.
+    pub fn execute_operation_as(e: Env, executor: Address, op_id: u64) {
+        bump_instance_ttl(&e);
+        executor.require_auth();
+
+        let open: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::OpenExecution)
+            .unwrap_or(true);
+
+        if !open {
+            require_role(&e, TimelockRole::Executor, &executor);
+        }
+
+        let mut op: QueuedOperation = e
+            .storage()
+            .instance()
+            .get(&DataKey::Operation(op_id))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+
+        if op.status != OperationStatus::Pending {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+
+        let now = e.ledger().timestamp();
+        if !is_ready(op.eta, now) {
+            panic_with_error!(&e, ContractError::TimelockNotReady);
+        }
+
+        if now > op.expires_at {
+            panic_with_error!(&e, ContractError::SignatureExpired);
+        }
+
+        if e.storage()
+            .instance()
+            .get(&DataKey::ExecutedOp(op.op_hash.clone()))
+            .unwrap_or(false)
+        {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::ExecutedOp(op.op_hash.clone()), &true);
+
+        op.status = OperationStatus::Executed;
+        e.storage().instance().set(&DataKey::Operation(op_id), &op);
+
+        e.events()
+            .publish((Symbol::new(&e, "operation_executed"), op_id), op.op_hash);
+    }
+
     /// Accept a pending admin proposal once its delay has elapsed.
     pub fn accept_admin(e: Env) {
         bump_instance_ttl(&e);
@@ -877,6 +1182,9 @@ mod test_call_binding;
 
 #[cfg(test)]
 mod test_events_schema;
+
+#[cfg(test)]
+mod test_roles;
 
 #[cfg(test)]
 mod test_delay_boundaries;

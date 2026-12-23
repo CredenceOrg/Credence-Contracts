@@ -323,6 +323,7 @@ pub const ALL_VARIANTS: &[(&str, ContractError)] = &[
         "TokenChangeWithBalance",
         ContractError::TokenChangeWithBalance,
     ), // 612
+    ("SignatureNotFound", ContractError::SignatureNotFound), // 613
     // --- Arithmetic (700-799) ---
     ("Overflow", ContractError::Overflow),             // 700
     ("Underflow", ContractError::Underflow),           // 701

@@ -9,7 +9,7 @@
 #![cfg(test)]
 
 use crate::{CredenceTreasury, CredenceTreasuryClient, FundSource};
-use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{Address, Env};
 
 fn setup(e: &Env) -> (CredenceTreasuryClient<'_>, Address, Address) {
@@ -18,7 +18,9 @@ fn setup(e: &Env) -> (CredenceTreasuryClient<'_>, Address, Address) {
     let admin = Address::generate(e);
 
     let token_admin = Address::generate(e);
-    let token_id = e.register_stellar_asset_contract(token_admin.clone());
+    let token_id = e
+        .register_stellar_asset_contract_v2(token_admin.clone())
+        .address();
 
     e.mock_all_auths();
     client.initialize(&admin, &token_id);
