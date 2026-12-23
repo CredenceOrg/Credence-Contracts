@@ -568,6 +568,15 @@ mod tests {
 
     const BOND_TTL_THRESHOLD: u32 = STORAGE_TTL_THRESHOLD;
 
+    /// Assert that a generated `try_*` client call failed with the given
+    /// `ContractError` variant, without depending on its numeric wire code.
+    macro_rules! assert_contract_error {
+        ($result:expr, $expected:expr) => {{
+            let err = $result.unwrap_err().unwrap();
+            assert_eq!(err, soroban_sdk::Error::from($expected));
+        }};
+    }
+
     /// Helper: set the ledger timestamp to an absolute value.
     fn set_timestamp(e: &Env, ts: u64) {
         e.ledger().with_mut(|li| li.timestamp = ts);
@@ -640,27 +649,33 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #216)")]
     fn test_duration_zero_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &0_u64);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &0_u64),
+            ContractError::InvalidBondDuration
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #216)")]
     fn test_duration_above_max_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &(MAX_BOND_DURATION + 1));
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &(MAX_BOND_DURATION + 1)),
+            ContractError::InvalidBondDuration
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #216)")]
     fn test_duration_well_above_max_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &(10 * 365 * 86_400));
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &(10 * 365 * 86_400)),
+            ContractError::InvalidBondDuration
+        );
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -679,7 +694,6 @@ mod tests {
 
     /// Near u64::MAX: a duration that causes overflow should be rejected.
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #700)")]
     fn test_overflow_near_u64_max() {
         let e = Env::default();
         e.mock_all_auths();
@@ -695,12 +709,14 @@ mod tests {
 
         let owner = Address::generate(&e);
         // (u64::MAX - 10) + 11 = u64::MAX + 1 = overflow
-        client.create_bond(&owner, &1000_i128, &11_u64);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &11_u64),
+            ContractError::Overflow
+        );
     }
 
     /// At u64::MAX, even MIN_BOND_DURATION (1) overflows.
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #700)")]
     fn test_overflow_at_u64_max() {
         let e = Env::default();
         e.mock_all_auths();
@@ -715,7 +731,10 @@ mod tests {
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &MIN_BOND_DURATION);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &MIN_BOND_DURATION),
+            ContractError::Overflow
+        );
     }
 
     /// At `u64::MAX - MAX_BOND_DURATION`, a max-duration bond should succeed
@@ -743,7 +762,6 @@ mod tests {
 
     /// MAX_BOND_DURATION + 1 is rejected by bounds check (before overflow check).
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #216)")]
     fn test_max_duration_plus_one_at_boundary_rejected() {
         let e = Env::default();
         e.mock_all_auths();
@@ -759,7 +777,10 @@ mod tests {
         client.initialize(&admin, &token_addr);
 
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &1000_i128, &(MAX_BOND_DURATION + 1));
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &(MAX_BOND_DURATION + 1)),
+            ContractError::InvalidBondDuration
+        );
     }
 
     /// At the overflow boundary, a sub-max duration still works.
@@ -791,13 +812,15 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #204)")]
     fn test_withdraw_before_expiry_panics() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         client.create_bond(&owner, &1000_i128, &86_400_u64);
         // No time advancement — withdraw should fail.
-        client.withdraw(&owner);
+        assert_contract_error!(
+            client.try_withdraw(&owner),
+            ContractError::LockupNotExpired
+        );
     }
 
     #[test]
@@ -866,19 +889,23 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #214)")]
     fn test_amount_zero_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &0_i128, &86_400_u64);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &0_i128, &86_400_u64),
+            ContractError::InvalidBondAmount
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #214)")]
     fn test_amount_negative_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.create_bond(&owner, &(-1000_i128), &86_400_u64);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &(-1000_i128), &86_400_u64),
+            ContractError::InvalidBondAmount
+        );
     }
 
     #[test]
@@ -894,12 +921,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #218)")]
     fn test_duplicate_bond_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         client.create_bond(&owner, &5000_i128, &86_400_u64);
-        client.create_bond(&owner, &5000_i128, &86_400_u64);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &5000_i128, &86_400_u64),
+            ContractError::BondAlreadyExists
+        );
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -963,13 +992,15 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #210)")]
     fn test_early_exit_without_penalty_panics() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
         // No penalty config set — penalty_bps defaults to 0.
         client.create_bond(&owner, &1000_i128, &86_400_u64);
-        client.withdraw_early(&owner);
+        assert_contract_error!(
+            client.try_withdraw_early(&owner),
+            ContractError::EarlyExitConfigNotSet
+        );
     }
 
     #[test]
@@ -1007,19 +1038,23 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #100)")]
     fn test_non_admin_cannot_set_penalty_config() {
         let (e, _admin, _token, client) = setup();
         let impostor = Address::generate(&e);
         let treasury = Address::generate(&e);
-        client.set_penalty_config(&impostor, &treasury, &100_u32);
+        assert_contract_error!(
+            client.try_set_penalty_config(&impostor, &treasury, &100_u32),
+            ContractError::NotAdmin
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #2)")]
     fn test_double_initialize_panics() {
         let (_e, admin, token, client) = setup();
-        client.initialize(&admin, &token);
+        assert_contract_error!(
+            client.try_initialize(&admin, &token),
+            ContractError::AlreadyInitialized
+        );
     }
 
     #[test]
@@ -1147,11 +1182,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #240)")]
     fn test_collect_fees_panics_when_no_fees() {
         let (e, admin, _token, client) = setup();
         let collector = Address::generate(&e);
-        client.collect_fees(&admin, &collector);
+        assert_contract_error!(
+            client.try_collect_fees(&admin, &collector),
+            ContractError::NoFeesToCollect
+        );
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1176,7 +1213,6 @@ mod tests {
 
     /// Early exit exactly at `bond_expiry` must be rejected (must use withdraw).
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #241)")]
     fn test_early_exit_exactly_at_expiry_rejected() {
         let e = Env::default();
         e.mock_all_auths();
@@ -1197,7 +1233,10 @@ mod tests {
         let bond = client.create_bond(&owner, &1000_i128, &86_400_u64);
 
         set_timestamp(&e, bond.bond_expiry);
-        client.withdraw_early(&owner);
+        assert_contract_error!(
+            client.try_withdraw_early(&owner),
+            ContractError::LockupAlreadyElapsed
+        );
     }
 
     /// Early exit one second before expiry must succeed.
@@ -1234,7 +1273,6 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #200)")]
     fn test_double_withdraw_rejected() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
@@ -1243,11 +1281,13 @@ mod tests {
         set_timestamp(&e, 86_401);
         client.withdraw(&owner);
         // Second withdraw must fail because bond is inactive.
-        client.withdraw(&owner);
+        assert_contract_error!(
+            client.try_withdraw(&owner),
+            ContractError::BondNotFound
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #200)")]
     fn test_withdraw_early_after_withdraw_rejected() {
         let e = Env::default();
         e.mock_all_auths();
@@ -1270,7 +1310,10 @@ mod tests {
         set_timestamp(&e, 86_401);
         client.withdraw(&owner);
         // Early exit after full withdraw must fail.
-        client.withdraw_early(&owner);
+        assert_contract_error!(
+            client.try_withdraw_early(&owner),
+            ContractError::BondNotFound
+        );
     }
 
     /// After a bond is withdrawn (inactive), a new bond can be created by the
@@ -1327,27 +1370,33 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #200)")]
     fn test_get_bond_missing_panics() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.get_bond(&owner);
+        assert_contract_error!(
+            client.try_get_bond(&owner),
+            ContractError::BondNotFound
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #200)")]
     fn test_withdraw_missing_bond_panics() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.withdraw(&owner);
+        assert_contract_error!(
+            client.try_withdraw(&owner),
+            ContractError::BondNotFound
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #200)")]
     fn test_withdraw_early_missing_bond_panics() {
         let (e, _admin, _token, client) = setup();
         let owner = Address::generate(&e);
-        client.withdraw_early(&owner);
+        assert_contract_error!(
+            client.try_withdraw_early(&owner),
+            ContractError::BondNotFound
+        );
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1363,19 +1412,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #211)")]
     fn test_penalty_bps_above_max_rejected() {
         let (e, admin, _token, client) = setup();
         let treasury = Address::generate(&e);
-        client.set_penalty_config(&admin, &treasury, &10_001_u32);
+        assert_contract_error!(
+            client.try_set_penalty_config(&admin, &treasury, &10_001_u32),
+            ContractError::InvalidPenaltyBps
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #211)")]
     fn test_fee_bps_above_max_rejected() {
         let (e, admin, _token, client) = setup();
         let treasury = Address::generate(&e);
-        client.set_fee_config(&admin, &treasury, &10_001_u32);
+        assert_contract_error!(
+            client.try_set_fee_config(&admin, &treasury, &10_001_u32),
+            ContractError::InvalidPenaltyBps
+        );
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1552,7 +1605,6 @@ mod tests {
     // ═══════════════════════════════════════════════════════════════════════════
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #1)")]
     fn test_create_bond_before_initialize_panics() {
         let e = Env::default();
         e.mock_all_auths();
@@ -1562,18 +1614,23 @@ mod tests {
 
         let owner = Address::generate(&e);
         // No initialize call — token is not set.
-        client.create_bond(&owner, &1000_i128, &86_400_u64);
+        assert_contract_error!(
+            client.try_create_bond(&owner, &1000_i128, &86_400_u64),
+            ContractError::NotInitialized
+        );
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #1)")]
     fn test_get_admin_before_initialize_panics() {
         let e = Env::default();
         e.mock_all_auths();
 
         let contract_id = e.register(FixedDurationBond, ());
         let client = FixedDurationBondClient::new(&e, &contract_id);
-        client.get_admin();
+        assert_contract_error!(
+            client.try_get_admin(),
+            ContractError::NotInitialized
+        );
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
