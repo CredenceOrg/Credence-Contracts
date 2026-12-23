@@ -1,10 +1,10 @@
 extern crate std;
 
-use crate::{ActionType, CredenceMultiSig, CredenceMultiSigClient, ProposalStatus};
+use crate::{ActionType, CredenceMultiSig, CredenceMultiSigClient, ProposalCall, ProposalStatus};
 use proptest::prelude::*;
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
-    Address, BytesN, Env, String, Vec,
+    Address, BytesN, Env, String, Symbol, Vec,
 };
 
 fn setup(e: &Env) -> (CredenceMultiSigClient, Address, Vec<Address>) {
@@ -210,6 +210,7 @@ fn test_remove_signer_invalidates_removed_signature_at_execute() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -245,6 +246,7 @@ fn test_remove_signer_keeps_proposal_executable_when_threshold_still_met() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -277,6 +279,7 @@ fn test_readd_signer_restores_prior_signature_at_execute() {
     let proposal_id = client.submit_proposal(
         &signers.get(0).unwrap(),
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -347,6 +350,7 @@ fn test_submit_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &description,
         &0_u64,
         &None,
@@ -378,6 +382,7 @@ fn test_submit_proposal_non_signer() {
         &None,
         &None,
         &None,
+        &None,
         &description,
         &0_u64,
         &None,
@@ -398,6 +403,7 @@ fn test_submit_proposal_empty_description() {
     client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -623,6 +629,7 @@ fn test_submit_multiple_proposals() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Proposal 1"),
         &0_u64,
         &None,
@@ -632,6 +639,7 @@ fn test_submit_multiple_proposals() {
     let id2 = client.submit_proposal(
         &proposer,
         &ActionType::Transfer,
+        &None,
         &None,
         &None,
         &None,
@@ -662,6 +670,7 @@ fn test_sign_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -687,6 +696,7 @@ fn test_sign_proposal_non_signer() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -726,6 +736,7 @@ fn test_double_sign() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -747,6 +758,7 @@ fn test_multiple_signers_sign() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -778,6 +790,7 @@ fn test_execute_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -805,6 +818,7 @@ fn test_execute_proposal_insufficient_signatures() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -844,6 +858,7 @@ fn test_execute_already_executed() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -873,6 +888,7 @@ fn identical_payload_cannot_execute_twice_with_same_salt() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Identical proposal"),
         &0_u64,
         &None,
@@ -886,6 +902,7 @@ fn identical_payload_cannot_execute_twice_with_same_salt() {
     let id2 = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -919,6 +936,7 @@ fn op_hash_is_derived_from_payload() {
         &Some(target.clone()),
         &Some(function_name.clone()),
         &Some(arguments.clone()),
+        &None,
         &description,
         &0,
         &None,
@@ -930,6 +948,7 @@ fn op_hash_is_derived_from_payload() {
         &Some(target.clone()),
         &Some(function_name.clone()),
         &Some(arguments.clone()),
+        &None,
         &description,
         &0,
         &None,
@@ -941,6 +960,7 @@ fn op_hash_is_derived_from_payload() {
         &Some(target.clone()),
         &Some(function_name.clone()),
         &Some(arguments.clone()),
+        &None,
         &salt,
     );
     assert_eq!(client.get_proposal(&id1).op_hash, expected);
@@ -953,6 +973,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(Address::generate(&e)),
             &Some(function_name.clone()),
             &Some(arguments.clone()),
+            &None,
             &salt,
         )
     );
@@ -963,6 +984,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(target.clone()),
             &Some(String::from_str(&e, "refund")),
             &Some(arguments.clone()),
+            &None,
             &salt,
         )
     );
@@ -973,6 +995,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(target.clone()),
             &Some(function_name),
             &Some(soroban_sdk::Bytes::from_slice(&e, &[3, 2, 1])),
+            &None,
             &salt,
         )
     );
@@ -983,6 +1006,7 @@ fn op_hash_is_derived_from_payload() {
             &Some(target),
             &Some(String::from_str(&e, "pay")),
             &Some(arguments),
+            &None,
             &salt,
         )
     );
@@ -1005,6 +1029,7 @@ fn different_payload_cannot_block_honest_proposal() {
         &Some(signer_c.clone()),
         &Some(String::from_str(&e, "pay")),
         &Some(soroban_sdk::Bytes::from_slice(&e, &[10])),
+        &None,
         &String::from_str(&e, "Honest transfer"),
         &0,
         &None,
@@ -1016,6 +1041,7 @@ fn different_payload_cannot_block_honest_proposal() {
         &Some(signer_a.clone()),
         &Some(String::from_str(&e, "change_config")),
         &Some(soroban_sdk::Bytes::from_slice(&e, &[20])),
+        &None,
         &String::from_str(&e, "Unrelated change"),
         &0,
         &None,
@@ -1051,6 +1077,10 @@ fn compute_op_hash_matches_stored() {
     let target = Some(Address::generate(&e));
     let function_name = Some(String::from_str(&e, "update"));
     let arguments = Some(soroban_sdk::Bytes::from_slice(&e, &[5, 6]));
+    let call = Some(ProposalCall {
+        func: Symbol::new(&e, "update"),
+        args: Vec::new(&e),
+    });
     let salt = BytesN::from_array(&e, &[88; 32]);
     let proposal_id = client.submit_proposal(
         &proposer,
@@ -1058,6 +1088,7 @@ fn compute_op_hash_matches_stored() {
         &target,
         &function_name,
         &arguments,
+        &call,
         &String::from_str(&e, "Update"),
         &0,
         &None,
@@ -1066,7 +1097,14 @@ fn compute_op_hash_matches_stored() {
 
     let proposal = client.get_proposal(&proposal_id);
     assert_eq!(
-        client.compute_op_hash(&action_type, &target, &function_name, &arguments, &salt,),
+        client.compute_op_hash(
+            &action_type,
+            &target,
+            &function_name,
+            &arguments,
+            &call,
+            &salt,
+        ),
         proposal.op_hash
     );
 }
@@ -1082,6 +1120,7 @@ fn test_execute_with_exact_threshold() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1117,6 +1156,7 @@ fn test_reject_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -1144,6 +1184,7 @@ fn test_reject_already_rejected() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &0_u64,
         &None,
@@ -1166,6 +1207,7 @@ fn test_sign_rejected_proposal() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1200,6 +1242,7 @@ fn test_sign_expired_proposal() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test proposal"),
         &1500_u64, // expires at 1500
         &None,
@@ -1229,6 +1272,7 @@ fn test_execute_expired_proposal() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1271,6 +1315,7 @@ fn test_threshold_1_of_1() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test"),
         &0_u64,
         &None,
@@ -1295,6 +1340,7 @@ fn test_threshold_3_of_3() {
     let proposal_id = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1332,6 +1378,7 @@ fn test_threshold_2_of_5() {
     let proposal_id = client.submit_proposal(
         &signers.get(0).unwrap(),
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1392,6 +1439,7 @@ fn test_complex_scenario_multiple_proposals() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Proposal 1"),
         &0_u64,
         &None,
@@ -1404,6 +1452,7 @@ fn test_complex_scenario_multiple_proposals() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Proposal 2"),
         &0_u64,
         &None,
@@ -1413,6 +1462,7 @@ fn test_complex_scenario_multiple_proposals() {
     let id3 = client.submit_proposal(
         &signers.get(2).unwrap(),
         &ActionType::Custom,
+        &None,
         &None,
         &None,
         &None,
@@ -1466,6 +1516,7 @@ fn test_signer_management_workflow() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Test"),
         &0_u64,
         &None,
@@ -1505,6 +1556,7 @@ fn test_prune_expired_proposals_basic() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Expired proposal"),
         &1200_u64,
         &None,
@@ -1518,6 +1570,7 @@ fn test_prune_expired_proposals_basic() {
         &None,
         &None,
         &None,
+        &None,
         &String::from_str(&e, "Pending proposal"),
         &2000_u64,
         &None,
@@ -1528,6 +1581,7 @@ fn test_prune_expired_proposals_basic() {
     let id2 = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1545,6 +1599,7 @@ fn test_prune_expired_proposals_basic() {
     let id3 = client.submit_proposal(
         &proposer,
         &ActionType::ConfigChange,
+        &None,
         &None,
         &None,
         &None,
@@ -1610,6 +1665,7 @@ fn test_prune_expired_proposals_max_iter() {
         client.submit_proposal(
             &proposer,
             &ActionType::ConfigChange,
+            &None,
             &None,
             &None,
             &None,

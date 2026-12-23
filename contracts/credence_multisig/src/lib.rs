@@ -39,6 +39,8 @@ mod boundary_recovery_tests;
 #[cfg(test)]
 mod test_access_control;
 #[cfg(test)]
+mod test_execute_call;
+#[cfg(test)]
 mod test_governable;
 #[cfg(test)]
 mod test_max_pause_signers;

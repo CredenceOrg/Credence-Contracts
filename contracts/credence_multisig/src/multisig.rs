@@ -1,15 +1,20 @@
-//! Boundary and recovery test coverage for multisig entry points.
 //! # Credence Multi-Signature Contract
 //!
 //! Generic multi-signature contract for governance and administrative actions.
 //! Supports configurable signer threshold, proposal submissions, signature counting,
 //! and execution at threshold. Can be used for any administrative action requiring
 //! multi-party approval.
+//!
+//! `ActionType::ContractCall` proposals bind a concrete target, function symbol,
+//! and argument vector into the proposal and its operation hash. Executing one
+//! applies the executed effects first and then invokes the target contract, so a
+//! failed target call reverts the whole invocation and leaves the proposal
+//! pending. Other action types remain mark-only governance records.
 
 use credence_errors::ContractError;
 use soroban_sdk::{
     contract, contractimpl, contracttype, panic_with_error, xdr::ToXdr, Address, Bytes, BytesN,
-    Env, String, Symbol, Vec,
+    Env, String, Symbol, Val, Vec,
 };
 
 /// Type of action that can be proposed and executed.
@@ -49,6 +54,16 @@ pub enum ProposalStatus {
     Rejected = 2,
     /// Proposal has expired.
     Expired = 3,
+}
+
+/// Concrete host-invokable call stored for a `ContractCall` proposal.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalCall {
+    /// Target contract function symbol.
+    pub func: Symbol,
+    /// Arguments encoded as Soroban host values.
+    pub args: Vec<Val>,
 }
 
 /// A multi-signature proposal.
@@ -119,6 +134,8 @@ pub enum DataKey {
     ProposalGovernance(u64),
     /// One-way switch disabling admin signer and threshold changes.
     AdminGovernanceLocked,
+    /// Invokable call payload for a `ContractCall` proposal (appended key).
+    ProposalCall(u64),
 }
 
 /// Hard cap on max_iter for proposal pruning to prevent out-of-gas.
@@ -350,6 +367,10 @@ impl CredenceMultiSig {
     }
 
     /// Submit a new proposal. Only signers can submit proposals.
+    ///
+    /// `ContractCall` proposals require a target (which must not be this
+    /// multisig itself) and an invokable `call`. Supplying a `call` for any
+    /// other action type is rejected.
     pub fn submit_proposal(
         e: Env,
         proposer: Address,
@@ -357,6 +378,7 @@ impl CredenceMultiSig {
         target: Option<Address>,
         function_name: Option<String>,
         arguments: Option<Bytes>,
+        call: Option<ProposalCall>,
         description: String,
         expires_at: u64,
         metadata: Option<String>,
@@ -384,12 +406,15 @@ impl CredenceMultiSig {
             panic_with_error!(&e, ContractError::ExpiryInPast);
         }
 
+        Self::validate_call(&e, &action_type, &target, &call);
+
         let op_hash = Self::compute_op_hash(
             e.clone(),
             action_type.clone(),
             target.clone(),
             function_name.clone(),
             arguments.clone(),
+            call.clone(),
             salt,
         );
 
@@ -423,6 +448,11 @@ impl CredenceMultiSig {
         e.storage()
             .instance()
             .set(&DataKey::Proposal(id), &proposal);
+        if let Some(call) = call {
+            e.storage()
+                .instance()
+                .set(&DataKey::ProposalCall(id), &call);
+        }
         e.storage()
             .instance()
             .set(&DataKey::SignatureCount(id), &0_u32);
@@ -439,13 +469,16 @@ impl CredenceMultiSig {
     ///
     /// The preimage is the concatenation of the XDR encodings of the signature
     /// domain, this contract's address, action type, target, function name,
-    /// arguments, and salt, in that order.
+    /// arguments, the invokable call (its function symbol and argument vector),
+    /// and salt, in that order. Including the call binds signer approvals to the
+    /// exact target function and arguments that `execute_proposal` will invoke.
     pub fn compute_op_hash(
         e: Env,
         action_type: ActionType,
         target: Option<Address>,
         function_name: Option<String>,
         arguments: Option<Bytes>,
+        call: Option<ProposalCall>,
         salt: BytesN<32>,
     ) -> BytesN<32> {
         let mut preimage = Bytes::new(&e);
@@ -455,6 +488,7 @@ impl CredenceMultiSig {
         preimage.append(&target.to_xdr(&e));
         preimage.append(&function_name.to_xdr(&e));
         preimage.append(&arguments.to_xdr(&e));
+        preimage.append(&call.to_xdr(&e));
         preimage.append(&salt.to_xdr(&e));
 
         e.crypto().sha256(&preimage).into()
@@ -633,10 +667,32 @@ impl CredenceMultiSig {
             .instance()
             .set(&DataKey::Proposal(proposal_id), &proposal);
 
+        let is_contract_call = proposal.action_type == ActionType::ContractCall;
         e.events().publish(
             (Symbol::new(&e, "proposal_executed"), proposal_id, op_hash),
-            (proposal.action_type, signatures),
+            (proposal.action_type.clone(), signatures),
         );
+
+        if is_contract_call {
+            let target = proposal
+                .target
+                .clone()
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::InvalidPauseAction));
+            let call: ProposalCall = e
+                .storage()
+                .instance()
+                .get(&DataKey::ProposalCall(proposal_id))
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::InvalidPauseAction));
+
+            // Effects are already written above; a failed target call reverts
+            // them, leaving the proposal Pending and its op hash unexecuted.
+            e.invoke_contract::<Val>(&target, &call.func, call.args);
+
+            e.events().publish(
+                (Symbol::new(&e, "proposal_call_executed"), proposal_id),
+                (target, call.func),
+            );
+        }
     }
 
     /// Reject a proposal. Only admin can reject.
@@ -700,8 +756,11 @@ impl CredenceMultiSig {
                         && now >= proposal.expires_at);
 
                 if is_expired {
-                    // Remove proposal itself
+                    // Remove proposal itself and any stored call payload
                     e.storage().instance().remove(&proposal_key);
+                    e.storage()
+                        .instance()
+                        .remove(&DataKey::ProposalCall(proposal_id));
 
                     // Remove signatures/approvals for all current signers
                     for signer in signers.iter() {
@@ -742,6 +801,14 @@ impl CredenceMultiSig {
             .instance()
             .get(&DataKey::Proposal(proposal_id))
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound))
+    }
+
+    /// Get the stored invokable call for a proposal, if it is a `ContractCall`.
+    pub fn get_proposal_call(e: Env, proposal_id: u64) -> Option<ProposalCall> {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::ProposalCall(proposal_id))
     }
 
     /// Check if a deterministic operation hash has already been executed.
@@ -852,6 +919,36 @@ impl CredenceMultiSig {
             .unwrap_or(false);
         if !is_signer {
             panic_with_error!(e, ContractError::NotSigner);
+        }
+    }
+
+    /// Validate the call payload for the action type.
+    ///
+    /// Self-targeted `ContractCall` proposals are rejected: this multisig does
+    /// not expose an intentional self-governance entrypoint, and allowing a
+    /// proposal to re-enter its own signer/admin entrypoints would let a
+    /// threshold of signers bypass the normal proposal lifecycle.
+    fn validate_call(
+        e: &Env,
+        action_type: &ActionType,
+        target: &Option<Address>,
+        call: &Option<ProposalCall>,
+    ) {
+        if *action_type != ActionType::ContractCall {
+            if call.is_some() {
+                panic_with_error!(e, ContractError::InvalidPauseAction);
+            }
+            return;
+        }
+
+        let target = target
+            .as_ref()
+            .unwrap_or_else(|| panic_with_error!(e, ContractError::InvalidPauseAction));
+        if call.is_none() {
+            panic_with_error!(e, ContractError::InvalidPauseAction);
+        }
+        if *target == e.current_contract_address() {
+            panic_with_error!(e, ContractError::InvalidContractAddress);
         }
     }
 
