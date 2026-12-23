@@ -23,6 +23,12 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 
 ### Admin
 
+| Function             | Parameters                               | Description                                                                                |
+| -------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `initialize`         | `admin: Address, token: Address`         | One-time setup. Stores admin and token. Panics if called again.                            |
+| `set_fee_config`     | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled; capped at `MAX_FEE_BPS` (1,000 = 10%). Values above panic with `InvalidFeeBps`. |
+| `set_penalty_config` | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled. |
+| `collect_fees`       | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                      |
 | Function                   | Parameters                               | Description                                                                                                                      |
 | -------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `initialize`               | `admin: Address, token: Address`         | One-time setup. Stores admin and token. Panics if called again.                                                                  |
@@ -86,6 +92,7 @@ pub struct FixedBond {
 9. **CEI pattern** — Bond state is removed from storage _before_ any token transfer.
 10. **Positive amounts only** — `amount <= 0` panics.
 11. **Bounded duration** — duration must be between 1 second and 365 days inclusive; out-of-range values panic.
+12. **Bounded creation fee** — `fee_bps` must be at most `MAX_FEE_BPS` (1,000 bps = 10%); higher values panic with `InvalidFeeBps`. `create_bond` also rejects with `InvalidBondAmount` any bond whose net amount after fees would be zero, before writing state.
 12. **Two-step admin transfer** — Admin handover requires two separate transactions: `propose_admin` by the current admin followed by `accept_admin` by the pending admin. A single compromised transaction or typo cannot silently move governance. `cancel_admin_proposal` lets the current admin abort an in-flight proposal at any time before acceptance.
 
 ---

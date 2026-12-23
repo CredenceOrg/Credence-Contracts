@@ -201,7 +201,7 @@ fn compute_call_hash(
     preimage.append(&e.current_contract_address().to_xdr(e));
     preimage.append(&target.to_xdr(e));
     preimage.append(&func.to_xdr(e));
-    preimage.append(&args.to_xdr(e));
+    preimage.append(&args.clone().to_xdr(e));
     preimage.append(&salt.to_xdr(e));
     e.crypto().sha256(&preimage).to_bytes()
 }
