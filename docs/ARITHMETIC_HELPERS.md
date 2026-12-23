@@ -115,9 +115,11 @@ transaction.
 | Helper | Rounding | Panics on overflow | Uses wide intermediate |
 |--------|----------|-------------------|----------------------|
 | `bps` | Down (truncate) | No — saturates on `value * bps` overflow | No — uses `saturating_mul` |
+| `checked_bps` | Down (truncate) | No — returns `Err(Overflow)` / `Err(InvalidFeeBps)` | Yes — 256-bit intermediate |
 | `bps_round_up` | Up | Yes (via `mul_div_i128`) | Yes |
 | `bps_u64` | Down (truncate) | Yes (via `mul_u64`) | No — `amount * bps` must fit in `u64` |
 | `split_bps` | Down (truncate) | No — saturates on overflow/underflow | No — uses `saturating_mul`/`saturating_sub` |
+| `checked_split_bps` | Down (truncate) | No — returns `Err(Overflow)` / `Err(InvalidFeeBps)` | Yes — 256-bit intermediate |
 | `sat_mul_bps` | Down (truncate) | No — saturates | Yes |
 
 ### `bps`
@@ -129,6 +131,17 @@ pub fn bps(value: i128, bps: u32) -> i128
 Computes `value.saturating_mul(bps as i128) / 10_000`. Saturates on
 multiplication overflow instead of panicking. For wide 256-bit intermediate
 precision without saturation, use `checked_mul_div_i128` with `Rounding::Down`.
+
+### `checked_bps`
+
+```rust
+pub fn checked_bps(value: i128, bps: u32) -> Result<i128, ContractError>
+```
+
+Computes `value * bps / 10_000` with a 256-bit intermediate and truncation
+toward zero. Returns `Err(ContractError::InvalidFeeBps)` when `bps > 10_000`.
+Unlike `bps`, the saturating legacy helper is not used, so the accounting
+result is not silently clamped.
 
 ### `bps_round_up`
 
@@ -148,6 +161,17 @@ pub fn split_bps(value: i128, bps: u32) -> (i128, i128)
 Returns `(fee, net)` where `fee = bps(value, bps)` and
 `net = value.saturating_sub(fee)`. Saturates on overflow/underflow instead of
 panicking.
+
+### `checked_split_bps`
+
+```rust
+pub fn checked_split_bps(value: i128, bps: u32) -> Result<(i128, i128), ContractError>
+```
+
+Returns `(fee, net)` where `fee = checked_bps(value, bps)` and
+`net = value - fee`. On success `fee + net == value`. Returns
+`Err(ContractError::InvalidFeeBps)` when `bps > 10_000` and
+`Err(ContractError::Overflow)` if the subtraction overflows.
 
 ## Rate Helpers
 

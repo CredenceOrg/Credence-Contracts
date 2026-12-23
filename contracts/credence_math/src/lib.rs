@@ -29,10 +29,32 @@ pub const PERCENT_DENOMINATOR: i128 = 100;
 
 /// Multiply a value by basis points and divide by [`BPS_DENOMINATOR`].
 /// Returns `(value.saturating_mul(bps as i128)) / BPS_DENOMINATOR`.
-/// Saturates on multiplication overflow instead of panicking.
+/// Saturates on multiplication overflow instead of panicking; the result can
+/// therefore be lossy. Use [`checked_bps`] for accounting paths.
 #[inline]
 pub fn bps(value: i128, bps: u32) -> i128 {
     value.saturating_mul(bps as i128) / BPS_DENOMINATOR
+}
+
+/// Checked basis-point fee calculation.
+///
+/// Computes `value * bps / BPS_DENOMINATOR` with a 256-bit intermediate and
+/// truncation toward zero. Returns [`ContractError::InvalidFeeBps`] when
+/// `bps > 10_000`; the wide intermediate lets valid inputs use the full
+/// `i128` range without saturating.
+///
+/// ```
+/// use credence_math::checked_bps;
+/// assert_eq!(checked_bps(10_000, 250), Ok(250));
+/// assert!(checked_bps(10_000, 10_001).is_err());
+/// ```
+#[inline]
+#[must_use = "checked result must be handled"]
+pub fn checked_bps(value: i128, bps: u32) -> Result<i128, ContractError> {
+    if bps as i128 > BPS_DENOMINATOR {
+        return Err(ContractError::InvalidFeeBps);
+    }
+    checked_mul_div_i128(value, bps as i128, BPS_DENOMINATOR, Rounding::Down)
 }
 
 /// Convert basis points to a u64 numerator.
@@ -52,12 +74,33 @@ pub fn sat_mul_bps(value: i128, bps: u32) -> i128 {
 /// Split a value into fee and net portions based on basis points.
 /// Returns `(fee, net)` where `fee = (value.saturating_mul(bps as i128)) / BPS_DENOMINATOR`
 /// and `net = value.saturating_sub(fee)`.
-/// Saturates on overflow/underflow instead of panicking.
+/// Saturates on overflow/underflow instead of panicking; the result can
+/// therefore be lossy. Use [`checked_split_bps`] for accounting paths.
 #[inline]
 pub fn split_bps(value: i128, bps: u32) -> (i128, i128) {
     let fee = value.saturating_mul(bps as i128) / BPS_DENOMINATOR;
     let net = value.saturating_sub(fee);
     (fee, net)
+}
+
+/// Checked fee split based on basis points.
+///
+/// Returns `(fee, net)` where `fee = checked_bps(value, bps)` and
+/// `net = value - fee`. On success `fee + net == value`. Returns
+/// [`ContractError::InvalidFeeBps`] when `bps > 10_000` or
+/// [`ContractError::Overflow`] if the subtraction overflows.
+///
+/// ```
+/// use credence_math::checked_split_bps;
+/// assert_eq!(checked_split_bps(10_000, 250), Ok((250, 9_750)));
+/// assert!(checked_split_bps(10_000, 10_001).is_err());
+/// ```
+#[inline]
+#[must_use = "checked result must be handled"]
+pub fn checked_split_bps(value: i128, bps: u32) -> Result<(i128, i128), ContractError> {
+    let fee = checked_bps(value, bps)?;
+    let net = value.checked_sub(fee).ok_or(ContractError::Overflow)?;
+    Ok((fee, net))
 }
 
 /// Rounding behavior for [`mul_div_i128`] and [`sat_mul_div_i128`].
@@ -440,6 +483,68 @@ mod tests {
         let (sat_fee, sat_net) = split_bps(i128::MAX, 10_000);
         assert_eq!(sat_fee, i128::MAX / BPS_DENOMINATOR);
         assert_eq!(sat_net, i128::MAX - sat_fee);
+    }
+
+    #[test]
+    fn checked_bps_validates_and_handles_extreme_values() {
+        assert_eq!(checked_bps(0, 0), Ok(0));
+        assert_eq!(checked_bps(0, 10_000), Ok(0));
+        assert_eq!(checked_bps(10_000, 0), Ok(0));
+        assert_eq!(checked_bps(10_000, 250), Ok(250));
+        assert_eq!(checked_bps(10_000, 10_000), Ok(10_000));
+        assert_eq!(
+            checked_bps(10_000, 10_001),
+            Err(ContractError::InvalidFeeBps)
+        );
+        assert_eq!(
+            checked_bps(i128::MAX, 10_001),
+            Err(ContractError::InvalidFeeBps)
+        );
+        assert_eq!(checked_bps(i128::MAX, 10_000), Ok(i128::MAX));
+        assert_eq!(checked_bps(i128::MIN, 10_000), Ok(i128::MIN));
+        assert_eq!(checked_bps(i128::MAX, 5_000), Ok(i128::MAX / 2));
+        assert_eq!(checked_bps(i128::MIN, 5_000), Ok(i128::MIN / 2));
+        assert_eq!(checked_bps(-10_000, 250), Ok(-250));
+        assert_eq!(checked_bps(-1, 500), Ok(0));
+
+        for &(value, rate) in &[
+            (0, 0),
+            (10_000, 250),
+            (-10_000, 250),
+            (123_456_789, 333),
+            (1, 9_999),
+        ] {
+            assert_eq!(checked_bps(value, rate), Ok(bps(value, rate)));
+        }
+    }
+
+    #[test]
+    fn checked_split_bps_preserves_accounting_invariant() {
+        assert_eq!(checked_split_bps(10_000, 250), Ok((250, 9_750)));
+        assert_eq!(checked_split_bps(0, 500), Ok((0, 0)));
+        assert_eq!(checked_split_bps(1_000, 10_000), Ok((1_000, 0)));
+        assert_eq!(
+            checked_split_bps(10_000, 10_001),
+            Err(ContractError::InvalidFeeBps)
+        );
+        assert_eq!(checked_split_bps(i128::MAX, 10_000), Ok((i128::MAX, 0)));
+        assert_eq!(checked_split_bps(i128::MIN, 10_000), Ok((i128::MIN, 0)));
+        assert_eq!(checked_split_bps(-10_000, 250), Ok((-250, -9_750)));
+
+        for &(value, rate) in &[
+            (0, 0),
+            (10_000, 250),
+            (-10_000, 250),
+            (123_456_789, 333),
+            (i128::MAX, 10_000),
+            (i128::MIN, 10_000),
+            (i128::MAX, 5_000),
+            (i128::MIN, 5_000),
+        ] {
+            let (fee, net) = checked_split_bps(value, rate).unwrap();
+            assert_eq!(fee + net, value);
+            assert_eq!(checked_bps(value, rate), Ok(fee));
+        }
     }
 
     #[test]
