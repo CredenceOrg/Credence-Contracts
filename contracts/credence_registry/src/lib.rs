@@ -64,7 +64,10 @@ mod test_indexed_storage;
 mod test_events_schema;
 
 #[cfg(test)]
-mod test_admin_handover;
+mod test_idempotency;
+
+#[cfg(test)]
+mod test_listing_lifecycle;
 
 #[contract]
 pub struct CredenceRegistry;

@@ -600,18 +600,21 @@ pub enum ContractError {
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     InvalidFeeBps = 253,
+    InvalidFeeBps = 240,
 
     /// No slash record was found for the given identity and index.
     /// Replaces: panic!("slash record not found")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     SlashRecordNotFound = 254,
+    SlashRecordNotFound = 241,
 
     /// Slash is blocked because collateral was increased in the current ledger.
     /// Replaces: panic!("{}", SLASH_BLOCKED_REASON)
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     SameLedgerSlashBlocked = 255,
+    SameLedgerSlashBlocked = 242,
 
     /// Cooldown execution is blocked because collateral was increased in the current ledger.
     /// Replaces: panic!("{}", COOLDOWN_BLOCKED_REASON)
@@ -771,6 +774,7 @@ pub enum ContractError {
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     DrainRecordNotFound = 279,
+    SameLedgerCooldownBlocked = 243,
 
     // --- Attestation (300-399) ---
     /// An attestation already exists from this attester for this bond.
@@ -1130,6 +1134,11 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     TokenChangeWithBalance = 612,
 
+    /// The signer has no active signature to revoke from the proposal.
+    /// Contracts: multisig
+    /// Wire-stable: do not renumber this error code.
+    SignatureNotFound = 613,
+
     // --- Arithmetic (700-799) ---
     /// Integer overflow detected during a checked arithmetic operation.
     /// Replaces: .expect("... overflow")
@@ -1366,6 +1375,10 @@ impl ErrorExt for ContractError {
             | ContractError::EmergencyRecordNotFound
             | ContractError::EmergencyTransitionNotFound
             | ContractError::DrainRecordNotFound => ErrorCategory::Bond,
+            | ContractError::InvalidFeeBps
+            | ContractError::SlashRecordNotFound
+            | ContractError::SameLedgerSlashBlocked
+            | ContractError::SameLedgerCooldownBlocked => ErrorCategory::Bond,
 
             ContractError::DuplicateAttestation
             | ContractError::AttestationNotFound
@@ -1414,7 +1427,8 @@ impl ErrorExt for ContractError {
             | ContractError::SlippageExceeded
             | ContractError::TreasuryBeneficiaryMismatch
             | ContractError::CorridorNotRegistered
-            | ContractError::TokenChangeWithBalance => ErrorCategory::Treasury,
+            | ContractError::TokenChangeWithBalance
+            | ContractError::SignatureNotFound => ErrorCategory::Treasury,
 
             ContractError::Overflow
             | ContractError::Underflow
@@ -1755,6 +1769,7 @@ impl ErrorExt for ContractError {
             ContractError::TokenChangeWithBalance => {
                 "Cannot change accounting token while treasury holds a non-zero balance"
             }
+            ContractError::SignatureNotFound => "Signer has not signed this proposal",
             ContractError::Overflow => "Integer overflow in checked arithmetic",
             ContractError::Underflow => "Integer underflow in checked arithmetic",
             ContractError::DivisionByZero => "Division by a zero denominator",
@@ -1920,6 +1935,10 @@ impl ErrorExt for ContractError {
             | ContractError::BondDurationTooShort  // extend duration to at least 1 day
             | ContractError::BondDurationTooLong   // shorten duration to at most 365 days
             | ContractError::InvalidRecipient      // supply a non-self recipient
+            | ContractError::InvalidFeeBps         // supply fee_bps within allowed bounds
+            | ContractError::SlashRecordNotFound   // query an existing slash record index
+            | ContractError::SameLedgerSlashBlocked // retry in a subsequent ledger
+            | ContractError::SameLedgerCooldownBlocked // retry in a subsequent ledger
             => true,
 
             // FATAL Bond: caller cannot directly fix any of these.
@@ -2009,7 +2028,8 @@ impl ErrorExt for ContractError {
             | ContractError::ProposalExpired            // create a new proposal
             | ContractError::SlippageExceeded           // retry with looser min_amount_out
             | ContractError::TreasuryBeneficiaryMismatch // call with correct treasury address
-            | ContractError::CorridorNotRegistered => true, // admin registers corridor, then retry
+            | ContractError::CorridorNotRegistered
+            | ContractError::SignatureNotFound => true, // signer may sign before retrying
             ContractError::TokenChangeWithBalance => true, // drain treasury to zero, then retry
 
             // FATAL Treasury: protocol-level failures.

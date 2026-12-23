@@ -1520,3 +1520,7 @@ mod test_boundary_recovery;
 
 #[cfg(test)]
 mod test_summary;
+mod test_budget_helper;
+
+#[cfg(test)]
+mod test_budget_ceilings;

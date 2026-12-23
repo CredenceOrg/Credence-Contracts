@@ -77,8 +77,20 @@ pub mod types;
 /// Boundary and recovery coverage for the security module.
 #[cfg(test)]
 mod security;
-// [pre-broken on main] #[cfg(test)]
-// [pre-broken on main] mod test_events_schema;
+#[cfg(test)]
+mod test_event_ordering;
+#[cfg(test)]
+mod test_events;
+#[cfg(test)]
+mod test_events_boundary;
+#[cfg(test)]
+mod test_events_invariants;
+#[cfg(test)]
+mod test_events_recovery;
+#[cfg(test)]
+mod test_events_schema;
+#[cfg(test)]
+mod test_events_v2;
 #[cfg(test)]
 mod test_unauthorized_token;
 
@@ -116,9 +128,6 @@ pub mod test_helpers;
 // Real on-chain USDC transfer integration tests for create_bond/top_up/
 // withdraw/withdraw_early, plus the custody invariant test.
 // [pre-broken on main] mod test_bond_token_transfers;
-// [pre-broken on main] mod test_events_schema;
-// [pre-broken on main] mod test_events_v2;
-// [pre-broken on main] mod test_events;
 // [pre-broken on main] mod test_validation;
 // [pre-broken on main] mod test_zero_address;
 // Reusable bond-invariant assertion library (test-only).
@@ -147,6 +156,13 @@ pub mod test_helpers;
 // Tests for slashing bounds enforcement and normalized slash history schema (issue #995).
 // [pre-broken on main] #[cfg(test)]
 // [pre-broken on main] mod test_slashing;
+/// Tests for the liquidate entrypoint (issue #366).
+#[cfg(test)]
+mod test_liquidate;
+
+/// Tests for slashing bounds enforcement and normalized slash history schema (issue #995).
+#[cfg(test)]
+mod test_slashing;
 
 /// Boundary and recovery coverage for the slashing subsystem (issue #1350).
 #[cfg(test)]
@@ -210,6 +226,9 @@ mod test_migration;
 
 // Tests for the same-ledger sequencing guard (#996 — anti-sandwich).
 // [pre-broken on main] mod test_same_ledger_liquidation_guard;
+/// Tests for the same-ledger sequencing guard (#996 — anti-sandwich).
+#[cfg(test)]
+mod test_same_ledger_liquidation_guard;
 
 /// Tests for `verify_stringified_bytes` in validation.rs: valid, malformed,
 /// oversized, and injected-null cases (issue #770).
@@ -281,217 +300,6 @@ pub struct IdentityBond {
     pub notice_period_duration: u64,
 }
 
-// [pre-broken on main] legacy contract surface duplicated from a broken merge.
-#[cfg(any())]
-#[contract]
-pub struct CredenceBond;
-
-#[cfg(any())]
-#[contractimpl]
-impl CredenceBond {
-    pub fn initialize(e: Env, admin: Address) {
-        if storage::get_admin(&e).is_some() {
-            panic!("already initialized");
-        }
-        storage::set_admin(&e, &admin);
-    }
-
-    /// Set the set of accepted token addresses.
-    /// Only callable by admin.
-    pub fn set_accepted_tokens(e: Env, admin: Address, accepted_tokens: Vec<Address>) {
-        credence_errors::require_contract_uninitialized(&e, storage::get_admin(&e).is_some());
-        storage::set_admin(&e, &admin);
-    }
-
-    fn require_not_paused(e: &Env) {
-        pausable::require_not_paused(e);
-    }
-
-    /// Set the set of accepted token addresses.
-    /// Only callable by admin.
-    pub fn set_accepted_tokens(e: Env, admin: Address, accepted_tokens: Vec<Address>) {
-        Self::require_not_paused(&e);
-        admin.require_auth();
-        if Some(admin) != storage::get_admin(&e) {
-            panic_with_error!(e, ContractError::NotAdmin);
-        }
-        crate::validation::require_non_empty_vec(&e, &accepted_tokens);
-        storage::set_accepted_tokens(&e, &accepted_tokens);
-    }
-
-    /// Creates and persists a new bond for an identity.
-    pub fn create_bond(
-        e: Env,
-        identity: Address,
-        amount: i128,
-        duration: u64,
-        is_rolling: bool,
-        notice_period_duration: u64,
-    ) -> Result<Bond, ContractError> {
-        Self::require_not_paused(&e);
-        identity.require_auth();
-
-        if storage::has_bond(&e, &identity) {
-            return Err(ContractError::BondAlreadyExists);
-        }
-
-        let bond = validate_and_create_bond_struct(
-            &e,
-            identity.clone(),
-            amount,
-            duration,
-            is_rolling,
-            notice_period_duration,
-        )?;
-
-        // Safe token transfer in from the user
-        safe_token::transfer_in(&e, &identity, amount);
-
-        storage::set_bond(&e, &identity, &bond);
-        events::emit_bond_created_v2(
-            &e,
-            &identity,
-            amount,
-            duration,
-            is_rolling,
-            e.ledger().timestamp(),
-        );
-
-        Ok(bond)
-    }
-
-    /// Increases the bonded amount for an existing bond.
-    pub fn top_up(e: Env, identity: Address, amount: i128) -> Result<(), ContractError> {
-        Self::require_not_paused(&e);
-        identity.require_auth();
-        if !is_valid_bond(amount) {
-            return Err(ContractError::InvalidBondAmount);
-        }
-
-        let mut bond = storage::get_bond(&e, &identity)?;
-
-        safe_token::transfer_in(&e, &identity, amount);
-
-        bond.amount = bond
-            .amount
-            .checked_add(amount)
-            .ok_or(ContractError::Overflow)?;
-
-        storage::set_bond(&e, &identity, &bond);
-        events::emit_bond_increased_v2(&e, &identity, amount, bond.amount, e.ledger().timestamp());
-        Ok(())
-    }
-
-    /// Extends the duration of an existing bond.
-    pub fn extend_duration(
-        e: Env,
-        identity: Address,
-        extra_duration: u64,
-    ) -> Result<(), ContractError> {
-        Self::require_not_paused(&e);
-        identity.require_auth();
-        let mut bond = storage::get_bond(&e, &identity)?;
-
-        bond.duration = bond
-            .duration
-            .checked_add(extra_duration)
-            .ok_or(ContractError::Overflow)?;
-
-        storage::set_bond(&e, &identity, &bond);
-        events::emit_duration_extended_v2(&e, &identity, bond.duration, e.ledger().timestamp());
-        Ok(())
-    }
-
-    pub fn request_withdrawal(e: Env, identity: Address) -> Result<(), ContractError> {
-        Self::require_not_paused(&e);
-        identity.require_auth();
-        let mut bond = storage::get_bond(&e, &identity)?;
-        if !bond.is_rolling {
-            return Err(ContractError::NotRollingBond);
-        }
-        if bond.withdrawal_requested_at != 0 {
-            return Err(ContractError::WithdrawalAlreadyRequested);
-        }
-        bond.withdrawal_requested_at = e.ledger().timestamp();
-        storage::set_bond(&e, &identity, &bond);
-        Ok(())
-    }
-
-    pub fn withdraw(e: Env, identity: Address, amount: i128) -> Result<(), ContractError> {
-        Self::require_not_paused(&e);
-        identity.require_auth();
-        acquire_lock(&e);
-
-        let mut bond = storage::get_bond(&e, &identity)?;
-        let now = e.ledger().timestamp();
-
-        if bond.is_rolling {
-            if bond.withdrawal_requested_at == 0 {
-                panic!("notice not started");
-            }
-            if now < bond.withdrawal_requested_at + bond.notice_period_duration {
-                panic!("notice period not elapsed");
-            }
-        } else if now < bond.bond_start + bond.duration {
-            return Err(ContractError::LockupNotExpired);
-        }
-
-        let available = bond.amount - bond.slashed_amount;
-        if amount > available {
-            return Err(ContractError::InsufficientBalance);
-        }
-
-        bond.amount = bond
-            .amount
-            .checked_sub(amount)
-            .ok_or(ContractError::Underflow)?;
-        storage::set_bond(&e, &identity, &bond);
-
-        safe_token::transfer_out(&e, &identity, amount);
-        events::emit_withdrawal_v2(&e, &identity, amount, bond.amount, now);
-
-        release_lock(&e);
-        Ok(())
-    }
-
-    pub fn slash(
-        e: Env,
-        admin: Address,
-        identity: Address,
-        amount: i128,
-    ) -> Result<(), ContractError> {
-        Self::require_not_paused(&e);
-        admin.require_auth();
-        if Some(admin) != storage::get_admin(&e) {
-            return Err(ContractError::NotAdmin);
-        }
-
-        let mut bond = storage::get_bond(&e, &identity)?;
-        let new_slashed = bond
-            .slashed_amount
-            .checked_add(amount)
-            .ok_or(ContractError::Overflow)?;
-
-        bond.slashed_amount = if new_slashed > bond.amount {
-            bond.amount
-        } else {
-            new_slashed
-        };
-        storage::set_bond(&e, &identity, &bond);
-
-        events::emit_bond_slashed_v2(
-            &e,
-            &identity,
-            amount,
-            bond.slashed_amount,
-            e.ledger().timestamp(),
-        );
-        Ok(())
-    }
-}
-
-// [pre-broken on main] only used by the legacy contract block above.
-#[cfg(any())]
 fn acquire_lock(e: &Env) {
     if storage::is_locked(e) {
         panic_with_error!(e, ContractError::ReentrancyDetected);
@@ -499,8 +307,6 @@ fn acquire_lock(e: &Env) {
     storage::set_lock(e, true);
 }
 
-// [pre-broken on main] only used by the legacy contract block above.
-#[cfg(any())]
 fn release_lock(e: &Env) {
     storage::set_lock(e, false);
 }
@@ -1401,6 +1207,8 @@ impl CredenceBond {
         let key = DataKey::Bond(identity.clone());
         e.storage().instance().set(&key, &bond);
         bump_instance_ttl(&e);
+        events::emit_bond_created(&e, &identity, amount, duration, is_rolling);
+        events::emit_bond_created_v2(&e, &identity, amount, duration, is_rolling, bond.bond_start);
         let tier = tiered_bond::get_tier_for_amount(&e, amount);
         tiered_bond::emit_tier_change_if_needed(&e, &identity, BondTier::Bronze, tier);
         // Issue #996: same-ledger sequencing guard — record this ledger sequence
@@ -2119,6 +1927,17 @@ impl CredenceBond {
             token_integration::transfer_from_contract(&e, &bond.identity, amount);
         }
 
+        events::emit_bond_withdrawn(&e, &bond.identity, amount, bond.bonded_amount);
+        events::emit_bond_withdrawn_v2(
+            &e,
+            &bond.identity,
+            amount,
+            bond.bonded_amount,
+            e.ledger().timestamp(),
+            false,
+            0,
+        );
+
         invariants::assert_self_consistent(&e);
         bond
     }
@@ -2247,6 +2066,17 @@ impl CredenceBond {
         if net_amount > 0 {
             crate::token_integration::transfer_from_contract(&e, &bond.identity, net_amount);
         }
+
+        events::emit_bond_withdrawn(&e, &bond.identity, amount, bond.bonded_amount);
+        events::emit_bond_withdrawn_v2(
+            &e,
+            &bond.identity,
+            amount,
+            bond.bonded_amount,
+            e.ledger().timestamp(),
+            true,
+            penalty,
+        );
 
         Self::release_lock(&e);
         invariants::assert_self_consistent(&e);
@@ -2431,10 +2261,22 @@ impl CredenceBond {
 
         let new_available = bond.bonded_amount.saturating_sub(bond.slashed_amount);
         let new_tier = tiered_bond::get_tier_for_amount(&e, new_available);
-        tiered_bond::emit_tier_change_if_needed(&e, &bond.identity, old_tier, new_tier);
+        let tier_changed = old_tier != new_tier;
+        tiered_bond::emit_tier_change_if_needed(&e, &bond.identity, old_tier, new_tier.clone());
 
         e.storage().instance().set(&key, &bond);
         bump_instance_ttl(&e);
+
+        events::emit_bond_increased(&e, &bond.identity, amount, bond.bonded_amount);
+        events::emit_bond_increased_v2(
+            &e,
+            &bond.identity,
+            amount,
+            bond.bonded_amount,
+            e.ledger().timestamp(),
+            tier_changed,
+            new_tier,
+        );
 
         Self::release_lock(&e);
         invariants::assert_self_consistent(&e);

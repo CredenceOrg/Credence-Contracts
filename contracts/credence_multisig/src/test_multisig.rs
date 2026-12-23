@@ -1,10 +1,12 @@
 extern crate std;
 
-use crate::{ActionType, CredenceMultiSig, CredenceMultiSigClient, ProposalCall, ProposalStatus};
+use crate::{
+    ActionType, CredenceMultiSig, CredenceMultiSigClient, DataKey, ProposalCall, ProposalStatus,
+};
 use proptest::prelude::*;
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
-    Address, BytesN, Env, String, Symbol, Vec,
+    Address, BytesN, Env, String, Symbol, TryFromVal, Vec,
 };
 
 fn setup(e: &Env) -> (CredenceMultiSigClient, Address, Vec<Address>) {
@@ -24,6 +26,26 @@ fn setup(e: &Env) -> (CredenceMultiSigClient, Address, Vec<Address>) {
     e.mock_all_auths();
 
     (client, admin, signers)
+}
+
+fn submit_test_proposal(
+    e: &Env,
+    client: &CredenceMultiSigClient,
+    proposer: &Address,
+    expires_at: u64,
+    salt: u8,
+) -> u64 {
+    client.submit_proposal(
+        proposer,
+        &ActionType::ConfigChange,
+        &None,
+        &None,
+        &None,
+        &String::from_str(e, "Test proposal"),
+        &expires_at,
+        &None,
+        &BytesN::from_array(e, &[salt; 32]),
+    )
 }
 
 // ==================== Initialization Tests ====================
@@ -772,6 +794,196 @@ fn test_multiple_signers_sign() {
     client.sign_proposal(&signers.get(1).unwrap(), &proposal_id);
 
     assert_eq!(client.get_signature_count(&proposal_id), 2);
+}
+
+#[test]
+fn test_revoke_signature_updates_count_and_emits_event() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer = signers.get(0).unwrap();
+    let proposal_id = submit_test_proposal(&e, &client, &signer, 0, 80);
+
+    client.sign_proposal(&signer, &proposal_id);
+    client.revoke_signature(&signer, &proposal_id);
+
+    assert_eq!(client.get_signature_count(&proposal_id), 0);
+    assert!(!client.has_signed(&proposal_id, &signer));
+
+    let events = e.events().all();
+    let event = events.get(events.len() - 1).unwrap();
+    let topics = event.1;
+    assert_eq!(
+        Symbol::try_from_val(&e, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&e, "signature_revoked")
+    );
+    assert_eq!(u64::try_from_val(&e, &topics.get(1).unwrap()).unwrap(), proposal_id);
+    assert_eq!(
+        <(Address, u32)>::try_from_val(&e, &event.2).unwrap(),
+        (signer, 0)
+    );
+}
+
+#[test]
+fn test_revoke_signature_prevents_execution_below_threshold() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let proposal_id = submit_test_proposal(&e, &client, &signers.get(0).unwrap(), 0, 81);
+    let signer1 = signers.get(0).unwrap();
+    let signer2 = signers.get(1).unwrap();
+
+    client.sign_proposal(&signer1, &proposal_id);
+    client.sign_proposal(&signer2, &proposal_id);
+    client.revoke_signature(&signer2, &proposal_id);
+
+    assert_eq!(client.get_signature_count(&proposal_id), 1);
+    assert_eq!(
+        client.try_execute_proposal(&proposal_id).unwrap_err().unwrap(),
+        soroban_sdk::Error::from_contract_error(605)
+    );
+}
+
+#[test]
+fn test_revoke_signature_then_resign() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer = signers.get(1).unwrap();
+    let proposal_id = submit_test_proposal(&e, &client, &signers.get(0).unwrap(), 0, 82);
+
+    client.sign_proposal(&signer, &proposal_id);
+    client.revoke_signature(&signer, &proposal_id);
+    client.sign_proposal(&signer, &proposal_id);
+
+    assert_eq!(client.get_signature_count(&proposal_id), 1);
+    assert!(client.has_signed(&proposal_id, &signer));
+}
+
+#[test]
+fn test_revoke_signature_without_prior_signature_fails() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer = signers.get(0).unwrap();
+    let proposal_id = submit_test_proposal(&e, &client, &signer, 0, 83);
+
+    assert_eq!(
+        client
+            .try_revoke_signature(&signer, &proposal_id)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(613)
+    );
+}
+
+#[test]
+fn test_revoke_signature_fails_for_executed_and_rejected_proposals() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer1 = signers.get(0).unwrap();
+    let signer2 = signers.get(1).unwrap();
+    let executed_id = submit_test_proposal(&e, &client, &signer1, 0, 84);
+    client.sign_proposal(&signer1, &executed_id);
+    client.sign_proposal(&signer2, &executed_id);
+    client.execute_proposal(&executed_id);
+    assert_eq!(
+        client
+            .try_revoke_signature(&signer1, &executed_id)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(604)
+    );
+
+    let rejected_id = submit_test_proposal(&e, &client, &signer1, 0, 85);
+    client.sign_proposal(&signer1, &rejected_id);
+    client.reject_proposal(&admin, &rejected_id);
+    assert_eq!(
+        client
+            .try_revoke_signature(&signer1, &rejected_id)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(604)
+    );
+}
+
+#[test]
+fn test_revoke_signature_fails_for_expired_proposal() {
+    let e = Env::default();
+    e.ledger().with_mut(|ledger| ledger.timestamp = 1_000);
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer = signers.get(0).unwrap();
+    let proposal_id = submit_test_proposal(&e, &client, &signer, 1_500, 86);
+    client.sign_proposal(&signer, &proposal_id);
+    e.ledger().with_mut(|ledger| ledger.timestamp = 1_600);
+
+    assert_eq!(
+        client
+            .try_revoke_signature(&signer, &proposal_id)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(608)
+    );
+}
+
+#[test]
+fn test_removed_signer_cannot_revoke_signature() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let removed_signer = signers.get(2).unwrap();
+    let proposal_id = submit_test_proposal(&e, &client, &removed_signer, 0, 87);
+    client.sign_proposal(&removed_signer, &proposal_id);
+    client.remove_signer(&admin, &removed_signer);
+
+    assert_eq!(
+        client
+            .try_revoke_signature(&removed_signer, &proposal_id)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(104)
+    );
+}
+
+#[test]
+fn test_revoke_signature_requires_existing_proposal() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer = signers.get(0).unwrap();
+
+    assert_eq!(
+        client
+            .try_revoke_signature(&signer, &999)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(603)
+    );
+}
+
+#[test]
+fn test_revoke_signature_detects_inconsistent_signature_count() {
+    let e = Env::default();
+    let (client, admin, signers) = setup(&e);
+    client.initialize(&admin, &signers, &2);
+    let signer = signers.get(0).unwrap();
+    let proposal_id = submit_test_proposal(&e, &client, &signer, 0, 88);
+    client.sign_proposal(&signer, &proposal_id);
+    e.as_contract(&client.address, || {
+        e.storage()
+            .instance()
+            .set(&DataKey::SignatureCount(proposal_id), &0_u32);
+    });
+
+    assert_eq!(
+        client
+            .try_revoke_signature(&signer, &proposal_id)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(701)
+    );
 }
 
 // ==================== Execution Tests ====================
