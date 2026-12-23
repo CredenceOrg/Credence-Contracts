@@ -66,4 +66,6 @@ mod test_multisig;
 #[cfg(test)]
 mod test_pausable;
 #[cfg(test)]
+mod test_persistent_storage;
+#[cfg(test)]
 mod test_signer_epoch_guard;
