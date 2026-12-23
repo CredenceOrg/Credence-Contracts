@@ -28,6 +28,15 @@ pub enum ActionType {
     Custom = 99,
 }
 
+/// Typed signer and threshold changes carried by governance proposals.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GovernanceAction {
+    AddSigner(Address),
+    RemoveSigner(Address),
+    SetThreshold(u32),
+}
+
 /// Status of a proposal.
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,6 +115,10 @@ pub enum DataKey {
     MaxPauseSigners,
     /// Tracks executed operations by their deterministic hash to prevent replay across proposals.
     ExecutedOp(BytesN<32>),
+    /// Typed governance payload for a proposal.
+    ProposalGovernance(u64),
+    /// One-way switch disabling admin signer and threshold changes.
+    AdminGovernanceLocked,
 }
 
 /// Hard cap on max_iter for proposal pruning to prevent out-of-gas.
@@ -194,7 +207,12 @@ impl CredenceMultiSig {
         bump_instance_ttl(&e);
         crate::pausable::require_not_paused(&e);
         Self::require_admin(&e, &admin);
+        Self::require_admin_governance_unlocked(&e);
 
+        Self::apply_add_signer(&e, signer);
+    }
+
+    fn apply_add_signer(e: &Env, signer: Address) {
         let already = e
             .storage()
             .instance()
@@ -232,7 +250,7 @@ impl CredenceMultiSig {
             .set(&DataKey::SignerList, &signer_list);
 
         e.events()
-            .publish((Symbol::new(&e, "signer_added"),), signer);
+            .publish((Symbol::new(e, "signer_added"),), signer);
     }
 
     /// Remove a signer. Only admin can remove signers.
@@ -240,7 +258,11 @@ impl CredenceMultiSig {
         bump_instance_ttl(&e);
         crate::pausable::require_not_paused(&e);
         Self::require_admin(&e, &admin);
+        Self::require_admin_governance_unlocked(&e);
+        Self::apply_remove_signer(&e, signer);
+    }
 
+    fn apply_remove_signer(e: &Env, signer: Address) {
         let exists = e
             .storage()
             .instance()
@@ -295,7 +317,7 @@ impl CredenceMultiSig {
         // re-added, their prior approvals can be restored. Execution only counts
         // signatures from the current signer set.
         e.events()
-            .publish((Symbol::new(&e, "signer_removed"),), signer);
+            .publish((Symbol::new(e, "signer_removed"),), signer);
     }
 
     /// Set the signature threshold. Only admin can set threshold.
@@ -303,7 +325,11 @@ impl CredenceMultiSig {
         bump_instance_ttl(&e);
         crate::pausable::require_not_paused(&e);
         Self::require_admin(&e, &admin);
+        Self::require_admin_governance_unlocked(&e);
+        Self::apply_set_threshold(&e, threshold);
+    }
 
+    fn apply_set_threshold(e: &Env, threshold: u32) {
         let count: u32 = e
             .storage()
             .instance()
@@ -317,7 +343,7 @@ impl CredenceMultiSig {
         e.storage().instance().set(&DataKey::Threshold, &threshold);
 
         e.events()
-            .publish((Symbol::new(&e, "threshold_updated"),), threshold);
+            .publish((Symbol::new(e, "threshold_updated"),), threshold);
     }
 
     /// Submit a new proposal. Only signers can submit proposals.
@@ -417,6 +443,48 @@ impl CredenceMultiSig {
         preimage.append(&salt.to_xdr(&e));
 
         e.crypto().sha256(&preimage).into()
+    }
+
+    /// Submit a typed signer or threshold governance proposal.
+    pub fn submit_governance_proposal(
+        e: Env,
+        proposer: Address,
+        action: GovernanceAction,
+        description: String,
+        expires_at: u64,
+        salt: BytesN<32>,
+    ) -> u64 {
+        let action_type = match action {
+            GovernanceAction::AddSigner(_) | GovernanceAction::RemoveSigner(_) => {
+                ActionType::SignerManagement
+            }
+            GovernanceAction::SetThreshold(_) => ActionType::ConfigChange,
+        };
+        let args = action.to_xdr(&e);
+        let id = Self::submit_proposal(
+            e.clone(),
+            proposer,
+            action_type,
+            None,
+            None,
+            Some(args.clone()),
+            description,
+            expires_at,
+            None,
+            salt.clone(),
+        );
+        let mut proposal: Proposal = e.storage().instance().get(&DataKey::Proposal(id)).unwrap();
+        let mut preimage = Bytes::new(&e);
+        preimage.append(&proposal.op_hash.to_xdr(&e));
+        preimage.append(&action.to_xdr(&e));
+        proposal.op_hash = e.crypto().sha256(&preimage).into();
+        e.storage()
+            .instance()
+            .set(&DataKey::Proposal(id), &proposal);
+        e.storage()
+            .instance()
+            .set(&DataKey::ProposalGovernance(id), &action);
+        id
     }
 
     /// Sign a proposal. Only signers can sign.
@@ -528,6 +596,18 @@ impl CredenceMultiSig {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
         }
 
+        if let Some(action) = e
+            .storage()
+            .instance()
+            .get::<_, GovernanceAction>(&DataKey::ProposalGovernance(proposal_id))
+        {
+            match action {
+                GovernanceAction::AddSigner(signer) => Self::apply_add_signer(&e, signer),
+                GovernanceAction::RemoveSigner(signer) => Self::apply_remove_signer(&e, signer),
+                GovernanceAction::SetThreshold(value) => Self::apply_set_threshold(&e, value),
+            }
+        }
+
         // Mark executed globally to prevent exact replay
         e.storage()
             .instance()
@@ -549,6 +629,7 @@ impl CredenceMultiSig {
         bump_instance_ttl(&e);
         crate::pausable::require_not_paused(&e);
         Self::require_admin(&e, &admin);
+        Self::require_admin_governance_unlocked(&e);
 
         let mut proposal: Proposal = e
             .storage()
@@ -714,10 +795,38 @@ impl CredenceMultiSig {
         current_admin(&e)
     }
 
+    /// Permanently disable direct admin signer and threshold mutations.
+    pub fn lock_admin_governance(e: Env, admin: Address) {
+        bump_instance_ttl(&e);
+        Self::require_admin(&e, &admin);
+        admin.require_auth();
+        e.storage()
+            .instance()
+            .set(&DataKey::AdminGovernanceLocked, &true);
+    }
+
+    pub fn is_admin_governance_locked(e: Env) -> bool {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::AdminGovernanceLocked)
+            .unwrap_or(false)
+    }
+
     // ==================== Internal Helpers ====================
 
     fn require_admin(e: &Env, admin: &Address) {
         credence_errors::require_admin!(e, admin, DataKey::Admin);
+    }
+
+    fn require_admin_governance_unlocked(e: &Env) {
+        if e.storage()
+            .instance()
+            .get(&DataKey::AdminGovernanceLocked)
+            .unwrap_or(false)
+        {
+            panic_with_error!(e, ContractError::NotAdmin);
+        }
     }
 
     fn require_signer(e: &Env, signer: &Address) {
@@ -817,6 +926,7 @@ impl CredenceMultiSig {
 
     pub fn transfer_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
+        Self::require_admin_governance_unlocked(&e);
         let current_admin = current_admin(&e);
         current_admin.require_auth();
 
