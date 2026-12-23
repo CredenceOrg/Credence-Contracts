@@ -623,6 +623,12 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     StaleSignerEpoch = 515,
 
+    /// A numeric parameter (e.g. a time window, limit, or cap) is outside
+    /// the allowed range for this contract.
+    /// Contracts: delegation
+    /// Wire-stable: do not renumber this error code.
+    ParameterOutOfBounds = 516,
+
     // --- Shared Bond/Delegation payload mismatch errors (218-221) ---
     // Wire-stable: codes documented in the note above; kept distinct from the
     // delegation scheme/verifier errors (504-507).
@@ -924,7 +930,8 @@ impl ErrorExt for ContractError {
             | ContractError::DelegationInactive
             | ContractError::PayloadTooOld
             | ContractError::PromiseNotKept
-            | ContractError::StaleEpoch => ErrorCategory::Delegation,
+            | ContractError::StaleEpoch
+            | ContractError::ParameterOutOfBounds => ErrorCategory::Delegation,
 
             ContractError::AmountMustBePositive
             | ContractError::ThresholdExceedsSigners
@@ -1103,6 +1110,9 @@ impl ErrorExt for ContractError {
                 "off-chain promise hash does not match on-chain execution"
             }
             ContractError::StaleEpoch => "governance epoch reference is stale",
+            ContractError::ParameterOutOfBounds => {
+                "Numeric parameter is outside the allowed range for this contract"
+            }
             ContractError::AmountMustBePositive => "Amount must be strictly positive",
             ContractError::ThresholdExceedsSigners => {
                 "Threshold cannot exceed the current signer count"
@@ -1283,7 +1293,8 @@ impl ErrorExt for ContractError {
             | ContractError::VerifierAlreadyRegistered // idempotent
             | ContractError::VerifierNotRegistered
             | ContractError::DelegationNotExpired
-            | ContractError::PayloadTooOld => true,    // re-sign with current ledger number
+            | ContractError::PayloadTooOld
+            | ContractError::ParameterOutOfBounds => true,    // re-submit with a value within the allowed range
 
             // FATAL Delegation: caller cannot fix these.
             ContractError::UnknownScheme => false,         // scheme tag not supported by this build

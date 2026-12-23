@@ -99,3 +99,29 @@ delegations such as `u64::MAX` while preserving normal short-lived delegation
 flows. Expired delegations are invalid even if they have not been manually
 revoked, and an owner may still revoke an expired record to preserve explicit
 audit state.
+
+## Grace Period
+
+`set_revocation_grace_period(admin, grace_seconds)` configures the post-expiry
+window during which a delegation reports `InGrace` status and late revocation
+is still permitted.
+
+| Constant | Value | Notes |
+| :--- | :--- | :--- |
+| `DEFAULT_REVOCATION_GRACE_PERIOD` | 300 s (5 min) | Used when no value has been stored. |
+| `MAX_REVOCATION_GRACE_PERIOD` | 604 800 s (7 days) | Hard upper bound enforced by the setter. |
+
+Values above `MAX_REVOCATION_GRACE_PERIOD` are rejected with
+`ContractError::ParameterOutOfBounds` (code **516**). This prevents an
+unbounded window from keeping every expired delegation in `InGrace` status
+indefinitely (e.g. `u64::MAX` would saturate `expires_at + grace` and cause
+`InGrace` forever).
+
+Every successful call emits a `grace_period_set` event:
+
+```
+topics : (Symbol("grace_period_set"), admin: Address)
+data   : (old_grace: u64, new_grace: u64)
+```
+
+Indexers should subscribe to this event to track when the grace window changes.
