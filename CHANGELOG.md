@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Two-step admin transfer** (`credence_delegation`): Added a pending-admin proposal and acceptance flow, cancellation, pending-admin view, and `Governable` interface implementation. Documented the API and pinned the new storage key fingerprint (closes #1910).
 - **Dispute resolution views**: Expose arbitration bindings and the total dispute count through read-only entrypoints that refresh the existing TTLs (#1937).
 
 - **Shared ledger and Stellar Asset test fixtures**: Added timestamp, ledger-sequence, and Stellar Asset registration helpers to `testutils`; migrated `fixed_duration_bond` tests to the shared fixtures (closes #1914).
