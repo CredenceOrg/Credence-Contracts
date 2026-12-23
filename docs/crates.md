@@ -85,9 +85,9 @@ And through the re-export at `contracts/credence_bond/src/math.rs`:
 use credence_math::{add_i128, split_bps};
 ```
 
-### Layer 3 — Delegation (depends on `credence_errors` + cross-contract calls to `credence_bond`)
+### Layer 3 — Delegation (depends on `credence_errors`)
 
-`credence_delegation` is a standalone contract for delegated attestation rights. It also depends on `credence_bond` as a **dev-dependency** for cross-contract auth-tree fuzz tests (not for on-chain compilation).
+`credence_delegation` is a standalone contract for delegated attestation rights. It depends only on `credence_errors`; its test build no longer pulls in `credence_bond` or `timelock`.
 
 **Cargo.toml deps** (`contracts/credence_delegation/Cargo.toml`):
 
@@ -95,18 +95,13 @@ use credence_math::{add_i128, split_bps};
 [dependencies]
 soroban-sdk      = "22.0"
 credence_errors  = { path = "../credence_errors" }
-
-[dev-dependencies]
-credence_bond = { path = "../credence_bond" }   # fuzz test only, not on-chain
 ```
 
-**Why the dev-dependency exists:** The delegation contract's cross-contract auth-tree fuzz tests drive the bond contract via the Soroban test framework. The bond contract is compiled as an `rlib` (not `cdylib`) so it can be linked by the test harness. See `[lib]` in `contracts/credence_bond/Cargo.toml`:
+**Where the cross-contract auth-tree tests live:** The auth-tree fuzz tests drive the bond contract via the Soroban test framework and now live in `tests/delegation_auth_tree.rs` at the workspace root. The root package already dev-depends on both contracts, so `credence_delegation` does not need `credence_bond` as a dev-dependency. The bond contract is compiled as an `rlib` (not `cdylib`) so it can be linked by the test harness. See `[lib]` in `contracts/credence_bond/Cargo.toml`:
 
 ```toml
 crate-type = ["cdylib", "rlib"]
 ```
-
-The auth-tree fuzz tests live in `contracts/credence_delegation/tests/auth_tree_fuzz.rs`.
 
 ---
 
@@ -124,8 +119,12 @@ Overflow-unsafe arithmetic (e.g., Rust's default `+`) silently wraps on release 
 
 The bond contract is the only contract that depends on more than one other Credence crate (`credence_errors`, `credence_math`, and `timelock`). No other deployed contract in the workspace depends on a Credence sibling crate at runtime.
 
-### `credence_delegation` uses `credence_bond` as a dev-dep only
-The bond contract's `rlib` target allows test harnesses to link against it directly. This enables the cross-contract auth-tree fuzz tests in `contracts/credence_delegation/tests/auth_tree_fuzz.rs` without deploying both contracts to a test network. The `credence_bond` dep is **not** included in the WASM artifact.
+### Cross-contract auth-tree tests live in the root package
+`credence_delegation` no longer dev-depends on `credence_bond`, so its test
+build does not pull in bond or timelock. The bond contract's `rlib` target lets
+the workspace-root package link both contracts directly, which is where the
+cross-contract auth-tree fuzz tests now live (`tests/delegation_auth_tree.rs`)
+without deploying either contract to a test network.
 
 ---
 

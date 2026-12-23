@@ -67,7 +67,9 @@ mod tests {
         let client = CredenceTreasuryClient::new(&e, &contract_id);
         let admin = Address::generate(&e);
         let token_admin = Address::generate(&e);
-        let token_id = e.register_stellar_asset_contract(token_admin.clone());
+        let token_id = e
+            .register_stellar_asset_contract_v2(token_admin.clone())
+            .address();
         let stellar_client = soroban_sdk::token::StellarAssetClient::new(&e, &token_id);
 
         e.mock_all_auths();
@@ -118,7 +120,7 @@ mod tests {
             // Invariant holds on a fresh treasury.
             assert_invariant(&client, "initial");
 
-            for (i, op) in ops.iter().enumerate() {
+            for op in ops.iter() {
                 match op {
                     TreasuryOp::Deposit { source: 0u8, amount } => {
                         client.receive_fee(&admin, amount, &FundSource::ProtocolFee);

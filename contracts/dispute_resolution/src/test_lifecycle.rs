@@ -613,3 +613,106 @@ fn test_direct_lifecycle_open_to_closed() {
         Err(DisputeError::AlreadyClosed)
     );
 }
+
+#[test]
+fn test_binding_view_plain_and_unknown_disputes() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let fixture = setup_open(&e);
+    let client = crate::DisputeResolutionContractClient::new(&e, &fixture.contract_id);
+    e.mock_auths(&[]);
+
+    assert_eq!(client.get_arbitration_binding(&fixture.id), None);
+    assert_eq!(client.get_arbitration_binding(&999), None);
+    assert_eq!(client.get_dispute(&fixture.id).status, DisputeStatus::Open);
+    assert_eq!(client.get_dispute_count(), 1);
+    e.as_contract(&fixture.contract_id, || {
+        assert!(!e
+            .storage()
+            .persistent()
+            .has(&crate::DataKey::ArbitrationBinding(999)));
+        assert!(!e.storage().persistent().has(&crate::DataKey::Dispute(999)));
+    });
+}
+
+#[test]
+fn test_binding_view_returns_stored_arbitration_binding() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let contract_id = register(&e);
+    let client = crate::DisputeResolutionContractClient::new(&e, &contract_id);
+    let creator = Address::generate(&e);
+    let arbitration_contract = Address::generate(&e);
+    let id = client.create_arbitration_dispute(&creator, &arbitration_contract, &42);
+    let before = client.get_dispute(&id);
+    e.mock_auths(&[]);
+
+    let expected = Some(crate::ArbitrationBinding {
+        arbitration_contract,
+        arbitration_dispute_id: 42,
+    });
+    assert_eq!(client.get_arbitration_binding(&id), expected);
+    assert_eq!(client.get_arbitration_binding(&id), expected);
+    assert_eq!(client.get_dispute(&id), before);
+    assert_eq!(client.get_dispute_count(), 1);
+}
+
+#[test]
+fn test_dispute_count_view_tracks_both_creation_paths() {
+    let e = Env::default();
+    let contract_id = register(&e);
+    let client = crate::DisputeResolutionContractClient::new(&e, &contract_id);
+    assert_eq!(client.get_dispute_count(), 0);
+    assert_eq!(client.get_arbitration_binding(&0), None);
+    e.as_contract(&contract_id, || {
+        assert!(!e.storage().instance().has(&crate::DataKey::DisputeCounter));
+    });
+
+    e.mock_all_auths();
+    let creator = Address::generate(&e);
+    let resolver = Address::generate(&e);
+    let plain = client.create_dispute(&creator, &resolver);
+    assert_eq!(client.get_dispute_count(), 1);
+    let bound = client.create_arbitration_dispute(&creator, &resolver, &7);
+    assert_eq!(client.get_dispute_count(), 2);
+    assert_ne!(plain, bound);
+    client.close(&resolver, &plain);
+    e.mock_auths(&[]);
+    assert_eq!(client.get_dispute_count(), 2);
+}
+
+#[test]
+fn test_dispute_views_refresh_instance_and_binding_ttl() {
+    use soroban_sdk::testutils::{storage::Instance as _, storage::Persistent as _, Ledger as _};
+
+    let e = Env::default();
+    e.ledger()
+        .with_mut(|ledger| ledger.min_persistent_entry_ttl = 100);
+    e.mock_all_auths();
+    let contract_id = register(&e);
+    let client = crate::DisputeResolutionContractClient::new(&e, &contract_id);
+    let creator = Address::generate(&e);
+    let resolver = Address::generate(&e);
+    let id = client.create_arbitration_dispute(&creator, &resolver, &42);
+    let key = crate::DataKey::ArbitrationBinding(id);
+    e.ledger().with_mut(|ledger| ledger.sequence_number += 2000);
+    let (instance_before, binding_before) = e.as_contract(&contract_id, || {
+        (
+            e.storage().instance().get_ttl(),
+            e.storage().persistent().get_ttl(&key),
+        )
+    });
+    e.mock_auths(&[]);
+    assert!(client.get_arbitration_binding(&id).is_some());
+    e.as_contract(&contract_id, || {
+        assert!(e.storage().instance().get_ttl() > instance_before);
+        assert!(e.storage().persistent().get_ttl(&key) > binding_before);
+    });
+
+    e.ledger().with_mut(|ledger| ledger.sequence_number += 2000);
+    let instance_before = e.as_contract(&contract_id, || e.storage().instance().get_ttl());
+    assert_eq!(client.get_dispute_count(), 1);
+    e.as_contract(&contract_id, || {
+        assert!(e.storage().instance().get_ttl() > instance_before);
+    });
+}
