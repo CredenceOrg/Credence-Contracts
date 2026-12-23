@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Timelock timing bounds**: Bound grace periods to one hour–30 days and queue delays to at most 365 days, returning `ParameterOutOfBounds` for excessive values while preserving the short-delay error (#1960).
+
 - **Treasury lint cleanup** (`credence_treasury`): Removed crate-wide lint suppressions and fixed compiler/Clippy warnings without changing contract behavior (closes #1956).
 - **Breaking wire change — renumbered error discriminants** (`credence_errors`, `credence_arbitration`, `credence_dispute_resolution`): Resolved discriminant collisions across `ContractError`, `ArbitrationError`, and `DisputeError`. Indexers, CLI tools, and off-chain clients decoding errors by numeric discriminant must update their mappings to the new codes (see `docs/error-codes-wire.md` for the full old → new table).
 
