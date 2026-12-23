@@ -18,12 +18,14 @@ pub mod access_control;
 mod batch;
 #[cfg(test)]
 pub use batch::{BatchBondParams, BatchBondResult};
+pub use evidence::{Evidence, EvidenceType};
 pub mod claims;
 mod cooldown;
 mod early_exit_penalty;
 pub mod emergency;
 mod emergency_drain;
 pub mod events;
+pub mod evidence;
 mod fees;
 mod guards;
 #[cfg(test)]
@@ -187,6 +189,12 @@ mod test_leverage;
 // had no compiled coverage at all (issue #1340).
 #[cfg(test)]
 mod test_migration_guard;
+
+/// Comprehensive tests for Evidence Hash Storage module (issue #1926).
+/// Tests evidence submission, linking to proposals, hash uniqueness,
+/// multiple evidence per proposal, and query functions.
+#[cfg(test)]
+mod test_evidence;
 
 /// Boundary, idempotency, and recovery coverage for `migration.rs`'s
 /// `migrate_v1_to_v2` lazy migration (issue #1340).
@@ -649,6 +657,15 @@ pub enum DataKey {
     /// `[crate::fees::MIN_FEE_BPS, crate::fees::MAX_FEE_BPS]` per
     /// issue #1027. Value: `u32`.
     FeeBps,
+    // --- Evidence namespace (appended for issue #1926) ---
+    /// Monotonic counter for evidence IDs. Value: `u64`.
+    EvidenceCounter,
+    /// Individual evidence record by ID. Value: [`evidence::Evidence`].
+    Evidence(u64),
+    /// Evidence IDs linked to a slash proposal. Value: `Vec<u64>`.
+    ProposalEvidence(u64),
+    /// Mark that a hash has been used. Value: `bool`.
+    HashExists(String),
 }
 
 /// Sub-key namespace for upgrade-authorization storage entries.
@@ -3569,6 +3586,155 @@ impl CredenceBond {
         params_list: soroban_sdk::Vec<batch::BatchBondParams>,
     ) -> i128 {
         batch::get_batch_total_amount(&e, &params_list)
+    }
+
+    // ========================================================================
+    // Evidence Entrypoints (issue #1926)
+    // ========================================================================
+
+    /// Submit evidence hash for a slash proposal.
+    ///
+    /// Stores immutable evidence reference (IPFS hash or other) linked to a specific
+    /// slash proposal. Each evidence submission is assigned a unique ID and tracked
+    /// for the proposal.
+    ///
+    /// # Arguments
+    /// * `submitter` - Address submitting the evidence (must be authorized)
+    /// * `proposal_id` - ID of the slash proposal this evidence supports
+    /// * `hash` - Content hash (IPFS CID, SHA-256, etc.)
+    /// * `hash_type` - Type of hash being submitted
+    /// * `description` - Optional description/metadata about the evidence
+    ///
+    /// # Returns
+    /// Evidence ID (u64) for the newly submitted evidence
+    ///
+    /// # Panics
+    /// * If hash is empty
+    /// * If hash exceeds MAX_HASH_LEN (128 bytes)
+    /// * If hash already exists (prevents duplicates)
+    /// * If description exceeds MAX_DESCRIPTION_LEN (500 chars)
+    pub fn submit_evidence(
+        e: Env,
+        submitter: Address,
+        proposal_id: u64,
+        hash: String,
+        hash_type: EvidenceType,
+        description: Option<String>,
+    ) -> u64 {
+        submitter.require_auth();
+        evidence::submit_evidence(&e, &submitter, proposal_id, &hash, &hash_type, &description)
+    }
+
+    /// Retrieve evidence by ID.
+    ///
+    /// # Arguments
+    /// * `evidence_id` - Unique evidence identifier
+    ///
+    /// # Returns
+    /// Evidence record with all metadata
+    ///
+    /// # Panics
+    /// If evidence ID does not exist
+    pub fn get_evidence(e: Env, evidence_id: u64) -> Evidence {
+        evidence::get_evidence(&e, evidence_id)
+    }
+
+    /// Get all evidence IDs for a slash proposal.
+    ///
+    /// Returns a list of evidence IDs submitted for the specified proposal,
+    /// allowing retrieval of all supporting evidence.
+    ///
+    /// # Arguments
+    /// * `proposal_id` - Slash proposal ID
+    ///
+    /// # Returns
+    /// Vector of evidence IDs (may be empty if no evidence submitted)
+    pub fn get_proposal_evidence(e: Env, proposal_id: u64) -> soroban_sdk::Vec<u64> {
+        evidence::get_proposal_evidence(&e, proposal_id)
+    }
+
+    /// Get all evidence for a proposal with full details (paginated).
+    ///
+    /// Retrieves complete evidence records for all evidence linked to a proposal,
+    /// with pagination support.
+    ///
+    /// # Arguments
+    /// * `proposal_id` - Slash proposal ID
+    /// * `start` - Starting index (0-based)
+    /// * `limit` - Maximum records to return (clamped to MAX_QUERY_LIMIT if 0)
+    ///
+    /// # Returns
+    /// Vector of complete Evidence records (at most `limit` entries)
+    pub fn get_slash_evidence(
+        e: Env,
+        proposal_id: u64,
+        start: u32,
+        limit: u32,
+    ) -> soroban_sdk::Vec<Evidence> {
+        let evidence_ids = evidence::get_proposal_evidence(&e, proposal_id);
+        let max_limit = crate::parameters::MAX_QUERY_LIMIT;
+        let effective_limit = if limit == 0 || limit > max_limit {
+            max_limit
+        } else {
+            limit
+        };
+
+        let mut page = soroban_sdk::Vec::new(&e);
+
+        if start >= evidence_ids.len() as u32 {
+            return page;
+        }
+
+        let end_idx = if (start as usize) + (effective_limit as usize) > evidence_ids.len() {
+            evidence_ids.len()
+        } else {
+            (start as usize) + (effective_limit as usize)
+        };
+
+        for i in start as usize..end_idx {
+            if let Some(id) = evidence_ids.get(i as u32) {
+                let ev = evidence::get_evidence(&e, id);
+                page.push_back(ev);
+            }
+        }
+
+        page
+    }
+
+    /// Check if a hash already exists in the system.
+    ///
+    /// Prevents duplicate evidence submissions by checking if a hash
+    /// has already been registered.
+    ///
+    /// # Arguments
+    /// * `hash` - Content hash to check
+    ///
+    /// # Returns
+    /// `true` if hash exists, `false` otherwise
+    pub fn evidence_hash_exists(e: Env, hash: String) -> bool {
+        evidence::hash_exists(&e, &hash)
+    }
+
+    /// Get total number of evidence submissions.
+    ///
+    /// # Returns
+    /// Total count of evidence records in the system
+    pub fn get_evidence_count(e: Env) -> u64 {
+        evidence::get_evidence_count(&e)
+    }
+
+    /// Get all evidence for a proposal with full details.
+    ///
+    /// Convenience function that retrieves complete evidence records
+    /// for all evidence linked to a proposal.
+    ///
+    /// # Arguments
+    /// * `proposal_id` - Slash proposal ID
+    ///
+    /// # Returns
+    /// Vector of complete Evidence records
+    pub fn get_proposal_evidence_details(e: Env, proposal_id: u64) -> soroban_sdk::Vec<Evidence> {
+        evidence::get_proposal_evidence_details(&e, proposal_id)
     }
 }
 
