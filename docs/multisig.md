@@ -218,6 +218,27 @@ client.sign_proposal(&signer1, &proposal_id);
 client.sign_proposal(&signer2, &proposal_id);
 ```
 
+#### `revoke_signature(signer, proposal_id)`
+Revoke the caller's signature from a pending, unexpired proposal. Only current
+signers may revoke, and the signer must have previously signed the proposal.
+
+**Parameters:**
+- `signer: Address` - Signer address (must authenticate)
+- `proposal_id: u64` - ID of proposal to revoke a signature from
+
+**Panics:**
+- If caller is not a current signer
+- If proposal doesn't exist, is not pending, or has expired
+- If signer has not signed the proposal
+
+**Events:**
+- `signature_revoked` (proposal_id, signer, signature_count)
+
+**Example:**
+```rust
+client.revoke_signature(&signer1, &proposal_id);
+```
+
 #### `execute_proposal(proposal_id)`
 Execute a proposal once threshold is met. Anyone can execute.
 
@@ -393,7 +414,7 @@ client.remove_signer(&admin, &compromised_signer);
 ### Authorization
 - All sensitive operations require proper authentication
 - Admin-only functions: `add_signer`, `remove_signer`, `set_threshold`, `reject_proposal`
-- Signer-only functions: `submit_proposal`, `sign_proposal`
+- Signer-only functions: `submit_proposal`, `sign_proposal`, `revoke_signature`
 - Public functions: `execute_proposal` (after threshold met), all query functions
 
 ### Replay Prevention
@@ -431,6 +452,7 @@ client.remove_signer(&admin, &compromised_signer);
 | `threshold_auto_adjusted` | threshold | Threshold auto-adjusted after signer removal |
 | `proposal_submitted` | (proposal_id, proposer, action_type, description, op_hash) | New proposal created with contract-derived replay key |
 | `proposal_signed` | (proposal_id, signer, signature_count) | Proposal signed |
+| `signature_revoked` | (proposal_id, signer, signature_count) | Proposal signature revoked |
 | `proposal_executed` | (proposal_id, action_type, signatures) | Proposal executed |
 | `proposal_rejected` | (proposal_id, admin) | Proposal rejected |
 | `proposal_expired` | proposal_id | Proposal expired |

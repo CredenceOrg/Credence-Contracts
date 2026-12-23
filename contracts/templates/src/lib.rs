@@ -25,7 +25,10 @@
 //! - `Symbol`-keyed event emission
 //! - Ledger-timestamp-based expiry check
 //!
-//! Copy this crate, rename the package and struct, then extend.
+//! Use a contract-local error enum for domain-specific failures, with explicit
+//! stable discriminants. Use the shared `ContractError` catalogue only when a
+//! shared variant accurately describes the failure. Copy this crate, rename
+//! the package and struct, then extend.
 
 #![no_std]
 #![deny(clippy::float_arithmetic)]
@@ -35,26 +38,22 @@ use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, Symbol,
 };
 
-// ---------------------------------------------------------------------------
-// Error codes
-// ---------------------------------------------------------------------------
-
+/// Errors specific to the contract template's record operations.
 #[contracterror]
-#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
-#[repr(u32)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TemplateError {
+    /// No record exists for the requested owner.
+    RecordNotFound = 1,
+    /// The requested record has expired.
+    RecordExpired = 2,
+    /// The requested record has not expired yet.
+    RecordNotExpired = 3,
     /// Contract has not been initialized yet.
-    NotInitialized = 1,
+    NotInitialized = 4,
     /// Contract has already been initialized.
-    AlreadyInitialized = 2,
+    AlreadyInitialized = 5,
     /// Caller is not authorized to perform the operation.
-    NotAuthorized = 3,
-    /// The requested record was not found in storage.
-    RecordNotFound = 4,
-    /// The record has expired and is no longer active.
-    RecordExpired = 5,
-    /// The record is not yet expired and cannot be purged.
-    RecordNotExpired = 6,
+    NotAuthorized = 6,
     /// The supplied expiry timestamp is in the past.
     ExpiryInPast = 7,
 }

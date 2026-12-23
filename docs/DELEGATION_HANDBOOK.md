@@ -42,6 +42,7 @@ struct Delegation {
     expires_at: u64,                  // ledger timestamp (strictly > now)
     revoked: bool,                    // manual revocation flag
     revoked_at: u64,                  // ledger timestamp of revocation (0 = not revoked)
+    scheme: u32,                      // signature scheme (0 = Ed25519, 1 = Secp256r1, 2 = MLDSA44)
 }
 ```
 

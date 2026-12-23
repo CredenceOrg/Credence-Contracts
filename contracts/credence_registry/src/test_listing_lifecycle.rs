@@ -38,10 +38,7 @@ fn setup(env: &Env) -> (CredenceRegistryClient<'_>, Address) {
 }
 
 /// Register an identity and return the identity and bond contract addresses.
-fn register_identity(
-    env: &Env,
-    client: &CredenceRegistryClient<'_>,
-) -> (Address, Address) {
+fn register_identity(env: &Env, client: &CredenceRegistryClient<'_>) -> (Address, Address) {
     let identity = Address::generate(env);
     let bond = Address::generate(env);
     client.register(&identity, &bond, &true);
@@ -76,8 +73,16 @@ fn deactivate_preserves_index_and_reverse_mapping() {
     // After deactivate: index unchanged, count unchanged, is_registered false,
     // reverse mapping still works
     let page = client.get_identities_page(&0, &10);
-    assert_eq!(page.len(), 2, "page should still include deactivated identity");
-    assert_eq!(page.get(0).unwrap(), id1, "deactivated identity still in index");
+    assert_eq!(
+        page.len(),
+        2,
+        "page should still include deactivated identity"
+    );
+    assert_eq!(
+        page.get(0).unwrap(),
+        id1,
+        "deactivated identity still in index"
+    );
     assert_eq!(page.get(1).unwrap(), id2);
     assert_eq!(
         client.get_identity_count(),
@@ -185,7 +190,7 @@ fn full_lifecycle_register_deactivate_reactivate_remove() {
 
     // Register
     let (id1, bond1) = register_identity(&env, &client);
-    let (id2, _bond2) = register_identity(&env, &client);
+    let (_id2, _bond2) = register_identity(&env, &client);
 
     // State after register
     assert_eq!(client.get_identities_page(&0, &10).len(), 2);

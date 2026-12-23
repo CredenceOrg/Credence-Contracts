@@ -32,6 +32,14 @@ fn record_is_stored(e: &Env, contract_id: &Address, owner: &Address) -> bool {
         e.storage().instance().has(&DataKey::Record(owner.clone()))
     })
 }
+
+#[test]
+fn template_error_discriminants_are_stable() {
+    assert_eq!(TemplateError::RecordNotFound as u32, 1);
+    assert_eq!(TemplateError::RecordExpired as u32, 2);
+    assert_eq!(TemplateError::RecordNotExpired as u32, 3);
+}
+
 // ---------------------------------------------------------------------------
 // initialize
 // ---------------------------------------------------------------------------
