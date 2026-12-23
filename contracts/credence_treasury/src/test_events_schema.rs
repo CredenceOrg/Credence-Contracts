@@ -3,7 +3,6 @@
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::FundSource;
     use soroban_sdk::testutils::{Address as _, Events};
     use soroban_sdk::{Address, Env, String, Symbol, Val};
