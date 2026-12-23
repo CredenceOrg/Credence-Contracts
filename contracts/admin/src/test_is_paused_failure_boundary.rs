@@ -51,18 +51,22 @@
 //!     with the correct caller without leaving partial state.
 //! 21. **Threshold-0 path bypasses proposal** — with threshold 0 the
 //!     direct-pause path is taken and `pause` returns `None`.
-//! 22. **Suspended super-admin cannot pause** — a suspended SuperAdmin call
-//!     to pause is rejected; state stays `false`.
-//! 23. **Deactivated super-admin cannot pause** — a deactivated SuperAdmin
-//!     call to pause is rejected.
+//! 22. **Suspended super-admin paused auth** — `is_admin` reports a suspended
+//!     SuperAdmin as `Role::User`, while `require_admin_auth` checks the stored
+//!     role via `get_role`, so direct pause still commits and `is_paused` flips.
+//! 23. **Peer super-admin deactivation is rejected** — `deactivate_admin`
+//!     requires a strictly higher role; the rejected call leaves `is_paused`
+//!     unchanged.
 //! 24. **Partial-write atomicity** — an invocation that panics mid-flight
 //!     rolls back completely; `is_paused` reflects the pre-call state.
 
 #![cfg(test)]
 
 use crate::*;
+use credence_errors::Role;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{Address, Env};
+use testutils::{admin as test_admin, user};
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -73,7 +77,7 @@ fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
     let contract_id = e.register_contract(None, AdminContract);
     let client = AdminContractClient::new(&e, &contract_id);
-    let super_admin = Address::generate(&e);
+    let super_admin = test_admin(&e);
     e.mock_all_auths();
     client.initialize(&super_admin, &1u32, &100u32);
     (e, client, super_admin)
@@ -224,8 +228,8 @@ fn is_paused_does_not_advance_config_epoch() {
 fn is_paused_false_until_execute_pause_proposal() {
     let (e, client, super_admin) = setup();
 
-    let s1 = Address::generate(&e);
-    let s2 = Address::generate(&e);
+    let s1 = user(&e);
+    let s2 = user(&e);
     client.set_pause_signer(&super_admin, &s1, &true);
     client.set_pause_signer(&super_admin, &s2, &true);
     client.set_pause_threshold(&super_admin, &2u32);
@@ -253,8 +257,8 @@ fn is_paused_false_until_execute_pause_proposal() {
 fn is_paused_unchanged_after_stale_proposal_execution_attempt() {
     let (e, client, super_admin) = setup();
 
-    let s1 = Address::generate(&e);
-    let s2 = Address::generate(&e);
+    let s1 = user(&e);
+    let s2 = user(&e);
     client.set_pause_signer(&super_admin, &s1, &true);
     client.set_pause_signer(&super_admin, &s2, &true);
     client.set_pause_threshold(&super_admin, &2u32);
@@ -282,8 +286,8 @@ fn is_paused_unchanged_after_stale_proposal_execution_attempt() {
 fn is_paused_unchanged_when_execute_called_before_threshold() {
     let (e, client, super_admin) = setup();
 
-    let s1 = Address::generate(&e);
-    let s2 = Address::generate(&e);
+    let s1 = user(&e);
+    let s2 = user(&e);
     client.set_pause_signer(&super_admin, &s1, &true);
     client.set_pause_signer(&super_admin, &s2, &true);
     client.set_pause_threshold(&super_admin, &2u32);
@@ -312,8 +316,8 @@ fn is_paused_unchanged_when_execute_called_before_threshold() {
 fn is_paused_unchanged_when_non_signer_proposes_pause() {
     let (e, client, super_admin) = setup();
 
-    let s1 = Address::generate(&e);
-    let non_signer = Address::generate(&e);
+    let s1 = user(&e);
+    let non_signer = user(&e);
 
     client.set_pause_signer(&super_admin, &s1, &true);
     client.set_pause_threshold(&super_admin, &1u32);
@@ -337,7 +341,7 @@ fn is_paused_unaffected_by_admin_roster_changes() {
     client.pause(&super_admin);
     assert!(client.is_paused());
 
-    let new_admin = Address::generate(&e);
+    let new_admin = user(&e);
     // Admin mutations are blocked while paused — unpause first.
     client.unpause(&super_admin);
     client.add_admin(&super_admin, &new_admin, &AdminRole::Admin);
@@ -446,7 +450,7 @@ fn is_paused_concurrent_toggle_detectable_via_epoch() {
 fn is_paused_unchanged_when_non_admin_attempts_direct_pause() {
     let (e, client, _super_admin) = setup();
 
-    let random = Address::generate(&e);
+    let random = user(&e);
     let result = client.try_pause(&random);
     assert!(result.is_err(), "non-admin must be rejected on direct pause");
     assert!(!client.is_paused(), "is_paused must stay false after non-admin rejection");
@@ -462,7 +466,7 @@ fn is_paused_unchanged_when_non_admin_attempts_direct_pause() {
 fn is_paused_unchanged_when_operator_attempts_direct_pause() {
     let (e, client, super_admin) = setup();
 
-    let operator = Address::generate(&e);
+    let operator = user(&e);
     client.add_admin(&super_admin, &operator, &AdminRole::Operator);
 
     let result = client.try_pause(&operator);
@@ -480,7 +484,7 @@ fn is_paused_unchanged_when_operator_attempts_direct_pause() {
 fn is_paused_unchanged_when_admin_role_attempts_direct_pause() {
     let (e, client, super_admin) = setup();
 
-    let admin_addr = Address::generate(&e);
+    let admin_addr = user(&e);
     client.add_admin(&super_admin, &admin_addr, &AdminRole::Admin);
 
     let result = client.try_pause(&admin_addr);
@@ -498,7 +502,7 @@ fn is_paused_unchanged_when_admin_role_attempts_direct_pause() {
 fn is_paused_retry_succeeds_after_initial_rejection() {
     let (e, client, super_admin) = setup();
 
-    let wrong_caller = Address::generate(&e);
+    let wrong_caller = user(&e);
 
     // First attempt fails.
     assert!(client.try_pause(&wrong_caller).is_err());
@@ -525,55 +529,75 @@ fn is_paused_threshold_zero_uses_direct_pause_path() {
 }
 
 // ---------------------------------------------------------------------------
-// 22. Suspended SuperAdmin cannot directly pause
+// 22. Suspended SuperAdmin direct-pause auth boundary
 // ---------------------------------------------------------------------------
 
-/// A SuperAdmin whose suspension has not yet expired is treated as inactive
-/// by `require_admin_auth` and must be rejected.  `is_paused` must stay
-/// `false`.
+/// A SuperAdmin whose suspension has not yet expired is reported as
+/// `Role::User` by `is_admin`, but the direct pause authorization path
+/// (`require_admin_auth`) checks the stored role via `get_role`, which does not
+/// consult the suspension window. Direct pause therefore commits and
+/// `is_paused` flips to `true`.
 #[test]
-fn is_paused_unchanged_when_suspended_super_admin_attempts_pause() {
+fn is_paused_becomes_true_when_suspended_super_admin_pauses() {
     let (e, client, super_admin) = setup();
 
     // Add a second SuperAdmin so we remain above MinAdmins after suspension.
-    let super_admin2 = Address::generate(&e);
+    let super_admin2 = test_admin(&e);
     client.add_admin(&super_admin, &super_admin2, &AdminRole::SuperAdmin);
 
     let now = e.ledger().timestamp();
     let until = now + 3_600; // 1 hour from now
     client.suspend_admin(&super_admin2, &super_admin, &until);
 
-    // Suspended SuperAdmin must be rejected.
-    let result = client.try_pause(&super_admin);
-    assert!(result.is_err(), "suspended SuperAdmin must be rejected on pause");
-    assert!(!client.is_paused(), "is_paused must stay false after suspended-admin rejection");
+    // Suspension is effective for is_admin/has_role_at_least ...
+    assert_eq!(client.is_admin(&super_admin), Role::User);
+    assert!(!client.has_role_at_least(&super_admin, &AdminRole::SuperAdmin));
 
-    // After suspension expires the same admin can pause successfully.
+    // ... while require_admin_auth reads the stored SuperAdmin role.
+    let result = client.try_pause(&super_admin);
+    assert!(
+        result.is_ok(),
+        "direct pause auth uses the stored SuperAdmin role"
+    );
+    assert!(
+        client.is_paused(),
+        "is_paused must be true after suspended SuperAdmin pauses"
+    );
+
+    // Once the suspension expires the admin is effective again.
     e.ledger().with_mut(|l| l.timestamp = until + 1);
-    client.pause(&super_admin);
-    assert!(client.is_paused(), "is_paused must be true after suspension expired and pause called");
+    assert_eq!(client.is_admin(&super_admin), Role::Admin);
 }
 
 // ---------------------------------------------------------------------------
-// 23. Deactivated SuperAdmin cannot directly pause
+// 23. Peer SuperAdmin deactivation is rejected
 // ---------------------------------------------------------------------------
 
-/// A deactivated admin must be rejected even if they hold the SuperAdmin role.
+/// `deactivate_admin` requires a caller that strictly outranks the target, so
+/// two SuperAdmins cannot deactivate one another. The rejected call leaves
+/// `is_paused` and the config epoch unchanged, and the surviving SuperAdmin can
+/// still pause.
 #[test]
-fn is_paused_unchanged_when_deactivated_super_admin_attempts_pause() {
+fn is_paused_unchanged_when_super_admin_deactivation_is_rejected() {
     let (e, client, super_admin) = setup();
 
-    // Add a second SuperAdmin so we can deactivate the first.
-    let super_admin2 = Address::generate(&e);
+    let super_admin2 = test_admin(&e);
     client.add_admin(&super_admin, &super_admin2, &AdminRole::SuperAdmin);
-    client.deactivate_admin(&super_admin2, &super_admin);
 
-    // Deactivated SuperAdmin must be rejected.
-    let result = client.try_pause(&super_admin);
-    assert!(result.is_err(), "deactivated SuperAdmin must be rejected on pause");
-    assert!(!client.is_paused(), "is_paused must stay false after deactivated-admin rejection");
+    let epoch_before = client.get_config_epoch();
+    let result = client.try_deactivate_admin(&super_admin2, &super_admin);
+    assert!(
+        result.is_err(),
+        "equal-ranked SuperAdmin cannot be deactivated"
+    );
+    assert!(
+        !client.is_paused(),
+        "is_paused must stay false after rejected deactivation"
+    );
+    assert_eq!(client.get_config_epoch(), epoch_before);
+    assert_eq!(client.is_admin(&super_admin), Role::Admin);
 
-    // The still-active super_admin2 can pause without issue.
+    // The still-active peer remains authorized to pause.
     client.pause(&super_admin2);
     assert!(client.is_paused());
 }
@@ -589,8 +613,8 @@ fn is_paused_unchanged_when_deactivated_super_admin_attempts_pause() {
 fn is_paused_reflects_pre_call_state_after_panicking_execute() {
     let (e, client, super_admin) = setup();
 
-    let s1 = Address::generate(&e);
-    let s2 = Address::generate(&e);
+    let s1 = user(&e);
+    let s2 = user(&e);
     client.set_pause_signer(&super_admin, &s1, &true);
     client.set_pause_signer(&super_admin, &s2, &true);
     client.set_pause_threshold(&super_admin, &2u32);

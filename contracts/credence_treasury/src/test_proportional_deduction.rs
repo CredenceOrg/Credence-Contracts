@@ -2,7 +2,6 @@
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::treasury::proportional_deduction;
     use proptest::prelude::*;
     use soroban_sdk::Env;

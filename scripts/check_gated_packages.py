@@ -207,10 +207,19 @@ def check_repo(root: Path) -> tuple[str, ...]:
             errors.append(f"{location}: unknown workspace package {stripped}; use [package] name")
         elif package.wasm_name is not None:
             contracts.append((package, location))
-    if contracts:
-        budgets = read_toml(root / "scripts" / "wasm-size-budget.toml").get("contracts", {})
+    budget_path = root / "scripts" / "wasm-size-budget.toml"
+    if contracts or budget_path.exists():
+        budgets = read_toml(budget_path).get("contracts", {})
         if not isinstance(budgets, dict):
             raise CheckError("wasm-size-budget.toml: [contracts] must be a table")
+        wasm_names = {pkg.wasm_name for pkg in packages.values() if pkg.wasm_name is not None}
+        for key in budgets:
+            if key not in wasm_names:
+                suggestion = key.replace("-", "_")
+                if suggestion in wasm_names:
+                    errors.append(f"scripts/wasm-size-budget.toml: unknown wasm artifact {key}; use {suggestion}")
+                else:
+                    errors.append(f"scripts/wasm-size-budget.toml: unknown wasm artifact {key}")
         for package, location in contracts:
             budget = budgets.get(package.wasm_name)
             if type(budget) is not int or budget <= 0:

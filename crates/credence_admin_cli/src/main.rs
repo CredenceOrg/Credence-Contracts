@@ -4,6 +4,7 @@
 // status text is allowed and uses format!() for diagnostics.
 
 mod rpc;
+mod scval_json;
 
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
@@ -213,6 +214,61 @@ enum Commands {
         #[arg(long)]
         caller: String,
     },
+
+    /// Read-only contract views executed via transaction simulation (never signs or submits).
+    View {
+        #[command(subcommand)]
+        command: ViewCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum ViewCommands {
+    /// Read fee configuration (`get_fee_config()`).
+    FixedBondFeeConfig,
+
+    /// Read penalty configuration (`get_penalty_config()`).
+    PenaltyConfig,
+
+    /// Read pause proposal state (`get_pause_proposal_state(proposal_id, signer)`).
+    DelegationPauseState {
+        /// Proposal ID.
+        #[arg(long)]
+        proposal_id: u64,
+        /// Signer Stellar address (G…).
+        #[arg(long)]
+        signer: String,
+    },
+
+    /// Read revocation grace period (`get_revocation_grace_period()`).
+    RevocationGracePeriod,
+
+    /// Read configured verifier address (`get_verifier()`).
+    Verifier,
+
+    /// Read whether the contract is paused (`is_paused()`).
+    IsPaused,
+
+    /// Read timelock operation state (`get_operation(op_id)`).
+    TimelockOperation {
+        /// Operation ID.
+        #[arg(long)]
+        op_id: u64,
+    },
+
+    /// Read arbitration quorum settings (`get_quorum()`).
+    ArbitrationQuorum,
+
+    /// Generic read-only contract call (`<func>(args...)`).
+    Call {
+        /// Function name (≤32 characters).
+        #[arg(long)]
+        func: String,
+        /// Typed call arguments, e.g. --arg address:G… --arg u32:7.
+        /// Repeatable; order is preserved.
+        #[arg(long = "arg")]
+        args: Vec<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +355,50 @@ fn main() -> Result<()> {
         Commands::ArbitrationPause { caller } => {
             let args = build_caller_args(caller)?;
             run(&cli, contract_id, "pause", args)
+        }
+        Commands::View { command } => {
+            if cli.submit {
+                return Err(anyhow!(
+                    "--submit is not allowed with `view` commands (views are read-only simulations)"
+                ));
+            }
+            if cli.contract.is_none() {
+                return Err(anyhow!(
+                    "--contract / CREDENCE_CONTRACT is required for `view` commands"
+                ));
+            }
+            let (func, args) = build_view_call(command)?;
+            run_view(&cli, contract_id, &func, args)
+        }
+    }
+}
+
+fn build_view_call(command: &ViewCommands) -> Result<(String, Vec<ScVal>)> {
+    match command {
+        ViewCommands::FixedBondFeeConfig => Ok(("get_fee_config".to_string(), vec![])),
+        ViewCommands::PenaltyConfig => Ok(("get_penalty_config".to_string(), vec![])),
+        ViewCommands::DelegationPauseState {
+            proposal_id,
+            signer,
+        } => Ok((
+            "get_pause_proposal_state".to_string(),
+            vec![ScVal::U64(*proposal_id), addr_to_sc_val(signer)?],
+        )),
+        ViewCommands::RevocationGracePeriod => {
+            Ok(("get_revocation_grace_period".to_string(), vec![]))
+        }
+        ViewCommands::Verifier => Ok(("get_verifier".to_string(), vec![])),
+        ViewCommands::IsPaused => Ok(("is_paused".to_string(), vec![])),
+        ViewCommands::TimelockOperation { op_id } => {
+            Ok(("get_operation".to_string(), vec![ScVal::U64(*op_id)]))
+        }
+        ViewCommands::ArbitrationQuorum => Ok(("get_quorum".to_string(), vec![])),
+        ViewCommands::Call { func, args } => {
+            let mut encoded_args = Vec::with_capacity(args.len());
+            for spec in args {
+                encoded_args.push(parse_arg_spec(spec)?);
+            }
+            Ok((func.clone(), encoded_args))
         }
     }
 }
@@ -623,6 +723,55 @@ fn run_with_rpc(
         });
         Ok(serde_json::to_string_pretty(&out)?)
     }
+}
+
+/// Simulate a read-only contract call against the live RPC and print decoded JSON.
+fn run_view(cli: &Cli, contract_id: &str, function: &str, args: Vec<ScVal>) -> Result<()> {
+    let rpc = LiveRpc::new(&cli.rpc_url)?;
+    let output = run_view_with_rpc(cli, contract_id, function, args, &rpc)?;
+    println!("{output}");
+    Ok(())
+}
+
+/// Core read-only view runner with an injectable [`SorobanRpc`] client for offline tests.
+fn run_view_with_rpc(
+    cli: &Cli,
+    contract_id: &str,
+    function: &str,
+    args: Vec<ScVal>,
+    rpc: &dyn SorobanRpc,
+) -> Result<String> {
+    if cli.submit {
+        return Err(anyhow!(
+            "--submit is not allowed with `view` commands (views are read-only simulations)"
+        ));
+    }
+
+    let contract = Contracts::new(contract_id)
+        .map_err(|e| anyhow!("invalid contract address {contract_id:?}: {e}"))?;
+    let operation = contract.call(function, Some(args));
+
+    // Throwaway source account; view simulations never sign or submit.
+    let source_pub = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+    let mut dummy_account =
+        Account::new(source_pub, "0").map_err(|e| anyhow!("account error: {e:?}"))?;
+
+    let mut builder = TransactionBuilder::new(&mut dummy_account, &cli.network, None);
+    builder
+        .fee(1_000_000_u32)
+        .set_timeout(30)
+        .map_err(|e| anyhow!(e))?;
+    builder.add_operation(operation);
+    let tx = builder.build();
+
+    let scval = rpc.simulate_transaction(&tx)?;
+    let decoded = scval_json::scval_to_json(&scval);
+    let out = json!({
+        "contract": contract_id,
+        "function": function,
+        "result": decoded,
+    });
+    Ok(serde_json::to_string_pretty(&out)?)
 }
 
 // ---------------------------------------------------------------------------
@@ -1628,6 +1777,10 @@ mod tests {
                 Err(msg) => Err(anyhow!("{msg}")),
             }
         }
+
+        fn simulate_transaction(&self, _tx: &Transaction) -> Result<ScVal> {
+            Ok(ScVal::Void)
+        }
     }
 
     fn test_signer_secret() -> (String, String) {
@@ -1869,5 +2022,139 @@ mod tests {
         assert_eq!(mock.get_account_calls.get(), 0);
         assert_eq!(mock.prepare_calls.get(), 0);
         assert_eq!(mock.send_calls.get(), 0);
+    }
+
+    struct ViewMockRpc {
+        result: Result<ScVal, String>,
+        calls: Cell<usize>,
+    }
+
+    impl SorobanRpc for ViewMockRpc {
+        fn get_account(&self, _public_key: &str) -> Result<Account> {
+            panic!("view must not call get_account");
+        }
+        fn prepare_transaction(&self, _tx: &Transaction) -> Result<Transaction> {
+            panic!("view must not call prepare_transaction");
+        }
+        fn send_transaction(&self, _tx: Transaction) -> Result<SubmitResult> {
+            panic!("view must not call send_transaction");
+        }
+        fn simulate_transaction(&self, _tx: &Transaction) -> Result<ScVal> {
+            self.calls.set(self.calls.get() + 1);
+            match &self.result {
+                Ok(val) => Ok(val.clone()),
+                Err(msg) => Err(anyhow!("{msg}")),
+            }
+        }
+    }
+
+    #[test]
+    fn view_fixed_bond_fee_config_decodes_json() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "fixed-bond-fee-config",
+        ])
+        .expect("parse ok");
+        let (func, args) = match &cli.command {
+            Commands::View { command } => build_view_call(command).expect("build view"),
+            _ => panic!("expected View"),
+        };
+        assert_eq!(func, "get_fee_config");
+        assert!(args.is_empty());
+
+        let mock = ViewMockRpc {
+            result: Ok(ScVal::U32(250)),
+            calls: Cell::new(0),
+        };
+        let out = run_view_with_rpc(&cli, VALID_C, &func, args, &mock).expect("view ok");
+        assert_eq!(mock.calls.get(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["contract"], VALID_C);
+        assert_eq!(parsed["function"], "get_fee_config");
+        assert_eq!(parsed["result"], 250);
+    }
+
+    #[test]
+    fn view_delegation_pause_state_and_generic_call() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "delegation-pause-state",
+            "--proposal-id",
+            "3",
+            "--signer",
+            VALID_G,
+        ])
+        .expect("parse ok");
+        let (func, args) = match &cli.command {
+            Commands::View { command } => build_view_call(command).expect("build view"),
+            _ => panic!("expected View"),
+        };
+        assert_eq!(func, "get_pause_proposal_state");
+        assert_eq!(args.len(), 2);
+
+        let cli_call = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "call",
+            "--func",
+            "is_paused",
+            "--arg",
+            "u32:7",
+        ])
+        .expect("parse ok");
+        let (func_call, args_call) = match &cli_call.command {
+            Commands::View { command } => build_view_call(command).expect("build view"),
+            _ => panic!("expected View"),
+        };
+        assert_eq!(func_call, "is_paused");
+        assert_eq!(args_call.len(), 1);
+        assert!(matches!(args_call[0], ScVal::U32(7)));
+    }
+
+    #[test]
+    fn view_propagates_simulation_error() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "is-paused",
+        ])
+        .expect("parse ok");
+        let mock = ViewMockRpc {
+            result: Err("simulation failed: host trap".to_string()),
+            calls: Cell::new(0),
+        };
+        let err = run_view_with_rpc(&cli, VALID_C, "is_paused", vec![], &mock).unwrap_err();
+        assert!(err.to_string().contains("host trap"));
+        assert_eq!(mock.calls.get(), 1);
+    }
+
+    #[test]
+    fn view_rejects_submit_flag() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "--submit",
+            "view",
+            "is-paused",
+        ])
+        .expect("parse ok");
+        let mock = ViewMockRpc {
+            result: Ok(ScVal::Bool(false)),
+            calls: Cell::new(0),
+        };
+        let err = run_view_with_rpc(&cli, VALID_C, "is_paused", vec![], &mock).unwrap_err();
+        assert!(err.to_string().contains("--submit is not allowed"));
+        assert_eq!(mock.calls.get(), 0);
     }
 }

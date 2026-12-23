@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Treasury lint cleanup** (`credence_treasury`): Removed crate-wide lint suppressions and fixed compiler/Clippy warnings without changing contract behavior (closes #1956).
 - **Breaking wire change — renumbered error discriminants** (`credence_errors`, `credence_arbitration`, `credence_dispute_resolution`): Resolved discriminant collisions across `ContractError`, `ArbitrationError`, and `DisputeError`. Indexers, CLI tools, and off-chain clients decoding errors by numeric discriminant must update their mappings to the new codes (see `docs/error-codes-wire.md` for the full old → new table).
 
 ### Added
 
+- **Shared ledger and Stellar Asset test fixtures**: Added timestamp, ledger-sequence, and Stellar Asset registration helpers to `testutils`; migrated `fixed_duration_bond` tests to the shared fixtures (closes #1914).
 - **DataKey fingerprint snapshots**: Added pinned XDR fingerprints for every `DataKey` variant in `credence_registry`, `credence_treasury`, `timelock`, `credence_multisig`, `fixed_duration_bond`, and `bounty-escrow` so storage-key changes cannot silently orphan ledger entries (closes #1758).
 - **Dispute-resolution event schema tests**: Pin the topic order and data types for `created`, `resolved`, and `closed`, and verify failed transitions emit no events (closes #1746).
 - **Dispute-resolution pause controls**: Added admin-configured pause administration with signer-threshold proposals; `create_dispute`, `resolve`, and `close` now reject writes while paused, while reads remain available (closes #1747).
@@ -35,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Gas benchmark notes**: Documented hot-path contract call gas profiles, benchmark methodology, and optimization patterns in `docs/gas-benchmark-notes.md` (closes #1057).
 
 ### Fixed
+
+- **Registry bond code hash validation and pause gate** (`credence_registry`): `set_bond_code_hash` now rejects any hash whose length is not exactly 32 bytes at write time — under-length (including empty) input fails with `InvalidStringifiedBytes` (#230) and over-length input with `BytesTooLarge` (#239) — so a malformed reference can no longer be pinned and surface only later as `ContractCodeVerificationFailed` on every `register_trustless` call. `set_bond_code_hash` is now pause-gated like every other admin mutator, and it, `get_bond_code_hash` and `register_trustless` all extend the instance TTL. Tests pin the 0/31/32/33-byte boundaries, the paused-rejection path, and that rejected writes leave the stored hash unchanged (closes #1945).
 
 - **Credence bond claim errors**: Replaced bare claim panics with typed contract errors, reusing `AmountMustBePositive` and appending wire-stable claim error codes 240–244. Added typed-error regression coverage and updated the error catalogue (closes #1700).
 - **Arbitration cancellation validation**: Check whether the dispute can transition to `Cancelled` before applying creator-only vote-count and deadline restrictions. Terminal disputes now return `InvalidTransition`; creator attempts to cancel an active voting dispute after a vote or deadline still return `CancelNotAllowed`. Fixed the arbitration archive/reopen tests to use their fixture principals, assert successful `try_` calls fully, and verify the admin cancellation event role.
