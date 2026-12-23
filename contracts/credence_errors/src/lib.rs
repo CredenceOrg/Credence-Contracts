@@ -500,7 +500,8 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     UnsupportedDecimals = 229,
 
-    /// Stringified bytes input is malformed.
+    /// Stringified bytes input is malformed (or of unexpected length).
+    /// Contracts: bond, registry (`set_bond_code_hash` under-length input)
     /// Wire-stable: do not renumber this error code.
     InvalidStringifiedBytes = 230,
 
@@ -541,7 +542,7 @@ pub enum ContractError {
     /// Raised by `require_finite_bytes` at entrypoint boundaries that accept
     /// caller-controlled `Bytes` (e.g. idempotency salts) to bound hashing
     /// cost and persistent-storage growth before the value is used.
-    /// Contracts: bond
+    /// Contracts: bond, registry (`set_bond_code_hash` over-length input)
     /// Wire-stable: do not renumber this error code.
     BytesTooLarge = 239,
 
@@ -976,6 +977,70 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     StaleSignerEpoch = 515,
 
+    /// A numeric parameter (e.g. a time window, limit, or cap) is outside
+    /// the allowed range for this contract.
+    /// Contracts: delegation
+    /// Wire-stable: do not renumber this error code.
+    ParameterOutOfBounds = 516,
+
+    // --- Shared Bond/Delegation payload mismatch errors (218-221) ---
+    // Wire-stable: codes documented in the note above; kept distinct from the
+    // delegation scheme/verifier errors (504-507).
+    DomainMismatch = 225,
+    OwnerMismatch = 219,
+    TargetMismatch = 220,
+    ContractIdMismatch = 221,
+
+    /// A signed payload's deadline has passed.
+    /// Replaces: panic!("signature expired")
+    /// Contracts: bond, delegation, timelock
+    /// Wire-stable: do not renumber this error code.
+    SignatureExpired = 222,
+
+    // --- Admin Transfer (115-119) ---
+    /// No pending admin transfer exists.
+    NoPendingAdmin = 115,
+
+    /// Proposed admin is the zero/identity address.
+    InvalidAdminAddress = 110,
+
+    /// Proposed admin is the same as the current admin.
+    AdminUnchanged = 111,
+
+    /// Timelock delay has not yet elapsed.
+    TimelockNotReady = 112,
+
+    /// Emergency drain is not permitted: contract must be paused and timelock window must have elapsed.
+    /// Contracts: bond
+    /// Wire-stable: do not renumber this error code.
+    EmergencyDrainNotPermitted = 117,
+
+    /// Supplied timestamp or ledger number is ahead of the current ledger.
+    ///
+    /// Raised by `verify_no_future_ledger` when the caller-supplied
+    /// timestamp exceeds the on-chain ledger timestamp, indicating the
+    /// value could not have been produced by the network.
+    ///
+    /// Contracts: general-purpose
+    /// Wire-stable: do not renumber this error code.
+    TimestampInFuture = 118,
+
+    /// Requested max-pause-signers value is zero or exceeds the hard cap.
+    /// Contracts: multisig
+    /// Wire-stable: do not renumber this error code.
+    InvalidMaxPauseSigners = 119,
+
+    /// Registering another pause signer would exceed the configured cap.
+    /// Contracts: multisig
+    /// Wire-stable: do not renumber this error code.
+    RoleNotHeldAtLedger = 116,
+
+    /// Signature or operation deadline has passed.
+    /// Replaces: panic!("signature expired")
+    /// Contracts: bond, delegation
+    /// Wire-stable: do not renumber this error code.
+    SignatureExpired = 222,
+
     // --- Treasury (600-699) ---
     /// Amount argument must be strictly positive (> 0).
     /// Replaces: panic!("amount must be positive")
@@ -1334,7 +1399,8 @@ impl ErrorExt for ContractError {
             | ContractError::PayloadTooOld
             | ContractError::DelegationInactive
             | ContractError::PromiseNotKept
-            | ContractError::StaleEpoch => ErrorCategory::Delegation,
+            | ContractError::StaleEpoch
+            | ContractError::ParameterOutOfBounds => ErrorCategory::Delegation,
 
             ContractError::AmountMustBePositive
             | ContractError::ThresholdExceedsSigners
@@ -1652,7 +1718,10 @@ impl ErrorExt for ContractError {
             ContractError::PromiseNotKept => {
                 "Off-chain promise hash does not match on-chain execution"
             }
-            ContractError::StaleEpoch => "Governance epoch reference is stale",
+            ContractError::StaleEpoch => "governance epoch reference is stale",
+            ContractError::ParameterOutOfBounds => {
+                "Numeric parameter is outside the allowed range for this contract"
+            }
             ContractError::AmountMustBePositive => "Amount must be strictly positive",
             ContractError::ThresholdExceedsSigners => {
                 "Threshold cannot exceed the current signer count"
@@ -1918,8 +1987,9 @@ impl ErrorExt for ContractError {
             | ContractError::DelegationExpiryTooLong  // shorten to MAX_DURATION
             | ContractError::VerifierAlreadyRegistered
             | ContractError::VerifierNotRegistered
-            | ContractError::DelegationNotExpired     // wait for expiry
-            | ContractError::PayloadTooOld => true,   // re-sign with current ledger number
+            | ContractError::DelegationNotExpired
+            | ContractError::PayloadTooOld
+            | ContractError::ParameterOutOfBounds => true,    // re-submit with a value within the allowed range
 
             // FATAL Delegation: caller cannot fix these.
             ContractError::UnknownScheme => false,           // scheme tag not supported by this build

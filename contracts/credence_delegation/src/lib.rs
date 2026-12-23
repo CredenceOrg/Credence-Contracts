@@ -248,6 +248,19 @@ pub const MAX_DELEGATION_DURATION: u64 = 365 * 24 * 60 * 60;
 /// status at `expires_at`, unlimited post-expiry revocation).
 pub const DEFAULT_REVOCATION_GRACE_PERIOD: u64 = 300;
 
+/// Maximum grace period that `set_revocation_grace_period` will accept.
+///
+/// Capped at 7 days (7 × 86 400 s = 604 800 s).  Values above this limit
+/// would allow `delegation_status` to report `InGrace` for weeks, effectively
+/// keeping every expired delegation alive in the grace window indefinitely.
+/// A value of `u64::MAX` would make `expires_at.saturating_add(grace)` wrap
+/// to `u64::MAX` and cause every delegation to stay `InGrace` forever.
+///
+/// The 7-day cap is consistent with common short-lived attestation lifecycles
+/// and leaves room for operational grace without the security risk of an
+/// unbounded window.
+pub const MAX_REVOCATION_GRACE_PERIOD: u64 = 7 * 24 * 60 * 60; // 604_800 seconds
+
 #[contractimpl]
 impl CredenceDelegation {
     /// Return the contract version.
@@ -698,14 +711,32 @@ impl CredenceDelegation {
     ///
     /// When unset, the default grace window is [DEFAULT_REVOCATION_GRACE_PERIOD]
     /// (`300` seconds / 5 minutes).
+    ///
+    /// # Bounds
+    /// `grace_seconds` must be at most [MAX_REVOCATION_GRACE_PERIOD] (7 days /
+    /// 604 800 s).  Larger values are rejected with
+    /// [`ContractError::ParameterOutOfBounds`] to prevent an unbounded window
+    /// from keeping every expired delegation in `InGrace` status forever.
+    ///
+    /// # Events
+    /// Emits a `grace_period_set` event with `(old_grace, new_grace)` as the
+    /// data so indexers can track when the window changes.
     pub fn set_revocation_grace_period(e: Env, admin: Address, grace_seconds: u64) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         admin.require_auth();
         Self::require_admin(&e, &admin);
+        if grace_seconds > MAX_REVOCATION_GRACE_PERIOD {
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
+        let old_grace = Self::revocation_grace_period(&e);
         e.storage()
             .instance()
             .set(&DataKey::RevocationGracePeriod, &grace_seconds);
+        e.events().publish(
+            (Symbol::new(&e, "grace_period_set"), admin),
+            (old_grace, grace_seconds),
+        );
     }
 
     /// Return the configured post-expiry grace window in seconds.
@@ -1085,6 +1116,9 @@ impl CredenceDelegation {
         }
     }
 }
+
+#[cfg(test)]
+mod test;
 
 #[cfg(test)]
 mod test_pausable;
