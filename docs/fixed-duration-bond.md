@@ -29,6 +29,8 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 | `set_fee_config`     | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled.                               |
 | `set_penalty_config` | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled. |
 | `collect_fees`       | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                      |
+| `pause`              | `admin: Address`                         | Block the entrypoints listed under [Emergency Pause](#emergency-pause). Idempotent.        |
+| `unpause`            | `admin: Address`                         | Resume normal operation. Idempotent.                                                       |
 
 ### Bond Lifecycle
 
@@ -42,11 +44,30 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 
 | Function             | Parameters       | Returns                  | Description                                                            |
 | -------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------------- |
+| `is_paused`          | _(none)_         | `bool`                   | True while the contract is paused.                                     |
 | `get_bond`           | `owner: Address` | `FixedBond`              | Returns bond state for `owner`. Panics if none.                        |
 | `is_matured`         | `owner: Address` | `bool`                   | True if lock period has elapsed.                                       |
 | `get_time_remaining` | `owner: Address` | `u64`                    | Seconds until maturity; 0 if already matured.                          |
 | `get_fee_config`     | _(none)_         | `Option<(Address, u32)>` | Returns configured `(treasury, fee_bps)`, or `None` if unset.          |
 | `get_penalty_config` | _(none)_         | `Option<(Address, u32)>` | Returns configured `(treasury, base_penalty_bps)`, or `None` if unset. |
+
+---
+
+## Emergency Pause
+
+The admin can halt the contract with `pause(admin)` and resume it with `unpause(admin)`. Unlike the multi-sig flow in [emergency.md](emergency.md), there are no pause signers or proposals: the admin's call takes effect immediately. Any other caller is rejected with `NotAdmin`.
+
+| Entrypoint       | While paused                      | Reason                                                              |
+| ---------------- | --------------------------------- | ------------------------------------------------------------------- |
+| `create_bond`    | Rejected with `ContractPaused`    | No new funds enter during an incident.                              |
+| `withdraw_early` | Rejected with `ContractPaused`    | Early exit is optional and also pays the penalty treasury.          |
+| `collect_fees`   | Rejected with `ContractPaused`    | Protocol revenue can wait until the incident is resolved.           |
+| `withdraw`       | **Allowed**                       | Owners can always exit matured bonds; a pause cannot trap principal. |
+
+- Queries and admin configuration (`set_fee_config`, `set_penalty_config`, `transfer_admin`, `set_admin`) stay available.
+- Pausing does not extend or stop the lock period: bonds keep maturing while paused.
+- `withdraw` still transfers through the configured token, so it can fail if the token itself is frozen or broken.
+- `pause` and `unpause` are idempotent. Repeating a call succeeds, changes nothing and emits no event.
 
 ---
 
@@ -92,6 +113,8 @@ pub struct FixedBond {
 | `bond_withdrawn`  | `net_amount`                     |
 | `bond_early_exit` | `(net_amount, penalty)`          |
 | `fees_collected`  | `(admin, recipient, amount)`     |
+| `paused`          | `admin`                          |
+| `unpaused`        | `admin`                          |
 
 ---
 
