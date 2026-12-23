@@ -95,16 +95,21 @@ The main `credence_bond` contract uses a dual-auth call where the transfer is ac
 
 ## Two-Step Admin Handover: Bounty Escrow, Timelock, and Fixed-Duration Bond
 
-The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`), `timelock` contract, and `fixed_duration_bond` contract all implement a two-step admin transfer:
+The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`), `timelock` contract, `fixed_duration_bond` contract, and `credence_delegation` contract implement a two-step admin transfer:
 
-1. `propose_admin(new_admin)`: Only the current admin can propose a replacement. Emits `admin_proposed`.
-2. `accept_admin()`: Only the pending admin address can authenticate and accept the handover. Sets `Admin = pending_admin`, clears `PendingAdmin`, and emits `admin_transferred`.
-3. `cancel_admin_proposal()`: The current admin can cancel an active proposal at any time prior to acceptance. Clears `PendingAdmin` and emits `admin_proposal_cancelled`.
+1. `propose_admin(new_admin)` (or `propose_admin(current_admin, new_admin)` in `credence_delegation`): Only the current admin can propose a replacement. Emits `admin_proposed`.
+2. `accept_admin()` (or `accept_admin(new_admin)` in `credence_delegation`): Only the pending admin address can authenticate and accept the handover. Sets `Admin = pending_admin`, clears `PendingAdmin`, and emits `admin_transferred`.
+3. `cancel_admin_proposal()` (or `cancel_admin_proposal(current_admin)` in `credence_delegation`): The current admin can cancel an active proposal at any time prior to acceptance. Clears `PendingAdmin` and emits `admin_proposal_cancelled`.
 4. `get_pending_admin()`: View returning `Option<Address>` (or `Option<PendingAdmin>` for timelock) with the current pending candidate.
 
 For backward compatibility, `fixed_duration_bond` also exposes `transfer_admin(new_admin)` and `Governable::set_admin(new_admin)`. Both now delegate to `propose_admin` — they create a proposal rather than transferring immediately. The new admin must still call `accept_admin` to finalise the handover.
 
 This ensures privileged escrow and bond administration cannot be captured in a single transaction or sent to an invalid or unauthenticated key.
+
+`credence_delegation` also implements `interfaces::governable::Governable`.
+`get_admin()` returns the active admin and `set_admin(new_admin)` starts a
+proposal; the pending admin must still call `accept_admin(new_admin)` to
+complete the handover.
 
 ## Operational checklist
 
