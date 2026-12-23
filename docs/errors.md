@@ -54,7 +54,6 @@ error code instead of an opaque transaction failure.
 | 106 | `ContractPaused` | ✓ | Contract is paused; state-mutating operations disallowed |
 | 107 | `InvalidPauseAction` | ✓ | Pause action value is invalid |
 | 108 | `InsufficientSignatures` | ✓ | Not enough approvals to execute proposal |
-| 109 | `ZeroBytes32` | ✓ | Input `BytesN<32>` argument is all-zero |
 | 110 | `InvalidAdminAddress` | ✓ | Proposed admin is the zero/identity address |
 | 111 | `AdminUnchanged` | ✓ | Proposed admin is the same as the current admin |
 | 112 | `TimelockNotReady` | ✓ | Timelock delay has not yet elapsed |
@@ -73,11 +72,16 @@ error code instead of an opaque transaction failure.
 | 125 | `MaxPauseSignersExceeded` | ✓ | Adding a pause signer would exceed the configured cap |
 | 126 | `LeaseSignerMismatch` | ✓ | Caller is not the signer bound to the lease |
 | 127 | `RoleRequired` | ✓ | Caller does not hold the role required for the action |
-| 128 | `UpgradeAuthorizationAlreadyExists` | ✓ | Upgrade authorization already exists for the address |
+| 127 | `ZeroBytes32` | ✓ | Input `BytesN<32>` argument is all-zero |
+| 128 | `OperationExpired` | ✓ | Queued timelock operation is past its configured execution grace period |
 | 129 | `UpgradeAuthorizationNotFound` | ✓ | No upgrade authorization exists for the address |
 | 130 | `UpgradeSelfRoleNotAllowed` | ✓ | Upgrade admin cannot grant themselves an equal or higher role |
 | 131 | `LastUpgradeAdmin` | ✓ | The last upgrade admin cannot be revoked |
 | 132 | `NotPendingUpgradeAdmin` | ✓ | Caller is not the pending upgrade admin |
+| 133 | `UpgradeAuthorizationAlreadyExists` | ✓ | Upgrade authorization already exists for the address |
+| 134 | `GovernanceApproverMismatch` | ✓ | Governance approval `approver` does not match the calling admin |
+| 135 | `GovernanceApprovalExpired` | ✓ | Governance approval has passed its `expires_at` timestamp |
+| 136 | `GovernanceApprovalCategoryMismatch` | ✓ | Governance approval `category` does not match the parameter category |
 
 ### Bond (200–299)
 
@@ -123,38 +127,32 @@ error code instead of an opaque transaction failure.
 | 237 | `CooldownRequestNotFound` | ✓ | No cooldown request exists for this bond |
 | 238 | `CooldownPeriodNotElapsed` | ✓ | The cooldown period has not elapsed yet |
 | 239 | `BytesTooLarge` | ✓ | Caller-supplied `Bytes` input exceeds the accepted length |
-| 240 | `NegativeAmount` | ✓ | Token amount must be non-negative |
-| 241 | `InsufficientTokenAllowance` | ✓ | Token allowance is smaller than the requested transfer amount |
-| 242 | `UnsupportedStellarNetwork` | ✓ | The configured Stellar network label is not supported |
-| 240 | `ClaimAlreadyProcessed` | ✗ | Claim has already been processed and cannot be paid again |
-| 241 | `ClaimExpired` | ✗ | Claim's expiry time has passed |
-| 242 | `ClaimNotFound` | ✓ | No pending claim exists for the given user and claim ID |
 | 243 | `NoPendingClaims` | ✓ | User has no pending claims to process |
 | 244 | `NoValidClaimsToProcess` | ✓ | No pending claims match the processing request |
-| 240 | `BondAmountBelowMinimum` | ✓ | Bond amount is below the minimum required normalized bound |
-| 241 | `BondAmountExceedsMaximum` | ✓ | Bond amount exceeds the maximum allowed normalized bound |
-| 242 | `BondDurationTooShort` | ✓ | Bond duration is shorter than the minimum allowed (1 day) |
-| 243 | `BondDurationTooLong` | ✓ | Bond duration exceeds the maximum allowed (365 days) |
-| 244 | `InvalidRecipient` | ✓ | Recipient address is the contract itself; self-transfers are rejected |
-| 240 | `UpgradeNotAuthorized` | ✗ | Caller is not authorized to propose upgrades |
-| 241 | `UpgradeAuthNotActive` | ✗ | Upgrade authorization is not active |
-| 242 | `UpgradeAuthExpired` | ✗ | Upgrade authorization has expired |
-| 243 | `UpgradeProposalNotPending` | ✗ | Upgrade proposal is not pending |
-| 244 | `UpgradeProposalAlreadyApproved` | ✗ | Approver has already approved this upgrade proposal |
 | 245 | `UpgradeProposalNotApproved` | ✓ | Upgrade proposal has not been approved |
 | 246 | `UpgradeImplementationMismatch` | ✓ | Implementation does not match the upgrade proposal |
 | 247 | `ImplementationNotSet` | ✗ | No implementation address has been set |
 | 248 | `SameImplementation` | ✓ | New implementation is the same as the current implementation |
-| 240 | `InvalidTokenAmount` | ✓ | Token amount must be non-negative |
-| 241 | `InsufficientTokenAllowance` | ✓ | Token allowance is below the requested amount |
-| 242 | `TokenTransferFailed` | ✓ | Token transfer failed |
-| 243 | `TokenApproveFailed` | ✓ | Token approval failed |
-| 240 | `WithdrawalNotRequested` | ✓ | A rolling-bond withdrawal has not been requested |
-| 241 | `BondNotEligibleForLiquidation` | ✓ | Bond is not fully slashed or expired without renewal |
-| 242 | `SameLedgerCooldownBlocked` | ✓ | Cooldown execution is blocked after a collateral increase in this ledger |
-| 243 | `SelfTransferNotAllowed` | ✓ | A contract cannot transfer tokens to itself |
-| 240 | `NoFeesToCollect` | ✓ | No fees available to collect from the contract |
-| 241 | `LockupAlreadyElapsed` | ✓ | Lock period has already elapsed; use normal withdraw instead of early exit |
+| 250 | `ClaimAlreadyProcessed` | ✗ | Claim has already been processed and cannot be paid again |
+| 251 | `ClaimExpired` | ✗ | Claim's expiry time has passed |
+| 252 | `ClaimNotFound` | ✓ | No pending claim exists for the given user and claim ID |
+| 253 | `InvalidFeeBps` | ✓ | Fee basis points value is outside the allowed bounds |
+| 254 | `SlashRecordNotFound` | ✓ | No slash record was found for the given identity and index |
+| 255 | `SameLedgerSlashBlocked` | ✓ | Slash is blocked because collateral was increased in the current ledger |
+| 256 | `SameLedgerCooldownBlocked` | ✓ | Cooldown execution is blocked after a collateral increase in this ledger |
+| 257 | `BondAmountBelowMinimum` | ✓ | Bond amount is below the minimum required normalized bound |
+| 258 | `BondAmountExceedsMaximum` | ✓ | Bond amount exceeds the maximum allowed normalized bound |
+| 259 | `BondDurationTooShort` | ✓ | Bond duration is shorter than the minimum allowed (1 day) |
+| 260 | `BondDurationTooLong` | ✓ | Bond duration exceeds the maximum allowed (365 days) |
+| 261 | `InvalidRecipient` | ✓ | Recipient address is the contract itself; self-transfers are rejected |
+| 262 | `UpgradeNotAuthorized` | ✗ | Caller is not authorized to propose upgrades |
+| 263 | `UpgradeAuthNotActive` | ✗ | Upgrade authorization is not active |
+| 264 | `UpgradeAuthExpired` | ✗ | Upgrade authorization has expired |
+| 265 | `UpgradeProposalNotPending` | ✗ | Upgrade proposal is not pending |
+| 266 | `UpgradeProposalAlreadyApproved` | ✗ | Approver has already approved this upgrade proposal |
+| 267 | `ParameterOutOfBounds` | ✓ | Protocol parameter value is outside its allowed `[min, max]` bounds |
+| 273 | `NoFeesToCollect` | ✓ | No fees available to collect from the contract |
+| 274 | `LockupAlreadyElapsed` | ✓ | Lock period has already elapsed; use normal withdraw instead of early exit |
 
 ### Attestation (300–399)
 
@@ -217,6 +215,7 @@ error code instead of an opaque transaction failure.
 | 609 | `SlippageExceeded` | ✓ | Settled amount fell below the caller's `min_amount_out` guard |
 | 610 | `TreasuryBeneficiaryMismatch` | ✓ | Payment beneficiary does not match the configured treasury address |
 | 611 | `CorridorNotRegistered` | ✓ | Settlement destination is not a registered corridor |
+| 612 | `TokenChangeWithBalance` | ✓ | `set_token` called while treasury still holds booked balances |
 
 ### Arithmetic (700–799)
 

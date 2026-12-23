@@ -138,9 +138,7 @@ impl CredenceRegistry {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         pausable::require_admin_auth(&e, &admin);
 
-        // Validate that bond_contract is not a zero address
-        // Note: Address::from_array is not supported in this SDK version.
-        // In Soroban, address validation is handled by the host environment.
+        Self::require_valid_registration_addresses(&e, &identity, &bond_contract);
 
         // ERC165-equivalent interface check
         if !allow_non_interface {
@@ -534,6 +532,14 @@ impl CredenceRegistry {
         Self::identity_count(&e)
     }
 
+    /// Reject self-referential and registry-address registrations.
+    fn require_valid_registration_addresses(e: &Env, identity: &Address, bond: &Address) {
+        let registry = e.current_contract_address();
+        if identity == bond || identity == &registry || bond == &registry {
+            panic_with_error!(e, ContractError::InvalidContractAddress);
+        }
+    }
+
     /// Read the identity count from instance storage (defaults to `0`).
     fn identity_count(e: &Env) -> u32 {
         e.storage()
@@ -804,6 +810,11 @@ impl CredenceRegistry {
         pausable::require_not_paused(&e);
 
         caller.require_auth();
+
+        if identity == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidContractAddress);
+        }
+
         let expected_hash = Self::get_bond_code_hash(e.clone());
 
         // Ensure admin has pinned a bond code hash
