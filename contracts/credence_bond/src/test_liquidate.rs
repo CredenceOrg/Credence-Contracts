@@ -28,8 +28,9 @@
 //!   - `get_liquidation_treasury` returns `None` when unset
 //!   - treasury round-trip: `get` returns the most recently set address
 
-use crate::test_helpers::{self, advance_ledger_sequence};
+use crate::test_helpers::{self, advance_ledger_sequence, expect_contract_error_panic};
 use crate::{CredenceBond, CredenceBondClient};
+use credence_errors::ContractError;
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{Address, Env};
 
@@ -101,7 +102,6 @@ fn get_liquidation_treasury_unset_returns_none() {
 }
 
 #[test]
-#[should_panic]
 fn set_liquidation_treasury_unauthorized_rejected() {
     let e = Env::default();
     e.mock_all_auths();
@@ -113,7 +113,9 @@ fn set_liquidation_treasury_unauthorized_rejected() {
     let stranger = Address::generate(&e);
     let treasury = Address::generate(&e);
 
-    client.set_liquidation_treasury(&stranger, &treasury);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.set_liquidation_treasury(&stranger, &treasury);
+    });
 }
 
 // -----------------------------------------------------------------
@@ -274,16 +276,16 @@ fn liquidate_rolling_bond_past_lockup_rejected() {
 }
 
 #[test]
-#[should_panic]
 fn liquidate_no_bond_rejected() {
     let e = Env::default();
     let (client, admin, identity, _treasury) = setup_with_treasury(&e);
 
-    client.liquidate(&admin, &identity);
+    expect_contract_error_panic(ContractError::BondNotFound as u32, || {
+        client.liquidate(&admin, &identity);
+    });
 }
 
 #[test]
-#[should_panic]
 fn liquidate_non_admin_rejected() {
     let e = Env::default();
     let (client, admin, identity, _treasury) = setup_with_treasury(&e);
@@ -292,7 +294,9 @@ fn liquidate_non_admin_rejected() {
     client.slash(&admin, &identity, &1_000_i128);
 
     let stranger = Address::generate(&e);
-    client.liquidate(&stranger, &identity);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.liquidate(&stranger, &identity);
+    });
 }
 
 // -----------------------------------------------------------------
@@ -300,7 +304,6 @@ fn liquidate_non_admin_rejected() {
 // -----------------------------------------------------------------
 
 #[test]
-#[should_panic]
 fn liquidate_twice_rejected() {
     let e = Env::default();
     let (client, admin, identity, _treasury) = setup_with_treasury(&e);
@@ -309,7 +312,9 @@ fn liquidate_twice_rejected() {
     client.slash(&admin, &identity, &1_000_i128);
     client.liquidate(&admin, &identity);
     // Second liquidation must be rejected with BondNotActive.
-    client.liquidate(&admin, &identity);
+    expect_contract_error_panic(ContractError::BondNotActive as u32, || {
+        client.liquidate(&admin, &identity);
+    });
 }
 
 #[test]
@@ -330,7 +335,6 @@ fn liquidate_after_withdraw_bond_does_not_set_liquidated_flag() {
 }
 
 #[test]
-#[should_panic]
 fn liquidate_after_withdraw_bond_panics() {
     // Companion to the above: after `withdraw_bond` flips `active = false`,
     // a subsequent `liquidate` is rejected (it cannot differentiate "withdrew"
@@ -343,5 +347,7 @@ fn liquidate_after_withdraw_bond_panics() {
     e.ledger().with_mut(|li| li.timestamp = 87_500);
     let _withdraw_amount = client.withdraw_bond(&identity);
 
-    client.liquidate(&admin, &identity);
+    expect_contract_error_panic(ContractError::BondNotActive as u32, || {
+        client.liquidate(&admin, &identity);
+    });
 }

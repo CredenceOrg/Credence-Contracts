@@ -11,24 +11,20 @@ use crate::same_ledger_liquidation_guard::{
     last_collateral_increase_ledger, record_collateral_increase,
     require_slash_allowed_after_collateral_increase, SLASH_BLOCKED_REASON,
 };
-use crate::test_helpers;
+use crate::test_helpers::{self, expect_contract_error_panic};
+use credence_errors::ContractError;
 use soroban_sdk::testutils::Ledger;
-use soroban_sdk::Env;
+use soroban_sdk::{Address, Env};
 
 // ----------------------------------------------------------------------------
-// Helper: build a fresh bond, leaving the test free to choose its ledger.
-//
-// `setup_with_token` produces a bond of 10_000 units via `create_bond`.  We
-// advance the ledger before returning so individual tests can decide whether
-// their next mutation runs in the same ledger as `create_bond` (don't
-// advance after creating) or in a strictly later one (this helper already
-// advanced).
+// Helper: build a fresh contract instance, leaving the test free to choose its
+// ledger.
 // ----------------------------------------------------------------------------
-fn setup_with_bond() -> Env {
+fn setup_with_bond() -> (Env, Address) {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
     test_helpers::advance_ledger_sequence(&e);
-    e
+    (e, bond_id)
 }
 
 // ----------------------------------------------------------------------------
@@ -40,25 +36,33 @@ fn setup_with_bond() -> Env {
 #[test]
 fn test_guard_noop_when_no_prior_collateral_increase() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
-    // Storage key never written → `last_collateral_increase_ledger` returns None
-    assert!(last_collateral_increase_ledger(&e).is_none());
+    e.as_contract(&bond_id, || {
+        // Storage key never written → `last_collateral_increase_ledger` returns None
+        assert!(last_collateral_increase_ledger(&e).is_none());
 
-    // Should NOT panic even though we are ostensibly "same-ledger".
-    require_slash_allowed_after_collateral_increase(&e);
+        // Should NOT panic even though we are ostensibly "same-ledger".
+        require_slash_allowed_after_collateral_increase(&e);
+    });
 }
 
 /// `record_collateral_increase` then immediately calling the guard on the
-/// SAME ledger panics with the canonical reason string.
+/// SAME ledger panics with `ContractError::SameLedgerSlashBlocked`.
 #[test]
-#[should_panic(expected = "slash blocked: collateral increased in this ledger")]
 fn test_guard_panics_same_ledger_after_record() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
-    record_collateral_increase(&e);
-    require_slash_allowed_after_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+    });
+
+    expect_contract_error_panic(ContractError::SameLedgerSlashBlocked as u32, || {
+        e.as_contract(&bond_id, || {
+            require_slash_allowed_after_collateral_increase(&e);
+        });
+    });
 }
 
 /// Advancing the ledger after `record_collateral_increase` makes the guard
@@ -66,22 +70,26 @@ fn test_guard_panics_same_ledger_after_record() {
 #[test]
 fn test_guard_allows_after_ledger_advance() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
-    record_collateral_increase(&e);
-    assert_eq!(
-        last_collateral_increase_ledger(&e),
-        Some(e.ledger().sequence())
-    );
+    e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+        assert_eq!(
+            last_collateral_increase_ledger(&e),
+            Some(e.ledger().sequence())
+        );
+    });
 
     test_helpers::advance_ledger_sequence(&e);
 
-    // Different ledger → guard is silent.
-    require_slash_allowed_after_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        // Different ledger → guard is silent.
+        require_slash_allowed_after_collateral_increase(&e);
 
-    // Sanity: the recorded ledger is still the OLD one (we did not re-record).
-    let prev = e.ledger().get().sequence_number - 1;
-    assert_eq!(last_collateral_increase_ledger(&e), Some(prev));
+        // Sanity: the recorded ledger is still the OLD one (we did not re-record).
+        let prev = e.ledger().get().sequence_number - 1;
+        assert_eq!(last_collateral_increase_ledger(&e), Some(prev));
+    });
 }
 
 // ----------------------------------------------------------------------------
@@ -93,10 +101,9 @@ fn test_guard_allows_after_ledger_advance() {
 /// the same Soroban ledger entry.  The wired canonical `create_bond`
 /// records its ledger sequence, so the slash guard trips.
 #[test]
-#[should_panic(expected = "slash blocked: collateral increased in this ledger")]
 fn test_create_bond_records_then_same_ledger_slash_blocked() {
     let e = Env::default();
-    let (client, _admin, identity, _token, _id) = test_helpers::setup_with_token(&e);
+    let (client, _admin, identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
     // `setup_with_token` does NOT itself create a bond — invoke the
     // canonical entry point.  This triggers the wired recorder at the end
@@ -104,7 +111,11 @@ fn test_create_bond_records_then_same_ledger_slash_blocked() {
     // one so the guard trips below.
     client.create_bond(&identity, &10_000_i128, &86_400_u64, &false, &0_u64);
 
-    require_slash_allowed_after_collateral_increase(&e);
+    expect_contract_error_panic(ContractError::SameLedgerSlashBlocked as u32, || {
+        e.as_contract(&bond_id, || {
+            require_slash_allowed_after_collateral_increase(&e);
+        });
+    });
 }
 
 /// Advance the ledger after `create_bond`, then call the guard: the
@@ -112,21 +123,25 @@ fn test_create_bond_records_then_same_ledger_slash_blocked() {
 #[test]
 fn test_create_bond_then_advance_then_slash_allowed() {
     let e = Env::default();
-    let (client, _admin, identity, _token, _id) = test_helpers::setup_with_token(&e);
+    let (client, _admin, identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
     client.create_bond(&identity, &10_000_i128, &86_400_u64, &false, &0_u64);
 
     // `create_bond` recorded the current ledger sequence.  Sanity-check.
-    let recorded = last_collateral_increase_ledger(&e).unwrap();
+    let recorded = e.as_contract(&bond_id, || {
+        last_collateral_increase_ledger(&e).unwrap()
+    });
     assert_eq!(recorded, e.ledger().sequence());
 
     // Move forward one ledger → guard now allows.
     test_helpers::advance_ledger_sequence(&e);
-    require_slash_allowed_after_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        require_slash_allowed_after_collateral_increase(&e);
 
-    // Sanity: the recorded ledger is still the OLD one (we did not re-record).
-    let still_recorded = last_collateral_increase_ledger(&e).unwrap();
-    assert!(still_recorded < e.ledger().sequence());
+        // Sanity: the recorded ledger is still the OLD one (we did not re-record).
+        let still_recorded = last_collateral_increase_ledger(&e).unwrap();
+        assert!(still_recorded < e.ledger().sequence());
+    });
 }
 
 // ----------------------------------------------------------------------------
@@ -136,15 +151,20 @@ fn test_create_bond_then_advance_then_slash_allowed() {
 /// THREAT: T-024.  Holder tops up, hostile admin tries to slash in the same
 /// ledger.  The guard rejects it.
 #[test]
-#[should_panic(expected = "slash blocked: collateral increased in this ledger")]
 fn test_top_up_then_slash_same_ledger_rejected() {
-    let e = setup_with_bond();
+    let (e, bond_id) = setup_with_bond();
 
     // Stand-in for `top_up`: record the increase on the current ledger.
-    record_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+    });
 
     // Same-ledger slash → guard blocks.
-    require_slash_allowed_after_collateral_increase(&e);
+    expect_contract_error_panic(ContractError::SameLedgerSlashBlocked as u32, || {
+        e.as_contract(&bond_id, || {
+            require_slash_allowed_after_collateral_increase(&e);
+        });
+    });
 }
 
 /// Multiple top-ups in different ledgers accumulate but are individually
@@ -152,36 +172,46 @@ fn test_top_up_then_slash_same_ledger_rejected() {
 #[test]
 fn test_consecutive_topups_allow_slash_after_last_advance() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
-    record_collateral_increase(&e);
-    let first = last_collateral_increase_ledger(&e).unwrap();
+    let first = e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+        last_collateral_increase_ledger(&e).unwrap()
+    });
 
     test_helpers::advance_ledger_sequence(&e);
-    record_collateral_increase(&e);
-    let second = last_collateral_increase_ledger(&e).unwrap();
+    let second = e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+        last_collateral_increase_ledger(&e).unwrap()
+    });
 
     assert!(second > first, "record must advance monotonically");
 
     test_helpers::advance_ledger_sequence(&e);
     // Slash in a third ledger is allowed.
-    require_slash_allowed_after_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        require_slash_allowed_after_collateral_increase(&e);
+    });
 }
 
-/// Same-ledger record followed by immediate guard call must panic; the panic
-/// message exactly equals the public [`SLASH_BLOCKED_REASON`] constant.
+/// Same-ledger record followed by immediate guard call must panic with
+/// `ContractError::SameLedgerSlashBlocked`.
 #[test]
-#[should_panic(expected = "Error(Contract, #242)")]
 fn test_blocked_message_matches_public_constant() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
-    record_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+    });
 
-    // Confirm we get the canonical reason, byte-for-byte.
-    let expected = SLASH_BLOCKED_REASON;
-    let _ = expected; // referenced for clarity even if optimiser eats the local
-    require_slash_allowed_after_collateral_increase(&e);
+    // Keep reference to the public reason constant used in docs/diagnostics.
+    let _expected = SLASH_BLOCKED_REASON;
+    expect_contract_error_panic(ContractError::SameLedgerSlashBlocked as u32, || {
+        e.as_contract(&bond_id, || {
+            require_slash_allowed_after_collateral_increase(&e);
+        });
+    });
 }
 
 // ----------------------------------------------------------------------------
@@ -197,13 +227,17 @@ fn test_blocked_message_matches_public_constant() {
 #[test]
 fn test_guard_does_not_inspect_withdraw_state() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
-    record_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        record_collateral_increase(&e);
+    });
     test_helpers::advance_ledger_sequence(&e);
     // After advancing, the guard is silent — there is no withdraw-side
     // state inspection that could trip it.
-    require_slash_allowed_after_collateral_increase(&e);
+    e.as_contract(&bond_id, || {
+        require_slash_allowed_after_collateral_increase(&e);
+    });
 }
 
 // ----------------------------------------------------------------------------
@@ -216,14 +250,18 @@ fn test_guard_does_not_inspect_withdraw_state() {
 #[test]
 fn test_many_records_overwrite_cleanly() {
     let e = Env::default();
-    let _handles = test_helpers::setup_with_token(&e);
+    let (_client, _admin, _identity, _token, bond_id) = test_helpers::setup_with_token(&e);
 
     for _ in 0..1000 {
-        record_collateral_increase(&e);
+        e.as_contract(&bond_id, || {
+            record_collateral_increase(&e);
+        });
         test_helpers::advance_ledger_sequence(&e);
     }
 
-    let last = last_collateral_increase_ledger(&e).unwrap();
+    let last = e.as_contract(&bond_id, || {
+        last_collateral_increase_ledger(&e).unwrap()
+    });
     let current = e.ledger().sequence();
     assert!(last <= current);
     // The final record was made one ledger before the latest advance.
@@ -237,10 +275,15 @@ fn test_many_records_overwrite_cleanly() {
 #[test]
 fn test_guard_isolated_between_envs() {
     let e1 = Env::default();
-    let _h1 = test_helpers::setup_with_token(&e1);
-    record_collateral_increase(&e1);
+    let (_c1, _a1, _i1, _t1, bond_id_1) = test_helpers::setup_with_token(&e1);
+    e1.as_contract(&bond_id_1, || {
+        record_collateral_increase(&e1);
+    });
 
     let e2 = Env::default();
+    let (_c2, _a2, _i2, _t2, bond_id_2) = test_helpers::setup_with_token(&e2);
     // Fresh env: key never written, no panic expected.
-    require_slash_allowed_after_collateral_increase(&e2);
+    e2.as_contract(&bond_id_2, || {
+        require_slash_allowed_after_collateral_increase(&e2);
+    });
 }
