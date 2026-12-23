@@ -15,6 +15,14 @@ The core object representing a permission grant.
 | `delegation_type` | `DelegationType` | The scope of the grant (Attestation or Management). |
 | `expires_at` | `u64` | Ledger timestamp when the permission automatically expires. Must be in the bounded lifetime window. |
 | `revoked` | `bool` | Manual override flag to cancel permission before expiry. |
+| `revoked_at` | `u64` | Ledger timestamp when revocation occurred; `0` while not revoked. |
+| `scheme` | `u32` | Signature scheme recorded at creation (`0` = Ed25519, `1` = Secp256r1, `2` = MLDSA44). |
+
+### `LegacyDelegation`
+Pre-v2 on-disk layout (`owner`, `delegate`, `delegation_type`, `expires_at`,
+`revoked`) used only for lazy migration on read. `load_delegation` upgrades a
+legacy entry on first read by filling `revoked_at = 0` and `scheme = 0`, then
+re-saves it in the current `Delegation` layout.
 
 ### `DelegationType` (Enum)
 * **`Attestation`**: Permission to vouch for identity claims.
@@ -78,7 +86,13 @@ A high-level check for the state of a specific attestation.
 
 ### `get_delegation(...)`
 **Signature**: `pub fn get_delegation(e: Env, owner: Address, delegate: Address, delegation_type: DelegationType) -> Delegation`
-Returns the raw `Delegation` struct. Panics if no record is found.
+Returns the raw `Delegation` struct. Panics if no record is found. Pre-v2
+entries are transparently upgraded in place on first read.
+
+### `get_delegation_summary(...)`
+**Signature**: `pub fn get_delegation_summary(e: Env, owner: Address, delegate: Address, delegation_type: DelegationType) -> DelegationSummary`
+Returns an aggregated view including `revoked_at` and the persisted `scheme`.
+For legacy entries, `scheme` reads as `0` (Ed25519) after lazy migration.
 
 ---
 
