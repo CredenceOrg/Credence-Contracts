@@ -74,6 +74,10 @@ pub struct FixedBond {
     pub bond_expiry: u64,
     /// Early-exit penalty in basis points (0 = early exit disabled for this bond).
     pub penalty_bps: u32,
+    /// Treasury that receives the early-exit penalty, snapshotted at bond creation.
+    /// `None` on bonds created before this field was added; those bonds fall back
+    /// to the current `PenaltyConfig.treasury` at the time of `withdraw_early`.
+    pub penalty_treasury: Option<Address>,
     /// `false` once withdrawn.
     pub active: bool,
 }
@@ -231,10 +235,19 @@ impl FixedDurationBond {
             .publish((Symbol::new(&e, "penalty_config_set"),), base_penalty_bps);
     }
 
-    /// Transfer all accrued creation fees to `recipient`. Panics if no fees.
-    pub fn collect_fees(e: Env, admin: Address, recipient: Address) -> i128 {
+    /// Transfer all accrued creation fees to the configured fee treasury.
+    /// Panics with `TreasuryNotConfigured` if no `FeeConfig` is set.
+    /// Panics with `NoFeesToCollect` if the accumulator is zero.
+    pub fn collect_fees(e: Env, admin: Address) -> i128 {
         bump_instance_ttl(&e);
         require_admin(&e, &admin);
+
+        // The fee treasury is authoritative: fees always go where the config says.
+        let fee_cfg: FeeConfig = e
+            .storage()
+            .instance()
+            .get(&DataKey::FeeConfig)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::TreasuryNotConfigured));
 
         let fees: i128 = e
             .storage()
@@ -249,11 +262,11 @@ impl FixedDurationBond {
         e.storage()
             .instance()
             .set(&DataKey::AccumulatedFees, &0_i128);
-        transfer_out(&e, &recipient, fees);
+        transfer_out(&e, &fee_cfg.treasury, fees);
 
         e.events().publish(
             (Symbol::new(&e, "fees_collected"),),
-            (admin, recipient, fees),
+            (admin, fee_cfg.treasury, fees),
         );
         fees
     }
@@ -285,6 +298,9 @@ impl FixedDurationBond {
             .as_ref()
             .map(|c| c.base_penalty_bps)
             .unwrap_or(0);
+        // Snapshot the penalty treasury so that a later config change cannot
+        // redirect this bond's penalty to a different address.
+        let penalty_treasury = penalty_cfg.as_ref().map(|c| c.treasury.clone());
 
         // Compute creation fee deduction.
         let fee_cfg: Option<FeeConfig> = e.storage().instance().get(&DataKey::FeeConfig);
@@ -323,6 +339,7 @@ impl FixedDurationBond {
             bond_duration: duration_secs,
             bond_expiry,
             penalty_bps,
+            penalty_treasury,
             active: true,
         };
         save_bond(&e, &bond);
@@ -398,13 +415,21 @@ impl FixedDurationBond {
             .checked_sub(penalty)
             .unwrap_or_else(|| panic_with_error!(e, ContractError::Underflow));
 
-        // Look up the penalty treasury from the PenaltyConfig.
-        // (PenaltyConfig MUST be set if a bond has penalty_bps > 0.)
-        let penalty_cfg: PenaltyConfig = e
-            .storage()
-            .instance()
-            .get(&DataKey::PenaltyConfig)
-            .expect("penalty config required for early exit penalty routing");
+        // Resolve the penalty treasury: use the address snapshotted at bond creation
+        // (so config changes after creation cannot reroute an existing bond's penalty).
+        // Fall back to the current PenaltyConfig.treasury for bonds created before
+        // this field was added (i.e., when penalty_treasury is None).
+        let penalty_treasury: Address = match bond.penalty_treasury.clone() {
+            Some(addr) => addr,
+            None => {
+                let cfg: PenaltyConfig = e
+                    .storage()
+                    .instance()
+                    .get(&DataKey::PenaltyConfig)
+                    .expect("penalty config required for early exit penalty routing");
+                cfg.treasury
+            }
+        };
 
         // CEI: deactivate bond before external transfers.
         bond.active = false;
@@ -412,16 +437,16 @@ impl FixedDurationBond {
 
         e.events().publish(
             (Symbol::new(&e, "bond_early_exit"), owner.clone()),
-            (net_amount, penalty),
+            (net_amount, penalty, penalty_treasury.clone()),
         );
 
         // Transfer net amount to owner.
         if net_amount > 0 {
             transfer_out(&e, &owner, net_amount);
         }
-        // Transfer penalty to the penalty treasury.
+        // Transfer penalty to the snapshotted (or fallback) penalty treasury.
         if penalty > 0 {
-            transfer_out(&e, &penalty_cfg.treasury, penalty);
+            transfer_out(&e, &penalty_treasury, penalty);
         }
 
         bond
@@ -1127,7 +1152,6 @@ mod tests {
         let admin = Address::generate(&e);
         let token_addr = e.register(MockStellarAsset, ());
         let treasury = Address::generate(&e);
-        let collector = Address::generate(&e);
 
         let token_admin = StellarAssetClient::new(&e, &token_addr);
         let owner = Address::generate(&e);
@@ -1142,16 +1166,145 @@ mod tests {
         // Create bond: fee = 1% of 100_000 = 1_000.
         client.create_bond(&owner, &100_000_i128, &86_400_u64);
 
-        let collected = client.collect_fees(&admin, &collector);
+        // Fees must go to the configured treasury, not an arbitrary address.
+        let token_client = token::Client::new(&e, &token_addr);
+        let treasury_before = token_client.balance(&treasury);
+
+        let collected = client.collect_fees(&admin);
         assert_eq!(collected, 1_000);
+        assert_eq!(token_client.balance(&treasury) - treasury_before, 1_000);
     }
 
     #[test]
-    #[should_panic(expected = "HostError: Error(Contract, #240)")]
+    #[should_panic(expected = "HostError: Error(Contract, #273)")]
     fn test_collect_fees_panics_when_no_fees() {
         let (e, admin, _token, client) = setup();
-        let collector = Address::generate(&e);
-        client.collect_fees(&admin, &collector);
+        client.collect_fees(&admin);
+    }
+
+    /// collect_fees always routes to the configured FeeConfig.treasury.
+    /// An admin cannot redirect fees to an arbitrary address.
+    #[test]
+    fn test_collect_fees_always_goes_to_configured_treasury() {
+        let e = Env::default();
+        e.mock_all_auths();
+
+        let contract_id = e.register(FixedDurationBond, ());
+        let client = FixedDurationBondClient::new(&e, &contract_id);
+
+        let admin = Address::generate(&e);
+        let token_addr = e.register(MockStellarAsset, ());
+        let treasury = Address::generate(&e);
+        let arbitrary_addr = Address::generate(&e);
+
+        let token_client = token::Client::new(&e, &token_addr);
+        let owner = Address::generate(&e);
+
+        client.initialize(&admin, &token_addr);
+        client.set_fee_config(&admin, &treasury, &500_u32); // 5% fee
+
+        client.create_bond(&owner, &10_000_i128, &86_400_u64);
+
+        let treasury_before = token_client.balance(&treasury);
+        let arbitrary_before = token_client.balance(&arbitrary_addr);
+
+        let collected = client.collect_fees(&admin);
+        assert_eq!(collected, 500); // 5% of 10_000
+
+        // Fees went to the configured treasury, not the arbitrary address.
+        assert_eq!(token_client.balance(&treasury) - treasury_before, 500);
+        assert_eq!(token_client.balance(&arbitrary_addr), arbitrary_before);
+    }
+
+    /// collect_fees panics with TreasuryNotConfigured when no FeeConfig is set.
+    #[test]
+    #[should_panic(expected = "HostError: Error(Contract, #223)")]
+    fn test_collect_fees_panics_when_treasury_not_configured() {
+        let e = Env::default();
+        e.mock_all_auths();
+
+        let contract_id = e.register(FixedDurationBond, ());
+        let client = FixedDurationBondClient::new(&e, &contract_id);
+
+        let admin = Address::generate(&e);
+        let token_addr = e.register(MockStellarAsset, ());
+        client.initialize(&admin, &token_addr);
+
+        // No set_fee_config call — FeeConfig is absent.
+        // Even if there were accumulated fees, collect_fees must panic.
+        client.collect_fees(&admin);
+    }
+
+    /// Changing PenaltyConfig after a bond is created must not redirect that
+    /// bond's penalty to the new treasury. The penalty_treasury is snapshotted
+    /// at creation time.
+    #[test]
+    fn test_penalty_treasury_snapshot_not_redirected_by_config_change() {
+        let e = Env::default();
+        e.mock_all_auths();
+
+        let contract_id = e.register(FixedDurationBond, ());
+        let client = FixedDurationBondClient::new(&e, &contract_id);
+
+        let admin = Address::generate(&e);
+        let token_addr = e.register(MockStellarAsset, ());
+        let treasury = Address::generate(&e);
+        let penalty_treasury_a = Address::generate(&e);
+        let penalty_treasury_b = Address::generate(&e);
+
+        let token_client = token::Client::new(&e, &token_addr);
+        let owner = Address::generate(&e);
+
+        client.initialize(&admin, &token_addr);
+        client.set_fee_config(&admin, &treasury, &0_u32);
+        client.set_penalty_config(&admin, &penalty_treasury_a, &1_000_u32); // 10%
+
+        // Create bond while penalty_treasury_a is configured.
+        client.create_bond(&owner, &10_000_i128, &86_400_u64);
+
+        // Admin changes penalty config to route future bonds to treasury_b.
+        client.set_penalty_config(&admin, &penalty_treasury_b, &500_u32);
+
+        let treasury_a_before = token_client.balance(&penalty_treasury_a);
+        let treasury_b_before = token_client.balance(&penalty_treasury_b);
+
+        set_timestamp(&e, 100);
+        client.withdraw_early(&owner);
+
+        // Penalty (10% of 10_000 = 1_000) must go to treasury_a (the snapshot).
+        assert_eq!(token_client.balance(&penalty_treasury_a) - treasury_a_before, 1_000);
+        // treasury_b must receive nothing from this bond.
+        assert_eq!(token_client.balance(&penalty_treasury_b), treasury_b_before);
+    }
+
+    /// The penalty bps on an existing bond is also unchanged by a config update.
+    #[test]
+    fn test_penalty_bps_snapshot_unchanged_after_config_change() {
+        let e = Env::default();
+        e.mock_all_auths();
+
+        let contract_id = e.register(FixedDurationBond, ());
+        let client = FixedDurationBondClient::new(&e, &contract_id);
+
+        let admin = Address::generate(&e);
+        let token_addr = e.register(MockStellarAsset, ());
+        let treasury = Address::generate(&e);
+        let penalty_treasury_a = Address::generate(&e);
+        let penalty_treasury_b = Address::generate(&e);
+
+        client.initialize(&admin, &token_addr);
+        client.set_fee_config(&admin, &treasury, &0_u32);
+        client.set_penalty_config(&admin, &penalty_treasury_a, &1_000_u32);
+
+        let owner = Address::generate(&e);
+        let bond = client.create_bond(&owner, &10_000_i128, &86_400_u64);
+        assert_eq!(bond.penalty_bps, 1_000);
+
+        // Change bps to 500 — existing bond must retain 1_000.
+        client.set_penalty_config(&admin, &penalty_treasury_b, &500_u32);
+
+        let fetched = client.get_bond(&owner);
+        assert_eq!(fetched.penalty_bps, 1_000);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1525,7 +1678,6 @@ mod tests {
         let admin = Address::generate(&e);
         let token_addr = e.register(MockStellarAsset, ());
         let treasury = Address::generate(&e);
-        let collector = Address::generate(&e);
 
         client.initialize(&admin, &token_addr);
         // 1% fee.
@@ -1537,12 +1689,12 @@ mod tests {
         client.create_bond(&owner_b, &200_000_i128, &86_400_u64);
 
         // Total fees = 1_000 + 2_000 = 3_000.
-        let collected = client.collect_fees(&admin, &collector);
+        let collected = client.collect_fees(&admin);
         assert_eq!(collected, 3_000);
 
         // Second collect must fail (accumulator zeroed).
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.collect_fees(&admin, &collector);
+            client.collect_fees(&admin);
         }));
         assert!(result.is_err());
     }
@@ -1729,17 +1881,16 @@ mod tests {
         let owner = Address::generate(&e);
         client.create_bond(&owner, &100_000_i128, &86_400_u64);
 
-        let collector = Address::generate(&e);
         e.mock_auths(&[MockAuth {
             address: &admin,
             invoke: &MockAuthInvoke {
                 contract: &contract_id,
                 fn_name: "collect_fees",
-                args: (admin.clone(), collector.clone()).into_val(&e),
+                args: (admin.clone(),).into_val(&e),
                 sub_invokes: &[],
             },
         }]);
-        let collected = client.collect_fees(&admin, &collector);
+        let collected = client.collect_fees(&admin);
         assert_eq!(collected, 1_000);
         let auths = e.auths();
         assert_eq!(auths.len(), 1);
@@ -1926,15 +2077,15 @@ mod tests {
 
             let fee_treasury = Address::generate(&e);
             let penalty_treasury = Address::generate(&e);
-            let fee_collector = Address::generate(&e);
-            let owner = Address::generate(&e);
 
             client.set_fee_config(&admin, &fee_treasury, &case.fee_bps);
             client.set_penalty_config(&admin, &penalty_treasury, &case.penalty_bps);
 
+            let owner = Address::generate(&e);
+
             let owner_initial = token_client.balance(&owner);
             let penalty_treasury_initial = token_client.balance(&penalty_treasury);
-            let fee_collector_initial = token_client.balance(&fee_collector);
+            let fee_treasury_initial = token_client.balance(&fee_treasury);
             let contract_initial = token_client.balance(&client.address);
 
             let start_ts: u64 = 1_000_000;
@@ -1951,19 +2102,19 @@ mod tests {
             let expected_payout = expected_net_bond - expected_penalty;
 
             let fee_collected = if expected_fee > 0 {
-                client.collect_fees(&admin, &fee_collector)
+                client.collect_fees(&admin)
             } else {
                 0
             };
 
             let owner_after = token_client.balance(&owner);
             let penalty_treasury_after = token_client.balance(&penalty_treasury);
-            let fee_collector_after = token_client.balance(&fee_collector);
+            let fee_treasury_after = token_client.balance(&fee_treasury);
             let contract_after = token_client.balance(&client.address);
 
             let payout = owner_after - (owner_initial - case.principal);
             let penalty_received = penalty_treasury_after - penalty_treasury_initial;
-            let fee_received = fee_collector_after - fee_collector_initial;
+            let fee_received = fee_treasury_after - fee_treasury_initial;
             let contract_delta = contract_after - contract_initial;
 
             assert_eq!(bond.amount, expected_net_bond, "case {}", case.name);

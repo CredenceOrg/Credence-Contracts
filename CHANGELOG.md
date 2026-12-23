@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fixed_duration_bond` treasury routing** (`fixed_duration_bond`): `collect_fees` now pays the address stored in `FeeConfig.treasury` instead of an arbitrary caller-supplied `recipient`; passing an arbitrary address is no longer possible. Returns `TreasuryNotConfigured` (223) when no fee config exists. `FixedBond` gains a `penalty_treasury: Option<Address>` field snapshotted at creation so `withdraw_early` always routes the penalty to the treasury that was configured when the bond was made — a later `set_penalty_config` call cannot reroute an existing bond's penalty. The `bond_early_exit` event data now includes the resolved treasury address; `fees_collected` event data now carries the fee treasury instead of a recipient. `fixed_duration_bond` added to `scripts/ci-gated-packages.txt`. (Closes #treasury-routing.)
+
 ### Changed
 
 - **Breaking wire change — renumbered error discriminants** (`credence_errors`, `credence_arbitration`, `credence_dispute_resolution`): Resolved discriminant collisions across `ContractError`, `ArbitrationError`, and `DisputeError`. Indexers, CLI tools, and off-chain clients decoding errors by numeric discriminant must update their mappings to the new codes (see `docs/error-codes-wire.md` for the full old → new table).
