@@ -213,7 +213,7 @@ fn test_get_admin_returns_typed_error_before_init() {
     let err = client.try_get_admin().unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::NotInitialized as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::NotInitialized as u32)
     );
 }
 
@@ -422,7 +422,7 @@ fn set_record_rejects_past_expiry() {
         .unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::ExpiryInPast as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::ExpiryInPast as u32)
     );
 
     client.set_record(&owner, &3, &0);
@@ -500,7 +500,7 @@ fn uninitialized_calls_return_typed_error() {
     let err = client.try_get_admin().unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::NotInitialized as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::NotInitialized as u32)
     );
 }
 
@@ -518,7 +518,7 @@ fn test_set_record_returns_typed_error_before_init() {
     let err = client.try_set_record(&owner, &1, &0).unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::NotInitialized as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::NotInitialized as u32)
     );
 }
 
@@ -532,7 +532,7 @@ fn test_remove_record_returns_typed_error_before_init() {
     let err = client.try_remove_record(&owner).unwrap_err().unwrap();
     assert_eq!(
         err,
-        soroban_sdk::Error::from_contract_error(ContractError::NotInitialized as u32)
+        soroban_sdk::Error::from_contract_error(TemplateError::NotInitialized as u32)
     );
 }
 
