@@ -29,6 +29,17 @@ A Soroban smart contract that allows users to lock USDC for a **fixed, predeterm
 | `set_fee_config`     | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled; capped at `MAX_FEE_BPS` (1,000 = 10%). Values above panic with `InvalidFeeBps`. |
 | `set_penalty_config` | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled. |
 | `collect_fees`       | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                      |
+| Function                   | Parameters                               | Description                                                                                                                      |
+| -------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`               | `admin: Address, token: Address`         | One-time setup. Stores admin and token. Panics if called again.                                                                  |
+| `propose_admin`            | `new_admin: Address`                     | Propose a new admin. Auth by the current admin. The transfer does not take effect until `accept_admin` is called.               |
+| `accept_admin`             | _(none)_                                 | Finalise the pending admin transfer. Auth by the pending admin. Clears `PendingAdmin` and emits `admin_transferred`.            |
+| `cancel_admin_proposal`    | _(none)_                                 | Cancel an outstanding admin proposal. Auth by the current admin. Panics with `NoPendingAdmin` if no proposal exists.            |
+| `get_pending_admin`        | _(none)_ → `Option<Address>`             | Return the pending admin candidate, or `None` if no proposal is active.                                                         |
+| `transfer_admin`           | `new_admin: Address`                     | Backward-compat shim — now delegates to `propose_admin`. The new admin must call `accept_admin` to complete the handover.       |
+| `set_fee_config`           | `admin, treasury: Address, fee_bps: u32` | Set optional bond-creation fee (basis points). 0 = disabled.                                                                    |
+| `set_penalty_config`       | `admin, base_penalty_bps: u32`           | Set default early-exit penalty for bonds created after this call. 0 = early exit disabled.                                      |
+| `collect_fees`             | `admin, recipient: Address` → `i128`     | Transfer all accrued creation fees to `recipient`. Panics if no fees.                                                            |
 
 ### Bond Lifecycle
 
@@ -82,17 +93,21 @@ pub struct FixedBond {
 10. **Positive amounts only** — `amount <= 0` panics.
 11. **Bounded duration** — duration must be between 1 second and 365 days inclusive; out-of-range values panic.
 12. **Bounded creation fee** — `fee_bps` must be at most `MAX_FEE_BPS` (1,000 bps = 10%); higher values panic with `InvalidFeeBps`. `create_bond` also rejects with `InvalidBondAmount` any bond whose net amount after fees would be zero, before writing state.
+12. **Two-step admin transfer** — Admin handover requires two separate transactions: `propose_admin` by the current admin followed by `accept_admin` by the pending admin. A single compromised transaction or typo cannot silently move governance. `cancel_admin_proposal` lets the current admin abort an in-flight proposal at any time before acceptance.
 
 ---
 
 ## Events
 
-| Event name        | Data                             |
-| ----------------- | -------------------------------- |
-| `bond_created`    | `(net_amount, expiry_timestamp)` |
-| `bond_withdrawn`  | `net_amount`                     |
-| `bond_early_exit` | `(net_amount, penalty)`          |
-| `fees_collected`  | `(admin, recipient, amount)`     |
+| Event name                  | Data                             |
+| --------------------------- | -------------------------------- |
+| `bond_created`              | `(net_amount, expiry_timestamp)` |
+| `bond_withdrawn`            | `net_amount`                     |
+| `bond_early_exit`           | `(net_amount, penalty)`          |
+| `fees_collected`            | `(admin, recipient, amount)`     |
+| `admin_proposed`            | `(current_admin, new_admin)`     |
+| `admin_transferred`         | `(old_admin, new_admin)`         |
+| `admin_proposal_cancelled`  | `(current_admin, pending_admin)` |
 
 ---
 
