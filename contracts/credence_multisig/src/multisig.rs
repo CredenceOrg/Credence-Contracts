@@ -475,6 +475,63 @@ impl CredenceMultiSig {
         );
     }
 
+    /// Revoke a signature from a pending, unexpired proposal.
+    ///
+    /// The signer must currently be registered and must have signed the
+    /// proposal. The signature count is decremented and a `signature_revoked`
+    /// event is emitted.
+    pub fn revoke_signature(e: Env, signer: Address, proposal_id: u64) {
+        bump_instance_ttl(&e);
+        crate::pausable::require_not_paused(&e);
+        signer.require_auth();
+        Self::require_signer(&e, &signer);
+
+        let proposal: Proposal = e
+            .storage()
+            .instance()
+            .get(&DataKey::Proposal(proposal_id))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+
+        if proposal.status == ProposalStatus::Expired {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
+        if proposal.status != ProposalStatus::Pending {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+        if crate::is_expired(&e, proposal.expires_at) {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
+
+        let signature_key = DataKey::Signature(proposal_id, signer.clone());
+        let has_signed = e
+            .storage()
+            .instance()
+            .get(&signature_key)
+            .unwrap_or(false);
+        if !has_signed {
+            panic_with_error!(&e, ContractError::SignatureNotFound);
+        }
+
+        let count: u32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::SignatureCount(proposal_id))
+            .unwrap_or(0);
+        let new_count = count
+            .checked_sub(1)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::Underflow));
+
+        e.storage().instance().remove(&signature_key);
+        e.storage()
+            .instance()
+            .set(&DataKey::SignatureCount(proposal_id), &new_count);
+
+        e.events().publish(
+            (Symbol::new(&e, "signature_revoked"), proposal_id),
+            (signer, new_count),
+        );
+    }
+
     /// Execute a proposal. Anyone can execute once threshold is met.
     pub fn execute_proposal(e: Env, proposal_id: u64) {
         bump_instance_ttl(&e);

@@ -216,6 +216,7 @@ error code instead of an opaque transaction failure.
 | 610 | `TreasuryBeneficiaryMismatch` | ✓ | Payment beneficiary does not match the configured treasury address |
 | 611 | `CorridorNotRegistered` | ✓ | Settlement destination is not a registered corridor |
 | 612 | `TokenChangeWithBalance` | ✓ | `set_token` called while treasury still holds booked balances |
+| 613 | `SignatureNotFound` | ✓ | Signer has not signed the proposal |
 
 ### Arithmetic (700–799)
 
