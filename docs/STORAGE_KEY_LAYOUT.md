@@ -331,6 +331,15 @@ Single public enum `DataKey` plus a private `LegacyDataKey`
 **instance** storage; bond records and owner indexes live in **persistent**
 storage.
 
+| Variant | Used for |
+|---|---|
+| `Admin` | Admin address |
+| `Token` | Deposit/payout token |
+| `Bond(Address)` | Per-owner bond record (one active bond per address) |
+| `FeeConfig` | Optional creation-fee config (treasury + bps) |
+| `PenaltyConfig` | Optional early-exit penalty config (treasury + bps) |
+| `AccumulatedFees` | Accrued creation fees pending collection |
+| `Paused` | Emergency pause flag (absent = not paused) |
 | Variant | Tier | Used for |
 |---|---|---|
 | `Admin` | instance | Admin address |
@@ -375,9 +384,12 @@ Single enum `DataKey` (`contracts/timelock/src/lib.rs`). Operations live in
 
 TTL: instance uses the standard `31_536_000` / half-life pattern via
 `bump_instance_ttl()`; persistent operation and call entries use
-`PERSISTENT_TTL_THRESHOLD = 518_400` and `PERSISTENT_TTL_EXTEND_TO = 3_110_400`
-(both below the network maximum entry TTL) via `bump_persistent_ttl()`, on every
-write and read.
+`PERSISTENT_TTL_THRESHOLD = 518_400` via `bump_persistent_ttl()`, on every
+write and read. The extend-to value is `PERSISTENT_TTL_EXTEND_TO = 3_110_400`,
+or the ledgers needed to reach the record's `expires_at` when that is larger,
+clamped to `MAX_PERSISTENT_TTL = 6_311_520` (the network maximum entry TTL).
+So a queued record outlives its own execution window `[eta, expires_at]`
+regardless of the delay and grace period it was queued with.
 Separately, `min_delay_seconds() = 86_400` and `GRACE_PERIOD = 86_400` are
 business-logic timers (minimum queue delay, post-ETA execution window) —
 not ledger-entry TTLs — and shouldn't be confused with the storage bump

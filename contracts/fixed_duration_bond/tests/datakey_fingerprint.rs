@@ -25,6 +25,8 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
         ("FeeConfig", fp(DataKey::FeeConfig)),
         ("PenaltyConfig", fp(DataKey::PenaltyConfig)),
         ("AccumulatedFees", fp(DataKey::AccumulatedFees)),
+        ("PendingAdmin", fp(DataKey::PendingAdmin)),
+        ("Paused", fp(DataKey::Paused)),
     ]
 }
 
@@ -48,6 +50,8 @@ OwnerBonds = 0000001000000001000000020000000f0000000a4f776e6572426f6e64730000000
 FeeConfig = 0000001000000001000000010000000f00000009466565436f6e666967000000
 PenaltyConfig = 0000001000000001000000010000000f0000000d50656e616c7479436f6e666967000000
 AccumulatedFees = 0000001000000001000000010000000f0000000f416363756d756c617465644665657300
+PendingAdmin = 0000001000000001000000010000000f0000000c50656e64696e6741646d696e
+Paused = 0000001000000001000000010000000f000000065061757365640000
 ";
 
 #[test]

@@ -22,6 +22,9 @@ const BPS_DENOMINATOR: i128 = 10_000;
 /// Default proposal time-to-live in ledger seconds (7 days).
 const DEFAULT_PROPOSAL_TTL: u64 = 7 * 24 * 60 * 60;
 
+/// Maximum proposal time-to-live in ledger seconds (90 days).
+const MAX_PROPOSAL_TTL: u64 = 90 * 24 * 60 * 60;
+
 /// Fund source for accounting and reporting.
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,6 +100,8 @@ pub enum DataKey {
     Approval(u64, Address),
     /// Approval count per proposal (cached for execution check).
     ApprovalCount(u64),
+    /// Approvers tracked per proposal.
+    ProposalApprovers(u64),
     /// Minimum liquidity that must remain in the treasury after a withdrawal.
     MinLiquidity,
     /// The token address managed by the treasury.
@@ -111,6 +116,8 @@ pub enum DataKey {
     /// Flash loan fee in basis points, charged on the principal and retained by
     /// the treasury on successful repayment.
     FlashLoanFeeBps,
+    /// Pending admin address proposed via `propose_admin`. Cleared on accept or cancel.
+    PendingAdmin,
 }
 
 #[contract]
@@ -681,9 +688,8 @@ impl CredenceTreasury {
 
     /// Execute a withdrawal proposal. Callable by anyone once approval count >= threshold.
     ///
-    /// This function marks a proposal as executed and updates the internal balance tracking.
-    /// The actual token transfer is caller's responsibility (use the proposal details to arrange
-    /// transfer externally or via callback contract).
+    /// This function transfers the tokens to the recipient, marks the proposal as executed,
+    /// and updates the internal balance tracking.
     ///
     /// # Arguments
     /// * `proposal_id`   - ID of the approved withdrawal proposal.
@@ -832,7 +838,6 @@ impl CredenceTreasury {
         // observers can verify both the recipient settlement and the treasury
         // debit (which differ for fee-on-transfer tokens).
         release_withdrawal_lock(&e);
-        // Emit (recipient, min_amount_out, actual_amount) so observers can verify settlement.
         e.events().publish(
             (Symbol::new(&e, "treasury_withdrawal_executed"), proposal_id),
             (
@@ -1223,6 +1228,7 @@ impl CredenceTreasury {
     }
 
     /// Set the minimum liquidity floor. Only admin can call.
+    /// Rejects negative values with `ContractError::NegativeAmount`.
     pub fn set_min_liquidity(e: Env, admin: Address, min_liquidity: i128) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
@@ -1231,6 +1237,9 @@ impl CredenceTreasury {
             panic_with_error!(&e, ContractError::NotAdmin);
         }
         admin.require_auth();
+        if min_liquidity < 0 {
+            panic_with_error!(&e, ContractError::NegativeAmount);
+        }
 
         e.storage()
             .instance()
@@ -1243,6 +1252,8 @@ impl CredenceTreasury {
     /// Proposals expire `ttl` seconds after they are proposed, after which
     /// approvals and execution are rejected.
     /// Pass `0` for no expiry (legacy behaviour).
+    /// Rejects `ttl` above `MAX_PROPOSAL_TTL` (90 days) with
+    /// `ContractError::ParameterOutOfBounds`.
     pub fn set_proposal_ttl(e: Env, admin: Address, ttl: u64) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
@@ -1251,6 +1262,9 @@ impl CredenceTreasury {
             panic_with_error!(&e, ContractError::NotAdmin);
         }
         admin.require_auth();
+        if ttl > MAX_PROPOSAL_TTL {
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
         e.storage().instance().set(&DataKey::ProposalTtl, &ttl);
         e.events()
             .publish((Symbol::new(&e, "proposal_ttl_updated"),), ttl);
@@ -1497,18 +1511,106 @@ impl CredenceTreasury {
             .publish((Symbol::new(&e, "native_rescued"),), (to, amount, admin));
     }
 
-    pub fn transfer_admin(e: Env, new_admin: Address) {
+    /// Initiate a two-step admin transfer by proposing a new admin.
+    ///
+    /// The current admin calls this to record `new_admin` as the pending admin.
+    /// Admin power is NOT transferred until `accept_admin` is called by `new_admin`.
+    ///
+    /// # Errors
+    /// * `NotAdmin` if caller is not the current admin.
+    /// * `AdminUnchanged` if `new_admin` equals the current admin.
+    /// * `InvalidAdminAddress` if `new_admin` is the contract's own address.
+    pub fn propose_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         let current_admin = Self::get_admin(e.clone());
         current_admin.require_auth();
 
+        if new_admin == current_admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+        if new_admin == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidAdminAddress);
+        }
+
+        e.storage().instance().set(&DataKey::PendingAdmin, &new_admin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposed"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    /// Accept a pending admin proposal. Must be called by the pending admin.
+    ///
+    /// Finalises the transfer: sets the caller as the new admin and clears the pending proposal.
+    ///
+    /// # Errors
+    /// * `NoPendingAdmin` if there is no pending admin proposal.
+    /// * `NotAdmin` if caller is not the pending admin.
+    pub fn accept_admin(e: Env, new_admin: Address) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        new_admin.require_auth();
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        if new_admin != pending {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        let old_admin = Self::get_admin(e.clone());
+
         e.storage().instance().set(&DataKey::Admin, &new_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
 
         e.events().publish(
             (Symbol::new(&e, "admin_transferred"),),
-            (current_admin, new_admin),
+            (old_admin, new_admin),
         );
+    }
+
+    /// Cancel a pending admin proposal. Only the current admin can cancel.
+    ///
+    /// # Errors
+    /// * `NoPendingAdmin` if there is no pending admin proposal.
+    /// * `NotAdmin` if caller is not the current admin.
+    pub fn cancel_admin_proposal(e: Env) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let current_admin = Self::get_admin(e.clone());
+        current_admin.require_auth();
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (current_admin, pending),
+        );
+    }
+
+    /// Return the pending admin address, if any.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Route `transfer_admin` through the two-step propose/accept pattern.
+    ///
+    /// Calling this is equivalent to calling `propose_admin`. The admin power
+    /// is NOT transferred until the new admin calls `accept_admin`.
+    pub fn transfer_admin(e: Env, new_admin: Address) {
+        Self::propose_admin(e, new_admin);
     }
 }
 

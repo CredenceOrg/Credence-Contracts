@@ -118,7 +118,9 @@ fn bump_preserves_state_epoch_and_events() {
     let signer = Address::generate(&e);
     client.set_pause_signer(&super_admin, &signer, &true);
     client.set_pause_threshold(&super_admin, &1u32);
-    client.pause(&super_admin);
+    // Threshold mode requires a registered pause signer to initiate a proposal;
+    // calling `pause` with the SuperAdmin would panic with NotSigner (#104).
+    client.pause(&signer);
 
     let epoch_before = client.get_config_epoch();
     let events_before = e.events().all().len();

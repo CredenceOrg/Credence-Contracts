@@ -1,7 +1,9 @@
 #![no_std]
 use credence_errors::ContractError;
-use interfaces::arbitration::{ArbitrationClient, ArbitrationStatus};
-use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
+use interfaces::arbitration::{ArbitrationClient, ArbitrationDispute, ArbitrationStatus};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, symbol_short, vec, Address, Env, IntoVal, Symbol,
+};
 mod error;
 pub use error::DisputeError;
 pub mod pausable;
@@ -45,9 +47,10 @@ pub struct Dispute {
 ///
 /// Stored in persistent storage keyed by `DataKey::ArbitrationBinding(u64)` and
 /// written once when an arbitration-backed dispute is created. When present it
-/// makes the bound `arbitration_contract` the sole authority allowed to move the
-/// dispute to `Resolved`, and it forces `resolve` to verify the arbitration
-/// dispute's final ruling before accepting it.
+/// forces `resolve` to verify the arbitration dispute's final ruling before
+/// accepting it. Resolution of a bound dispute is permissionless: the ruling
+/// comes from the bound arbitration contract, not from the caller, so any
+/// address may finalize it once the ruling is final.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ArbitrationBinding {
@@ -120,6 +123,10 @@ pub enum DataKey {
     PauseApprovalCount(u64),
     /// Arbitration binding for a dispute, if any (`DataKey::ArbitrationBinding(id)`).
     ArbitrationBinding(u64),
+    /// Reverse index from `(arbitration_contract, arbitration_dispute_id)` to the
+    /// bound `dispute_resolution` dispute id, preventing the same arbitration
+    /// dispute from being bound more than once.
+    ArbitrationBound(Address, u64),
 }
 
 #[contract]
@@ -137,6 +144,8 @@ impl DisputeResolutionContract {
         if env.storage().instance().has(&DataKey::Admin) {
             env.panic_with_error(ContractError::AlreadyInitialized);
         }
+
+        admin.require_auth();
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Paused, &false);
@@ -232,11 +241,26 @@ impl DisputeResolutionContract {
 
     /// Create a new dispute whose resolver is an arbitration contract.
     ///
-    /// The `creator` must authorize the call. The dispute's `resolver` is set to
-    /// `arbitration_contract`, and a binding record ties the dispute to
-    /// `arbitration_dispute_id` inside that contract. Only the bound arbitration
-    /// contract may then call `resolve()`, which verifies the arbitration ruling
-    /// before accepting it.
+    /// The `creator` must authorize the call and must be the creator of the
+    /// arbitration dispute being bound. The arbitration dispute is read through
+    /// the binding contract before anything is written, so binding a nonexistent
+    /// dispute or someone else's dispute is rejected. Each
+    /// `(arbitration_contract, arbitration_dispute_id)` pair can be bound only
+    /// once.
+    ///
+    /// The dispute's `resolver` is set to `arbitration_contract`, and a binding
+    /// record ties the dispute to `arbitration_dispute_id` inside that contract.
+    /// Once the arbitration dispute reaches a final ruling, `resolve()` may be
+    /// called by any address (see [`Self::resolve`]).
+    ///
+    /// # Errors (panics)
+    /// - `ArbitrationDisputeNotFound` – the arbitration dispute does not exist in
+    ///                                   the given contract.
+    /// - `ArbitrationCreatorMismatch` – `creator` is not the arbitration
+    ///                                   dispute's creator.
+    /// - `ArbitrationAlreadyBound` – the `(arbitration_contract,
+    ///                                   arbitration_dispute_id)` pair is already
+    ///                                   bound to another dispute.
     ///
     /// # Events
     /// Publishes `("created", id)` → `(creator, arbitration_contract)` and
@@ -249,6 +273,26 @@ impl DisputeResolutionContract {
     ) -> u64 {
         bump_instance_ttl(&env);
         creator.require_auth();
+
+        // Validate the arbitration dispute on-chain before writing anything.
+        // `try_invoke_contract` keeps a missing dispute / contract from trapping
+        // the whole invocation so callers get a typed error.
+        let arbitration_dispute = match env.try_invoke_contract::<ArbitrationDispute, soroban_sdk::Error>(
+            &arbitration_contract,
+            &Symbol::new(&env, "get_dispute"),
+            vec![&env, arbitration_dispute_id.into_val(&env)],
+        ) {
+            Ok(Ok(dispute)) => dispute,
+            _ => env.panic_with_error(DisputeError::ArbitrationDisputeNotFound),
+        };
+        if arbitration_dispute.creator != creator {
+            env.panic_with_error(DisputeError::ArbitrationCreatorMismatch);
+        }
+
+        let bound_key = DataKey::ArbitrationBound(arbitration_contract.clone(), arbitration_dispute_id);
+        if env.storage().persistent().has(&bound_key) {
+            env.panic_with_error(DisputeError::ArbitrationAlreadyBound);
+        }
 
         let counter_key = DataKey::DisputeCounter;
         let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
@@ -280,6 +324,9 @@ impl DisputeResolutionContract {
         env.storage().persistent().set(&binding_key, &binding);
         bump_persistent_ttl(&env, binding_key);
 
+        env.storage().persistent().set(&bound_key, &id);
+        bump_persistent_ttl(&env, bound_key);
+
         env.events().publish(
             (symbol_short!("created"), id),
             (creator, arbitration_contract.clone()),
@@ -294,14 +341,23 @@ impl DisputeResolutionContract {
 
     /// Mark an `Open` dispute as `Resolved`.
     ///
-    /// Only the named `resolver` may call this. A dispute that is already
-    /// `Resolved` or `Closed` cannot be re-resolved.
+    /// Authorization differs by dispute kind:
+    /// - **Plain disputes** (no arbitration binding): only the named `resolver`
+    ///   may call this, and `caller` must authorize the call.
+    /// - **Arbitration-backed disputes**: resolution is **permissionless**. Any
+    ///   address may finalize the dispute once the bound arbitration contract
+    ///   reports a final `Resolved` ruling, because the outcome is derived from
+    ///   the arbitration record via `verify_ruling`, never from `caller`. No
+    ///   signature from the arbitration contract is required (it never calls
+    ///   back into this contract).
+    ///
+    /// A dispute that is already `Resolved` or `Closed` cannot be re-resolved.
     ///
     /// # Errors
     /// - `DisputeNotFound`  – no dispute exists with the given `id`.
     /// - `AlreadyClosed`    – the dispute is already in a terminal state
     ///                        (`Resolved` or `Closed`).
-    /// - `Unauthorized`     – `caller` is not the dispute's resolver.
+    /// - `Unauthorized`     – plain dispute and `caller` is not its resolver.
     /// - `ArbitrationNotResolved` – the bound arbitration dispute has no final
     ///                        `Resolved` ruling.
     /// - `ArbitrationTied`  – the bound arbitration dispute ended in a tie.
@@ -314,15 +370,20 @@ impl DisputeResolutionContract {
     pub fn resolve(env: Env, caller: Address, id: u64) -> Result<(), DisputeError> {
         bump_instance_ttl(&env);
         pausable::require_not_paused(&env);
-        caller.require_auth();
 
         let key = DataKey::Dispute(id);
         let mut dispute = Self::get_dispute(env.clone(), id)?;
+        let binding = get_binding(&env, id);
 
-        // Authorization check BEFORE status check: a non-resolver always gets
-        // Unauthorized, even on closed disputes.
-        if caller != dispute.resolver {
-            return Err(DisputeError::Unauthorized);
+        // Plain disputes: resolver-only and the caller must sign. This check
+        // runs before the status check so a non-resolver sees Unauthorized.
+        // Arbitration-backed disputes are permissionless, so their caller is
+        // neither authenticated nor restricted.
+        if binding.is_none() {
+            caller.require_auth();
+            if caller != dispute.resolver {
+                return Err(DisputeError::Unauthorized);
+            }
         }
 
         // Terminal-state guard: both Resolved and Closed are terminal for this
@@ -337,10 +398,7 @@ impl DisputeResolutionContract {
         // is read through the arbitration client; a tie, a no-quorum outcome, or
         // any non-final status leaves the dispute `Open` so it can be retried.
         let mut arbitration_outcome: Option<(u64, u32)> = None;
-        if let Some(binding) = get_binding(&env, id) {
-            if caller != binding.arbitration_contract {
-                return Err(DisputeError::Unauthorized);
-            }
+        if let Some(binding) = binding {
             let ruling = ArbitrationClient::new(&env, &binding.arbitration_contract)
                 .get_dispute(&binding.arbitration_dispute_id);
             verify_ruling(ruling.status, ruling.outcome)?;
@@ -414,6 +472,25 @@ impl DisputeResolutionContract {
     // Read entry points
     // -----------------------------------------------------------------------
 
+    /// Return the arbitration binding for a dispute, or `None` for a plain or
+    /// unknown dispute. Refreshes the instance and any existing binding TTL.
+    /// No authorization is required and no dispute state is changed.
+    pub fn get_arbitration_binding(env: Env, id: u64) -> Option<ArbitrationBinding> {
+        bump_instance_ttl(&env);
+        get_binding(&env, id)
+    }
+
+    /// Return the number of disputes created through either creation path.
+    /// Returns zero before the first dispute; resolving or closing a dispute
+    /// does not reduce the count. Only the instance TTL is refreshed.
+    pub fn get_dispute_count(env: Env) -> u64 {
+        bump_instance_ttl(&env);
+        env.storage()
+            .instance()
+            .get(&DataKey::DisputeCounter)
+            .unwrap_or(0)
+    }
+
     /// Fetch a dispute by ID.
     ///
     /// # Errors
@@ -430,3 +507,4 @@ impl DisputeResolutionContract {
         Ok(dispute)
     }
 }
+
