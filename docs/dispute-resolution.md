@@ -35,6 +35,8 @@ Valid state transitions:
 | `initialize` | `admin: Address` | Initializes the pause administrator and state; callable once. |
 | `create_dispute` | `creator, resolver: Address` → `u64` | Creates an open dispute; the creator authorizes the call. |
 | `get_dispute` | `id: u64` → `Result<Dispute, DisputeError>` | Returns the dispute details. |
+| `get_arbitration_binding` | `id: u64` -> `Option<ArbitrationBinding>` | Returns the arbitration contract and arbitration dispute ID, or `None` for plain/unknown disputes. Refreshes instance and existing binding TTLs. |
+| `get_dispute_count` | `()` -> `u64` | Returns total disputes created by either path, initially zero. Closing a dispute does not reduce the count. Refreshes instance TTL. |
 | `resolve` | `caller: Address, id: u64` → `Result<(), DisputeError>` | Marks an open dispute as resolved. |
 | `close` | `caller: Address, id: u64` → `Result<(), DisputeError>` | Closes an open or resolved dispute. |
 | `pause` / `unpause` | `caller: Address` → `Option<u64>` | Pauses immediately as admin at threshold zero, or returns a proposal ID. |
