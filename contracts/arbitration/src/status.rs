@@ -120,6 +120,8 @@ pub enum ArbitrationError {
     NotAParty = 22,
     /// The arbitrator voted in round one and is excluded from round two.
     ArbitratorVotedInRoundOne = 23,
+    /// Voting duration is outside the supported inclusive bounds.
+    InvalidDuration = 26,
 }
 
 /// Assert a status transition is valid, returning ArbitrationError::InvalidTransition otherwise.
