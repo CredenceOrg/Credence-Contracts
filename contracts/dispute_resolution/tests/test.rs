@@ -662,19 +662,57 @@ fn test_ttl_extended_on_access() {
     env.as_contract(&contract_id, || {
         let key = dispute_resolution::DataKey::Dispute(id);
         let persistent_ttl = env.storage().persistent().get_ttl(&key);
-        // TTL should be at least half of STORAGE_TTL_EXTEND_TO (1800)
+        // TTL should be at least the persistent threshold (half of 3_110_400).
         assert!(
-            persistent_ttl >= 1800,
+            persistent_ttl >= 1_555_200,
             "persistent TTL should be extended, got {persistent_ttl}"
         );
 
-        // Check instance TTL is also extended
+        // Check instance TTL is also extended (instance threshold is half of
+        // 31_536_000, clamped by the host to the ledger's max_entry_ttl).
         let instance_ttl = env.storage().instance().get_ttl();
         assert!(
-            instance_ttl >= 1800,
+            instance_ttl >= 1_555_200,
             "instance TTL should be extended, got {instance_ttl}"
         );
     });
+}
+
+/// Advance the ledger by `ledgers` sequence numbers, keeping the host entry-TTL
+/// cap above the contract's persistent window.
+fn advance_ledgers(env: &Env, ledgers: u32) {
+    env.ledger().set(soroban_sdk::testutils::LedgerInfo {
+        timestamp: env.ledger().timestamp() + u64::from(ledgers) * 5,
+        protocol_version: 22,
+        sequence_number: env.ledger().sequence() + ledgers,
+        network_id: [0; 32],
+        base_reserve: 10,
+        min_temp_entry_ttl: 16,
+        min_persistent_entry_ttl: 16,
+        max_entry_ttl: 6_312_000,
+    });
+}
+
+/// Regression for #1877: a dispute must survive past the old 3,600-ledger
+/// window and still be readable through `get_dispute`.
+#[test]
+fn test_dispute_survives_past_old_ttl_window() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(DisputeResolutionContract, ());
+    let client = dispute_resolution::DisputeResolutionContractClient::new(&env, &contract_id);
+    let creator = Address::generate(&env);
+    let resolver = Address::generate(&env);
+    let id = client.create_dispute(&creator, &resolver);
+
+    // The old STORAGE_TTL_EXTEND_TO was 3_600 ledgers; go well past it.
+    advance_ledgers(&env, 3_601);
+
+    let dispute = client.try_get_dispute(&id).unwrap().unwrap();
+    assert_eq!(dispute.id, id);
+    assert_eq!(dispute.status, DisputeStatus::Open);
+    assert_eq!(dispute.creator, creator);
+    assert_eq!(dispute.resolver, resolver);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

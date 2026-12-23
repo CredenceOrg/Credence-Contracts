@@ -61,18 +61,34 @@ pub struct ArbitrationBinding {
     pub arbitration_dispute_id: u64,
 }
 
-const STORAGE_TTL_EXTEND_TO: u32 = 3600;
+// ─── Storage TTL ─────────────────────────────────────────────────────────────
+//
+// Disputes must outlive the arbitration ruling they may depend on, which can
+// take days, so the persistent window matches `arbitration` and
+// `credence_registry` (~180 days at a 5 s ledger cadence).
+
+/// Persistent-storage TTL: the Soroban network cap (~180 days at 5 s/ledger).
+const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
+/// Extend persistent entries once their remaining TTL drops to half of
+/// [`PERSISTENT_TTL_EXTEND_TO`].
+const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
+
+/// Instance-storage TTL: one year of ledgers at a 5 s ledger cadence.
+const INSTANCE_TTL_EXTEND_TO: u32 = 31_536_000;
+/// Extend the instance entry once its remaining TTL drops to half of
+/// [`INSTANCE_TTL_EXTEND_TO`].
+const INSTANCE_TTL_THRESHOLD: u32 = INSTANCE_TTL_EXTEND_TO / 2;
 
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
-        .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
 }
 
 fn bump_persistent_ttl(e: &Env, key: DataKey) {
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 /// Read a dispute's arbitration binding, refreshing its TTL when present.
@@ -84,7 +100,7 @@ fn get_binding(e: &Env, id: u64) -> Option<ArbitrationBinding> {
         .get::<DataKey, ArbitrationBinding>(&key)?;
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
     Some(binding)
 }
 
