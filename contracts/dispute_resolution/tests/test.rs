@@ -765,7 +765,7 @@ fn test_arbitration_backed_resolve_succeeds() {
     let winner = arbitration.resolve_dispute(&arbitration_dispute_id);
     assert_eq!(winner, 1);
 
-    let creator = Address::generate(&env);
+    let creator = arbitration_creator;
     let id = client.create_arbitration_dispute(&creator, &arbitration_id, &arbitration_dispute_id);
 
     // The binding is recorded and announced.
@@ -811,7 +811,7 @@ fn test_arbitration_tied_is_rejected() {
         ArbitrationStatus::Tied
     );
 
-    let creator = Address::generate(&env);
+    let creator = arbitration_creator;
     let id = client.create_arbitration_dispute(&creator, &arbitration_id, &arbitration_dispute_id);
 
     let err = client
@@ -853,7 +853,7 @@ fn test_arbitration_no_quorum_is_rejected() {
         ArbitrationStatus::NoQuorum
     );
 
-    let creator = Address::generate(&env);
+    let creator = arbitration_creator;
     let id = client.create_arbitration_dispute(&creator, &arbitration_id, &arbitration_dispute_id);
 
     let err = client
@@ -884,7 +884,7 @@ fn test_arbitration_not_final_is_rejected_then_retryable() {
     );
     arbitration.vote(&arb1, &arbitration_dispute_id, &1);
 
-    let creator = Address::generate(&env);
+    let creator = arbitration_creator;
     let id = client.create_arbitration_dispute(&creator, &arbitration_id, &arbitration_dispute_id);
 
     // Still Voting → rejected, and the dispute stays Open so it can be retried.
@@ -908,15 +908,15 @@ fn test_arbitration_not_final_is_rejected_then_retryable() {
     );
 }
 
-// ─── § 35 only the bound arbitration contract may resolve ────────────────────
+// ─── § 35 arbitration-backed resolve is permissionless ───────────────────────
 
 #[test]
-fn test_arbitration_backed_resolve_rejects_non_binding_caller() {
+fn test_arbitration_backed_resolve_is_permissionless() {
     let (env, client, arbitration_id, arbitration, _admin) = setup_pair();
 
     let arb1 = Address::generate(&env);
     let arbitration_creator = Address::generate(&env);
-    let attacker = Address::generate(&env);
+    let third_party = Address::generate(&env);
     arbitration.register_arbitrator(&arb1, &10);
 
     let arbitration_dispute_id =
@@ -925,14 +925,18 @@ fn test_arbitration_backed_resolve_rejects_non_binding_caller() {
     advance(&env, 3601);
     assert_eq!(arbitration.resolve_dispute(&arbitration_dispute_id), 1);
 
-    let creator = Address::generate(&env);
+    let creator = arbitration_creator;
     let id = client.create_arbitration_dispute(&creator, &arbitration_id, &arbitration_dispute_id);
 
-    let err = client.try_resolve(&attacker, &id).unwrap_err().unwrap();
-    assert_eq!(err, DisputeError::Unauthorized);
+    // No authorization is mocked from here on: neither the arbitration contract
+    // nor the third-party caller signs anything, proving `resolve` for a bound
+    // dispute does not rely on `mock_all_auths` or on a resolver signature.
+    env.mock_auths(&[]);
+
+    client.try_resolve(&third_party, &id).unwrap().unwrap();
     assert_eq!(
         client.try_get_dispute(&id).unwrap().unwrap().status,
-        DisputeStatus::Open
+        DisputeStatus::Resolved
     );
 }
 
@@ -992,3 +996,151 @@ fn test_interfaces_client_decodes_arbitration_dispute() {
     assert_eq!(decoded.status, ArbitrationStatus::Resolved);
     assert_eq!(decoded.outcome, 9);
 }
+
+// ─── § 38 creation validates the arbitration dispute ────────────────────────
+
+/// Binding a nonexistent arbitration dispute id is rejected with a typed error
+/// and leaves the dispute counter untouched.
+#[test]
+fn test_create_arbitration_dispute_rejects_missing_arbitration_dispute() {
+    let (env, client, arbitration_id, _arbitration, _admin) = setup_pair();
+
+    let creator = Address::generate(&env);
+    let err = client
+        .try_create_arbitration_dispute(&creator, &arbitration_id, &999)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(DisputeError::ArbitrationDisputeNotFound as u32)
+    );
+
+    // Nothing was written: the first successful dispute still gets id 0.
+    let arb1 = Address::generate(&env);
+    let arbitration_creator = Address::generate(&env);
+    _arbitration.register_arbitrator(&arb1, &10);
+    let arbitration_dispute_id = _arbitration.create_dispute(
+        &arbitration_creator,
+        &String::from_str(&env, "exists"),
+        &3600,
+    );
+    let id = client.create_arbitration_dispute(
+        &arbitration_creator,
+        &arbitration_id,
+        &arbitration_dispute_id,
+    );
+    assert_eq!(id, 0);
+}
+
+/// Only the arbitration dispute's creator may bind it to a dispute.
+#[test]
+fn test_create_arbitration_dispute_rejects_creator_mismatch() {
+    let (env, client, arbitration_id, arbitration, _admin) = setup_pair();
+
+    let arbitration_creator = Address::generate(&env);
+    let other_creator = Address::generate(&env);
+    let arbitration_dispute_id = arbitration.create_dispute(
+        &arbitration_creator,
+        &String::from_str(&env, "owned by creator"),
+        &3600,
+    );
+
+    let err = client
+        .try_create_arbitration_dispute(&other_creator, &arbitration_id, &arbitration_dispute_id)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(DisputeError::ArbitrationCreatorMismatch as u32)
+    );
+
+    // The real creator can still bind it.
+    let id = client.create_arbitration_dispute(
+        &arbitration_creator,
+        &arbitration_id,
+        &arbitration_dispute_id,
+    );
+    assert_eq!(
+        client.try_get_dispute(&id).unwrap().unwrap().creator,
+        arbitration_creator
+    );
+}
+
+/// The same `(arbitration_contract, arbitration_dispute_id)` pair cannot be
+/// bound to more than one dispute.
+#[test]
+fn test_create_arbitration_dispute_rejects_double_bind() {
+    let (env, client, arbitration_id, arbitration, _admin) = setup_pair();
+
+    let arbitration_creator = Address::generate(&env);
+    let arbitration_dispute_id = arbitration.create_dispute(
+        &arbitration_creator,
+        &String::from_str(&env, "bind once"),
+        &3600,
+    );
+    let first = client.create_arbitration_dispute(
+        &arbitration_creator,
+        &arbitration_id,
+        &arbitration_dispute_id,
+    );
+
+    let err = client
+        .try_create_arbitration_dispute(
+            &arbitration_creator,
+            &arbitration_id,
+            &arbitration_dispute_id,
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(DisputeError::ArbitrationAlreadyBound as u32)
+    );
+
+    // A different dispute counter value was not consumed by the rejected bind.
+    assert_eq!(first, 0);
+    assert_eq!(
+        client
+            .try_get_dispute(&(first + 1))
+            .unwrap_err()
+            .unwrap(),
+        DisputeError::DisputeNotFound
+    );
+}
+
+/// A bound dispute cannot be finalized before the arbitration ruling is final,
+/// even when called by an arbitrary third party without any auth mocks.
+#[test]
+fn test_arbitration_backed_resolve_stays_open_until_ruling_final() {
+    let (env, client, arbitration_id, arbitration, _admin) = setup_pair();
+
+    let arb1 = Address::generate(&env);
+    let arbitration_creator = Address::generate(&env);
+    let third_party = Address::generate(&env);
+    arbitration.register_arbitrator(&arb1, &10);
+
+    let arbitration_dispute_id = arbitration.create_dispute(
+        &arbitration_creator,
+        &String::from_str(&env, "still voting"),
+        &3600,
+    );
+    arbitration.vote(&arb1, &arbitration_dispute_id, &1);
+
+    let id = client.create_arbitration_dispute(
+        &arbitration_creator,
+        &arbitration_id,
+        &arbitration_dispute_id,
+    );
+    env.mock_auths(&[]);
+
+    let err = client
+        .try_resolve(&third_party, &id)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, DisputeError::ArbitrationNotResolved);
+    assert_eq!(
+        client.try_get_dispute(&id).unwrap().unwrap().status,
+        DisputeStatus::Open
+    );
+}
+

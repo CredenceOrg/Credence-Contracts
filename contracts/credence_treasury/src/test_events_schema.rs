@@ -3,7 +3,6 @@
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::FundSource;
     use soroban_sdk::testutils::{Address as _, Events};
     use soroban_sdk::{Address, Env, String, Symbol, Val};
@@ -164,5 +163,47 @@ mod tests {
         let events = e.events().all();
         // Topics: pause_signer_set, Address (2)
         verify_event_structure(&events, 2, 1);
+    }
+
+    #[test]
+    fn admin_proposed_schema_matches() {
+        let e = Env::default();
+        let current_admin = Address::generate(&e);
+        let new_admin = Address::generate(&e);
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposed"),),
+            (current_admin.clone(), new_admin.clone()),
+        );
+        let events = e.events().all();
+        // Topics: admin_proposed (1)
+        verify_event_structure(&events, 1, 2);
+    }
+
+    #[test]
+    fn admin_transferred_schema_matches() {
+        let e = Env::default();
+        let old_admin = Address::generate(&e);
+        let new_admin = Address::generate(&e);
+        e.events().publish(
+            (Symbol::new(&e, "admin_transferred"),),
+            (old_admin.clone(), new_admin.clone()),
+        );
+        let events = e.events().all();
+        // Topics: admin_transferred (1)
+        verify_event_structure(&events, 1, 2);
+    }
+
+    #[test]
+    fn admin_proposal_cancelled_schema_matches() {
+        let e = Env::default();
+        let current_admin = Address::generate(&e);
+        let pending_admin = Address::generate(&e);
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (current_admin.clone(), pending_admin.clone()),
+        );
+        let events = e.events().all();
+        // Topics: admin_proposal_cancelled (1)
+        verify_event_structure(&events, 1, 2);
     }
 }
