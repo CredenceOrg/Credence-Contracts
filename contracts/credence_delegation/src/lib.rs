@@ -1152,3 +1152,9 @@ mod test_operator_epoch_guard;
 
 #[cfg(test)]
 mod test_boundary_recovery;
+
+#[cfg(test)]
+mod test_budget_helper;
+
+#[cfg(test)]
+mod test_budget_ceilings;
