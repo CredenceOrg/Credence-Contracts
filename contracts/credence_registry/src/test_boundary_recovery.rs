@@ -24,9 +24,10 @@
 //! 5. **Pause freezes writes, never data.** While paused, mutations fail with
 //!    `ContractPaused` before touching storage, and reads keep working.
 //! 6. **Trustless self-registration fails closed.** Registration requires an
-//!    admin-pinned 32-byte code hash and an exact match; mismatches and
-//!    malformed hashes are rejected atomically and are retryable after the
-//!    reference is corrected.
+//!    admin-pinned code hash that `set_bond_code_hash` validates to be exactly
+//!    32 bytes at write time, and an exact match; mismatches and malformed
+//!    hashes are rejected atomically and are retryable after the reference is
+//!    corrected.
 //!
 //! All timestamps are set explicitly with `Ledger::set_timestamp` so the
 //! assertions are deterministic rather than dependent on the test host clock.
@@ -532,6 +533,10 @@ fn pause_blocks_all_mutations_without_losing_state() {
         client.try_register_trustless(&other_bond, &other_identity),
         ContractError::ContractPaused
     );
+    assert_registry_error!(
+        client.try_set_bond_code_hash(&Bytes::from_array(&env, &[8u8; 32])),
+        ContractError::ContractPaused
+    );
 
     // Reads stay available and nothing was mutated or lost.
     assert_eq!(client.get_admin(), admin);
@@ -868,8 +873,31 @@ fn trustless_registration_rejects_bad_hashes_atomically() {
         ContractError::ContractCodeVerificationFailed
     );
 
-    // Admin-pinned hash of the wrong length → also rejected.
-    client.set_bond_code_hash(&Bytes::from_array(&env, &[7u8; 16]));
+    // Pinned reference of the wrong length: the write itself is now rejected
+    // at the entrypoint (issue #1945) with the typed length errors …
+    assert_registry_error!(
+        client.try_set_bond_code_hash(&Bytes::from_array(&env, &[7u8; 16])),
+        ContractError::InvalidStringifiedBytes
+    );
+    assert_registry_error!(
+        client.try_set_bond_code_hash(&Bytes::from_array(&env, &[7u8; 33])),
+        ContractError::BytesTooLarge
+    );
+    assert_eq!(
+        client.get_bond_code_hash(),
+        expected,
+        "a rejected rotation must leave the pinned reference unchanged"
+    );
+
+    // … and `register_trustless` still carries the defensive length guard, so
+    // a legacy storage value of the wrong length fails verification instead of
+    // being compared byte-for-byte.
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(
+            &crate::storage::DataKey::BondCodeHash,
+            &Bytes::from_array(&env, &[7u8; 16]),
+        );
+    });
     let good = setup_mock_bond(&env, &expected);
     assert_registry_error!(
         client.try_register_trustless(&good, &identity),
@@ -950,12 +978,12 @@ fn trustless_registration_rejects_reused_slots_and_recovers() {
     assert_eq!(client.get_identities_page(&0, &10).len(), 1);
 }
 
-/// Boundary: `set_bond_code_hash` is deliberately *not* pause-gated (it is a
-/// reference-configuration write), so an admin can rotate the pinned hash while
-/// mutations are frozen. The pause gate is evaluated first, so the rotation is
-/// only *enforced* once the registry is unpaused again.
+/// Boundary: `set_bond_code_hash` is pause-gated like every other admin
+/// mutator (issue #1945). While paused, rotation fails with `ContractPaused`
+/// and leaves the pinned reference untouched; after unpause the rotation is
+/// accepted and immediately enforced against self-registration.
 #[test]
-fn code_hash_rotation_while_paused_applies_after_unpause() {
+fn code_hash_rotation_is_blocked_while_paused_and_enforced_after_unpause() {
     let env = Env::default();
     let (client, admin) = setup(&env);
     let identity = Address::generate(&env);
@@ -973,22 +1001,24 @@ fn code_hash_rotation_while_paused_applies_after_unpause() {
         ContractError::ContractPaused
     );
 
-    // Rotation while paused is accepted and observable …
+    // Rotation is equally frozen, and the rejected attempt writes nothing.
     let new_hash = Bytes::from_array(&env, &[8u8; 32]);
-    client.set_bond_code_hash(&new_hash);
-    assert_eq!(client.get_bond_code_hash(), new_hash);
-
-    // … but writes stay frozen: the pause gate is checked *before* the code
-    // hash is verified, so the stale hash still surfaces as `ContractPaused`.
     assert_registry_error!(
-        client.try_register_trustless(&stale_bond, &identity),
+        client.try_set_bond_code_hash(&new_hash),
         ContractError::ContractPaused
     );
+    assert_eq!(
+        client.get_bond_code_hash(),
+        old_hash,
+        "a rejected rotation must leave the pinned reference unchanged"
+    );
 
-    // Recovery: after unpause the rotation is enforced — the bond reporting the
-    // new hash registers …
+    // Recovery: after unpause the rotation is accepted and enforced — the
+    // bond reporting the new hash registers …
     client.unpause(&admin);
     assert!(!client.is_paused());
+    client.set_bond_code_hash(&new_hash);
+    assert_eq!(client.get_bond_code_hash(), new_hash);
     let updated_bond = setup_mock_bond(&env, &new_hash);
     let entry = client.register_trustless(&updated_bond, &identity);
     assert_eq!(entry.bond_contract, updated_bond);

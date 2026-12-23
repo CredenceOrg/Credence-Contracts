@@ -863,13 +863,35 @@ impl CredenceRegistry {
     /// # Security
     /// - Admin-only operation (requires admin authorization)
     /// - Used by `register_trustless` to verify that a caller is a genuine bond contract
+    ///
+    /// # Panics
+    /// * `ContractError::NotInitialized` – contract has not been initialized
+    /// * `ContractError::ContractPaused` – registry is paused
+    /// * `ContractError::InvalidStringifiedBytes` – `code_hash` is shorter than 32 bytes
+    /// * `ContractError::BytesTooLarge` – `code_hash` is longer than 32 bytes
+    ///
+    /// # Storage
+    /// Extends the instance TTL.
     pub fn set_bond_code_hash(e: Env, code_hash: soroban_sdk::Bytes) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
         let admin: Address = e
             .storage()
             .instance()
             .get(&DataKey::Admin)
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         pausable::require_admin_auth(&e, &admin);
+
+        // The pinned reference must be exactly 32 bytes (issue #1945). A
+        // wrong-length hash used to be stored unchecked and only surfaced
+        // later, when every `register_trustless` call failed verification.
+        let len = code_hash.len();
+        if len > 32 {
+            panic_with_error!(&e, ContractError::BytesTooLarge);
+        }
+        if len < 32 {
+            panic_with_error!(&e, ContractError::InvalidStringifiedBytes);
+        }
 
         e.storage()
             .instance()
@@ -885,7 +907,11 @@ impl CredenceRegistry {
     ///
     /// # Returns
     /// The stored bond code hash, or an empty Bytes if not set
+    ///
+    /// # Storage
+    /// Extends the instance TTL.
     pub fn get_bond_code_hash(e: Env) -> soroban_sdk::Bytes {
+        bump_instance_ttl(&e);
         e.storage()
             .instance()
             .get(&DataKey::BondCodeHash)
@@ -920,9 +946,14 @@ impl CredenceRegistry {
     /// - Code hash must match the admin-configured expected bond code hash
     /// - This removes the need for manual admin-controlled registration
     ///
+    /// # Storage
+    /// Extends the instance TTL and the persistent TTL of every entry it
+    /// reads or writes.
+    ///
     /// # Events
     /// Emits `bond_registered` with the `RegistryEntry` on successful registration
     pub fn register_trustless(e: Env, caller: Address, identity: Address) -> RegistryEntry {
+        bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
 
         caller.require_auth();

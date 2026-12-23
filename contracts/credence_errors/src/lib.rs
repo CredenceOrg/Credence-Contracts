@@ -500,7 +500,8 @@ pub enum ContractError {
     /// Wire-stable: do not renumber this error code.
     UnsupportedDecimals = 229,
 
-    /// Stringified bytes input is malformed.
+    /// Stringified bytes input is malformed (or of unexpected length).
+    /// Contracts: bond, registry (`set_bond_code_hash` under-length input)
     /// Wire-stable: do not renumber this error code.
     InvalidStringifiedBytes = 230,
 
@@ -541,7 +542,7 @@ pub enum ContractError {
     /// Raised by `require_finite_bytes` at entrypoint boundaries that accept
     /// caller-controlled `Bytes` (e.g. idempotency salts) to bound hashing
     /// cost and persistent-storage growth before the value is used.
-    /// Contracts: bond
+    /// Contracts: bond, registry (`set_bond_code_hash` over-length input)
     /// Wire-stable: do not renumber this error code.
     BytesTooLarge = 239,
 
