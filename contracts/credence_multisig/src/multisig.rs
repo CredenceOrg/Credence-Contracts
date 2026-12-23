@@ -99,6 +99,7 @@ pub struct Proposal {
 
 #[contracttype]
 pub enum DataKey {
+    // ── Instance-only: configuration, counters, signer registry ─────────────
     /// Contract admin (can initialize, add/remove signers initially).
     Admin,
     /// Signers for multi-sig (can propose and sign proposals).
@@ -109,12 +110,6 @@ pub enum DataKey {
     Threshold,
     /// Next proposal id counter.
     ProposalCounter,
-    /// Proposal by id.
-    Proposal(u64),
-    /// Signature: (proposal_id, signer) -> true.
-    Signature(u64, Address),
-    /// Signature count per proposal.
-    SignatureCount(u64),
     /// List of all signer addresses (for enumeration).
     SignerList,
     Paused,
@@ -128,6 +123,14 @@ pub enum DataKey {
     /// Admin-configured cap on the number of registered pause signers.
     /// Value: `u32`. Defaults to `pausable::DEFAULT_MAX_PAUSE_SIGNERS` when unset.
     MaxPauseSigners,
+
+    // ── Persistent: per-proposal data ────────────────────────────────────────
+    /// Proposal by id.
+    Proposal(u64),
+    /// Signature: (proposal_id, signer) -> true.
+    Signature(u64, Address),
+    /// Signature count per proposal.
+    SignatureCount(u64),
     /// Tracks executed operations by their deterministic hash to prevent replay across proposals.
     ExecutedOp(BytesN<32>),
     /// Typed governance payload for a proposal.
@@ -136,6 +139,8 @@ pub enum DataKey {
     AdminGovernanceLocked,
     /// Invokable call payload for a `ContractCall` proposal (appended key).
     ProposalCall(u64),
+    /// Ordered list of all addresses that signed proposal `id` (for complete pruning).
+    ProposalSigners(u64),
 }
 
 /// Hard cap on max_iter for proposal pruning to prevent out-of-gas.
@@ -147,6 +152,10 @@ pub const MAX_DESCRIPTION_LEN: u32 = 256;
 /// Default page size for proposal pruning if the caller passes 0.
 pub const DEFAULT_MAX_ITER: u32 = 50;
 
+/// Soroban maximum entry TTL (~1 year at the usual 5-second cadence).
+const PERSISTENT_TTL_EXTEND_TO: u32 = 6_312_000;
+const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
+
 const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
 
 fn bump_instance_ttl(e: &Env) {
@@ -155,11 +164,73 @@ fn bump_instance_ttl(e: &Env) {
         .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
 }
 
+// ── Persistent storage helpers ──────────────────────────────────────────────
+
+/// Write a value to persistent storage and extend its TTL.
+fn persistent_set<V>(e: &Env, key: &DataKey, value: &V)
+where
+    V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>,
+{
+    e.storage().persistent().set(key, value);
+    e.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+/// Read a value from persistent storage, extending TTL if present, then fall
+/// back to instance storage for keys written before the migration.
+fn persistent_get_or_instance<V>(e: &Env, key: &DataKey) -> Option<V>
+where
+    V: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>,
+{
+    if let Some(v) = e.storage().persistent().get::<_, V>(key) {
+        e.storage()
+            .persistent()
+            .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+        Some(v)
+    } else {
+        // Legacy fallback: proposal was written to instance storage before the
+        // migration.  Read it from there but do NOT copy it to persistent here
+        // — the first write (status update or count increment) will migrate it.
+        e.storage().instance().get::<_, V>(key)
+    }
+}
+
+/// Remove a key from persistent storage (and also from instance storage for
+/// legacy-migrated keys).
+fn persistent_remove(e: &Env, key: &DataKey) {
+    if e.storage().persistent().has(key) {
+        e.storage().persistent().remove(key);
+    }
+    // Belt-and-suspenders: also clear the legacy instance slot if it exists.
+    if e.storage().instance().has(key) {
+        e.storage().instance().remove(key);
+    }
+}
+
 fn current_admin(e: &Env) -> Address {
     e.storage()
         .instance()
         .get(&DataKey::Admin)
         .unwrap_or_else(|| panic_with_error!(e, ContractError::NotInitialized))
+}
+
+// ── Proposal-signer list helpers ────────────────────────────────────────────
+
+/// Append `signer` to the per-proposal signer list stored under
+/// `ProposalSigners(proposal_id)`.  Creates the list if it does not yet exist.
+fn append_proposal_signer(e: &Env, proposal_id: u64, signer: &Address) {
+    let key = DataKey::ProposalSigners(proposal_id);
+    let mut list: Vec<Address> = e
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(e));
+    list.push_back(signer.clone());
+    e.storage().persistent().set(&key, &list);
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 #[contract]
@@ -333,9 +404,12 @@ impl CredenceMultiSig {
                 .publish((Symbol::new(&e, "threshold_auto_adjusted"),), new_count);
         }
 
-        // Keep stored signatures for removed signers so if the signer is later
-        // re-added, their prior approvals can be restored. Execution only counts
-        // signatures from the current signer set.
+        // Signatures from removed signers remain in persistent storage.  They
+        // are still counted by `count_active_signatures` only while that
+        // address is a current signer, so removing the signer is enough to
+        // stop them from contributing to threshold.  `prune_expired_proposals`
+        // will delete them via the `ProposalSigners` list when the proposal is
+        // eventually pruned.
         e.events()
             .publish((Symbol::new(e, "signer_removed"),), signer);
     }
@@ -445,17 +519,17 @@ impl CredenceMultiSig {
             op_hash: op_hash.clone(),
         };
 
-        e.storage()
-            .instance()
-            .set(&DataKey::Proposal(id), &proposal);
+        // Store proposal and initial signature count in persistent storage.
+        let proposal_key = DataKey::Proposal(id);
+        persistent_set(&e, &proposal_key, &proposal);
+
+        let count_key = DataKey::SignatureCount(id);
+        persistent_set(&e, &count_key, &0_u32);
         if let Some(call) = call {
             e.storage()
                 .instance()
                 .set(&DataKey::ProposalCall(id), &call);
         }
-        e.storage()
-            .instance()
-            .set(&DataKey::SignatureCount(id), &0_u32);
 
         e.events().publish(
             (Symbol::new(&e, "proposal_submitted"), id),
@@ -522,14 +596,12 @@ impl CredenceMultiSig {
             None,
             salt.clone(),
         );
-        let mut proposal: Proposal = e.storage().instance().get(&DataKey::Proposal(id)).unwrap();
+        let mut proposal: Proposal = persistent_get_or_instance(&e, &DataKey::Proposal(id)).unwrap();
         let mut preimage = Bytes::new(&e);
         preimage.append(&proposal.op_hash.to_xdr(&e));
         preimage.append(&action.to_xdr(&e));
         proposal.op_hash = e.crypto().sha256(&preimage).into();
-        e.storage()
-            .instance()
-            .set(&DataKey::Proposal(id), &proposal);
+        persistent_set(&e, &DataKey::Proposal(id), &proposal);
         e.storage()
             .instance()
             .set(&DataKey::ProposalGovernance(id), &action);
@@ -544,11 +616,9 @@ impl CredenceMultiSig {
 
         Self::require_signer(&e, &signer);
 
-        let proposal: Proposal = e
-            .storage()
-            .instance()
-            .get(&DataKey::Proposal(proposal_id))
-            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        let proposal: Proposal =
+            persistent_get_or_instance(&e, &DataKey::Proposal(proposal_id))
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
 
         if proposal.status != ProposalStatus::Pending {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
@@ -560,31 +630,44 @@ impl CredenceMultiSig {
             ContractError::ProposalAlreadyExecuted,
         );
 
-        let already_signed = e
+        let sig_key = DataKey::Signature(proposal_id, signer.clone());
+        let already_signed: bool = e
             .storage()
-            .instance()
-            .get(&DataKey::Signature(proposal_id, signer.clone()))
-            .unwrap_or(false);
+            .persistent()
+            .get(&sig_key)
+            .unwrap_or_else(|| {
+                // Legacy fallback for pre-migration signatures.
+                e.storage()
+                    .instance()
+                    .get(&sig_key)
+                    .unwrap_or(false)
+            });
 
         if already_signed {
             panic_with_error!(&e, ContractError::AlreadyActive);
         }
 
-        e.storage()
-            .instance()
-            .set(&DataKey::Signature(proposal_id, signer.clone()), &true);
+        // Write signature to persistent storage and track in signer list.
+        persistent_set(&e, &sig_key, &true);
+        append_proposal_signer(&e, proposal_id, &signer);
 
-        let count: u32 = e
-            .storage()
-            .instance()
-            .get(&DataKey::SignatureCount(proposal_id))
-            .unwrap_or(0);
+        // Migrate proposal to persistent if it was in instance storage.
+        let proposal_key = DataKey::Proposal(proposal_id);
+        if !e.storage().persistent().has(&proposal_key) {
+            persistent_set(&e, &proposal_key, &proposal);
+            e.storage().instance().remove(&proposal_key);
+        }
+
+        let count_key = DataKey::SignatureCount(proposal_id);
+        let count: u32 = persistent_get_or_instance(&e, &count_key).unwrap_or(0);
         let new_count = count
             .checked_add(1)
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
-        e.storage()
-            .instance()
-            .set(&DataKey::SignatureCount(proposal_id), &new_count);
+        persistent_set(&e, &count_key, &new_count);
+        // Remove legacy instance count key if it existed.
+        if e.storage().instance().has(&count_key) {
+            e.storage().instance().remove(&count_key);
+        }
 
         e.events().publish(
             (Symbol::new(&e, "proposal_signed"), proposal_id),
@@ -596,33 +679,32 @@ impl CredenceMultiSig {
     pub fn execute_proposal(e: Env, proposal_id: u64) {
         bump_instance_ttl(&e);
         crate::pausable::require_not_paused(&e);
-        let mut proposal: Proposal = e
-            .storage()
-            .instance()
-            .get(&DataKey::Proposal(proposal_id))
-            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+
+        let proposal_key = DataKey::Proposal(proposal_id);
+        let mut proposal: Proposal =
+            persistent_get_or_instance(&e, &proposal_key)
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
 
         if proposal.status != ProposalStatus::Pending {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
         }
 
         if crate::is_expired(&e, proposal.expires_at) {
-            Self::expire_proposal(&e, proposal_id);
+            Self::expire_proposal_inner(&e, proposal_id, &proposal_key, proposal.clone());
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
         }
 
         let threshold: u32 = e.storage().instance().get(&DataKey::Threshold).unwrap_or(0);
-        let signatures: u32 = e
-            .storage()
-            .instance()
-            .get(&DataKey::SignatureCount(proposal_id))
-            .unwrap_or(0);
+        let count_key = DataKey::SignatureCount(proposal_id);
+        let signatures: u32 = persistent_get_or_instance(&e, &count_key).unwrap_or(0);
         let effective_signatures = Self::count_active_signatures(&e, proposal_id);
 
         if effective_signatures != signatures {
-            e.storage()
-                .instance()
-                .set(&DataKey::SignatureCount(proposal_id), &effective_signatures);
+            persistent_set(&e, &count_key, &effective_signatures);
+            // Remove legacy instance slot if present.
+            if e.storage().instance().has(&count_key) {
+                e.storage().instance().remove(&count_key);
+            }
             e.events().publish(
                 (Symbol::new(&e, "proposal_signatures_revalidated"),),
                 (proposal_id, signatures, effective_signatures),
@@ -633,13 +715,20 @@ impl CredenceMultiSig {
             panic_with_error!(&e, ContractError::InsufficientApprovals);
         }
 
-        // Execute-once invariant using deterministic op hash
+        // Execute-once invariant using deterministic op hash.
         let op_hash = proposal.op_hash.clone();
-        let already_executed = e
+        let executed_key = DataKey::ExecutedOp(op_hash.clone());
+        let already_executed: bool = e
             .storage()
-            .instance()
-            .get(&DataKey::ExecutedOp(op_hash.clone()))
-            .unwrap_or(false);
+            .persistent()
+            .get(&executed_key)
+            .unwrap_or_else(|| {
+                // Legacy fallback.
+                e.storage()
+                    .instance()
+                    .get(&executed_key)
+                    .unwrap_or(false)
+            });
 
         if already_executed {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
@@ -657,15 +746,19 @@ impl CredenceMultiSig {
             }
         }
 
-        // Mark executed globally to prevent exact replay
-        e.storage()
-            .instance()
-            .set(&DataKey::ExecutedOp(op_hash.clone()), &true);
+        // Mark executed in persistent storage.
+        persistent_set(&e, &executed_key, &true);
+        // Clear legacy instance slot.
+        if e.storage().instance().has(&executed_key) {
+            e.storage().instance().remove(&executed_key);
+        }
 
         proposal.status = ProposalStatus::Executed;
-        e.storage()
-            .instance()
-            .set(&DataKey::Proposal(proposal_id), &proposal);
+        persistent_set(&e, &proposal_key, &proposal);
+        // Clear legacy instance slot.
+        if e.storage().instance().has(&proposal_key) {
+            e.storage().instance().remove(&proposal_key);
+        }
 
         let is_contract_call = proposal.action_type == ActionType::ContractCall;
         e.events().publish(
@@ -702,20 +795,21 @@ impl CredenceMultiSig {
         Self::require_admin(&e, &admin);
         Self::require_admin_governance_unlocked(&e);
 
-        let mut proposal: Proposal = e
-            .storage()
-            .instance()
-            .get(&DataKey::Proposal(proposal_id))
-            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        let proposal_key = DataKey::Proposal(proposal_id);
+        let mut proposal: Proposal =
+            persistent_get_or_instance(&e, &proposal_key)
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
 
         if proposal.status != ProposalStatus::Pending {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
         }
 
         proposal.status = ProposalStatus::Rejected;
-        e.storage()
-            .instance()
-            .set(&DataKey::Proposal(proposal_id), &proposal);
+        persistent_set(&e, &proposal_key, &proposal);
+        // Clear legacy instance slot.
+        if e.storage().instance().has(&proposal_key) {
+            e.storage().instance().remove(&proposal_key);
+        }
 
         e.events()
             .publish((Symbol::new(&e, "proposal_rejected"), proposal_id), admin);
@@ -723,6 +817,9 @@ impl CredenceMultiSig {
 
     /// Prune expired proposals from storage to reclaim space.
     /// Bounded sweep, permissionless (no require_auth).
+    ///
+    /// Uses the `ProposalSigners(id)` list to delete every signature key,
+    /// including those of signers who were removed after they signed.
     ///
     /// @param e Contract environment
     /// @param start_id Starting proposal ID to scan
@@ -740,7 +837,6 @@ impl CredenceMultiSig {
 
         let mut pruned_count = 0_u32;
         let now = e.ledger().timestamp();
-        let signers = Self::get_signers(e.clone());
 
         for i in 0..effective_max {
             let proposal_id = match start_id.checked_add(i as u64) {
@@ -749,35 +845,62 @@ impl CredenceMultiSig {
             };
 
             let proposal_key = DataKey::Proposal(proposal_id);
-            if let Some(proposal) = e.storage().instance().get::<_, Proposal>(&proposal_key) {
-                let is_expired = proposal.status == ProposalStatus::Expired
+
+            // Check both persistent and legacy instance storage.
+            let maybe_proposal: Option<Proposal> =
+                if e.storage().persistent().has(&proposal_key) {
+                    e.storage().persistent().get(&proposal_key)
+                } else {
+                    e.storage().instance().get(&proposal_key)
+                };
+
+            if let Some(proposal) = maybe_proposal {
+                let is_prunable = proposal.status == ProposalStatus::Expired
                     || (proposal.status != ProposalStatus::Executed
                         && proposal.expires_at > 0
                         && now >= proposal.expires_at);
 
-                if is_expired {
-                    // Remove proposal itself and any stored call payload
-                    e.storage().instance().remove(&proposal_key);
+                if is_prunable {
+                    // Remove proposal from both storages.
+                    persistent_remove(&e, &proposal_key);
                     e.storage()
                         .instance()
                         .remove(&DataKey::ProposalCall(proposal_id));
 
-                    // Remove signatures/approvals for all current signers
-                    for signer in signers.iter() {
-                        e.storage()
-                            .instance()
-                            .remove(&DataKey::Signature(proposal_id, signer.clone()));
+                    // Delete every signature key recorded in ProposalSigners.
+                    // This covers signers who were removed from the active set
+                    // after they signed, so the old `get_signers()` enumeration
+                    // would have missed them.
+                    let signers_key = DataKey::ProposalSigners(proposal_id);
+                    let all_signers: Vec<Address> = e
+                        .storage()
+                        .persistent()
+                        .get(&signers_key)
+                        .unwrap_or_else(|| {
+                            // Legacy proposals had no ProposalSigners list;
+                            // fall back to the current signer list.
+                            Self::get_signers(e.clone())
+                        });
+
+                    for signer in all_signers.iter() {
+                        let sig_key = DataKey::Signature(proposal_id, signer.clone());
+                        persistent_remove(&e, &sig_key);
                     }
 
-                    // Also remove proposer signature if it was not in active signers
-                    e.storage()
-                        .instance()
-                        .remove(&DataKey::Signature(proposal_id, proposal.proposer.clone()));
+                    // Also remove the proposer's signature if it was not
+                    // already in the list (legacy path).
+                    let proposer_sig_key =
+                        DataKey::Signature(proposal_id, proposal.proposer.clone());
+                    persistent_remove(&e, &proposer_sig_key);
 
-                    // Remove signature count
-                    e.storage()
-                        .instance()
-                        .remove(&DataKey::SignatureCount(proposal_id));
+                    // Remove the ProposalSigners list itself.
+                    if e.storage().persistent().has(&signers_key) {
+                        e.storage().persistent().remove(&signers_key);
+                    }
+
+                    // Remove signature count from both storages.
+                    let count_key = DataKey::SignatureCount(proposal_id);
+                    persistent_remove(&e, &count_key);
 
                     pruned_count += 1;
                 }
@@ -838,10 +961,8 @@ impl CredenceMultiSig {
         let mut results = Vec::new(&e);
         let mut id = start_id;
         while id < end_id {
-            if let Some(proposal) = e
-                .storage()
-                .instance()
-                .get::<_, Proposal>(&DataKey::Proposal(id))
+            if let Some(proposal) =
+                persistent_get_or_instance::<Proposal>(&e, &DataKey::Proposal(id))
             {
                 results.push_back(proposal);
             }
@@ -857,9 +978,7 @@ impl CredenceMultiSig {
     /// Get proposal by ID.
     pub fn get_proposal(e: Env, proposal_id: u64) -> Proposal {
         bump_instance_ttl(&e);
-        e.storage()
-            .instance()
-            .get(&DataKey::Proposal(proposal_id))
+        persistent_get_or_instance(&e, &DataKey::Proposal(proposal_id))
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound))
     }
 
@@ -874,28 +993,27 @@ impl CredenceMultiSig {
     /// Check if a deterministic operation hash has already been executed.
     pub fn is_operation_executed(e: Env, op_hash: BytesN<32>) -> bool {
         bump_instance_ttl(&e);
+        let key = DataKey::ExecutedOp(op_hash);
         e.storage()
-            .instance()
-            .get(&DataKey::ExecutedOp(op_hash))
-            .unwrap_or(false)
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| e.storage().instance().get(&key).unwrap_or(false))
     }
 
     /// Get current signature count for a proposal.
     pub fn get_signature_count(e: Env, proposal_id: u64) -> u32 {
         bump_instance_ttl(&e);
-        e.storage()
-            .instance()
-            .get(&DataKey::SignatureCount(proposal_id))
-            .unwrap_or(0)
+        persistent_get_or_instance(&e, &DataKey::SignatureCount(proposal_id)).unwrap_or(0)
     }
 
     /// Check if a signer has signed a proposal.
     pub fn has_signed(e: Env, proposal_id: u64, signer: Address) -> bool {
         bump_instance_ttl(&e);
+        let key = DataKey::Signature(proposal_id, signer.clone());
         e.storage()
-            .instance()
-            .get(&DataKey::Signature(proposal_id, signer))
-            .unwrap_or(false)
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| e.storage().instance().get(&key).unwrap_or(false))
     }
 
     /// Check if an address is a signer.
@@ -1017,11 +1135,15 @@ impl CredenceMultiSig {
         let mut count = 0_u32;
 
         for signer in signers.iter() {
-            let signed = e
+            let sig_key = DataKey::Signature(proposal_id, signer.clone());
+            let signed: bool = e
                 .storage()
-                .instance()
-                .get(&DataKey::Signature(proposal_id, signer.clone()))
-                .unwrap_or(false);
+                .persistent()
+                .get(&sig_key)
+                .unwrap_or_else(|| {
+                    // Legacy fallback.
+                    e.storage().instance().get(&sig_key).unwrap_or(false)
+                });
             if signed {
                 count = count
                     .checked_add(1)
@@ -1032,20 +1154,29 @@ impl CredenceMultiSig {
         count
     }
 
-    fn expire_proposal(e: &Env, proposal_id: u64) {
-        let mut proposal: Proposal = e
-            .storage()
-            .instance()
-            .get(&DataKey::Proposal(proposal_id))
-            .unwrap_or_else(|| panic_with_error!(e, ContractError::ProposalNotFound));
-
+    fn expire_proposal_inner(
+        e: &Env,
+        proposal_id: u64,
+        proposal_key: &DataKey,
+        mut proposal: Proposal,
+    ) {
         proposal.status = ProposalStatus::Expired;
-        e.storage()
-            .instance()
-            .set(&DataKey::Proposal(proposal_id), &proposal);
+        persistent_set(e, proposal_key, &proposal);
+        // Clear legacy instance slot.
+        if e.storage().instance().has(proposal_key) {
+            e.storage().instance().remove(proposal_key);
+        }
 
         e.events()
-            .publish((Symbol::new(&e, "proposal_expired"), proposal_id), ());
+            .publish((Symbol::new(e, "proposal_expired"), proposal_id), ());
+    }
+
+    fn expire_proposal(e: &Env, proposal_id: u64) {
+        let proposal_key = DataKey::Proposal(proposal_id);
+        let proposal: Proposal =
+            persistent_get_or_instance(e, &proposal_key)
+                .unwrap_or_else(|| panic_with_error!(e, ContractError::ProposalNotFound));
+        Self::expire_proposal_inner(e, proposal_id, &proposal_key, proposal);
     }
 
     pub fn pause(e: Env, caller: Address) -> Option<u64> {

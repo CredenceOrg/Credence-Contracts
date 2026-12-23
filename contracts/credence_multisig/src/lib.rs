@@ -50,5 +50,6 @@ mod test_multisig;
 mod test_pausable;
 #[cfg(test)]
 mod test_self_governance;
+mod test_persistent_storage;
 #[cfg(test)]
 mod test_signer_epoch_guard;

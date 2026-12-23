@@ -100,6 +100,11 @@ The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`), `timelock` 
 1. `propose_admin(new_admin)` (or `propose_admin(current_admin, new_admin)` in `credence_delegation`): Only the current admin can propose a replacement. Emits `admin_proposed`.
 2. `accept_admin()` (or `accept_admin(new_admin)` in `credence_delegation`): Only the pending admin address can authenticate and accept the handover. Sets `Admin = pending_admin`, clears `PendingAdmin`, and emits `admin_transferred`.
 3. `cancel_admin_proposal()` (or `cancel_admin_proposal(current_admin)` in `credence_delegation`): The current admin can cancel an active proposal at any time prior to acceptance. Clears `PendingAdmin` and emits `admin_proposal_cancelled`.
+The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`), `timelock` contract, and `fixed_duration_bond` contract all implement a two-step admin transfer:
+
+1. `propose_admin(new_admin)`: Only the current admin can propose a replacement. Emits `admin_proposed`.
+2. `accept_admin()`: Only the pending admin address can authenticate and accept the handover. Sets `Admin = pending_admin`, clears `PendingAdmin`, and emits `admin_transferred`.
+3. `cancel_admin_proposal()`: The current admin can cancel an active proposal at any time prior to acceptance. Clears `PendingAdmin` and emits `admin_proposal_cancelled`.
 4. `get_pending_admin()`: View returning `Option<Address>` (or `Option<PendingAdmin>` for timelock) with the current pending candidate.
 
 For backward compatibility, `fixed_duration_bond` also exposes `transfer_admin(new_admin)` and `Governable::set_admin(new_admin)`. Both now delegate to `propose_admin` — they create a proposal rather than transferring immediately. The new admin must still call `accept_admin` to finalise the handover.
