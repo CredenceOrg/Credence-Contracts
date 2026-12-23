@@ -22,9 +22,55 @@ The core object representing a permission grant.
 
 ### `AttestationStatus` (Enum)
 Used for checking the health of an attestation:
-* **`Active`**: Found and valid.
+* **`Active`**: Found and currently valid.
+* **`InGrace`**: Expired, but still within the revocation grace window. This is audit state only and does not restore authority.
+* **`Expired`**: Expired beyond the grace window.
 * **`Revoked`**: Found but manually cancelled.
 * **`NotFound`**: No record exists.
+
+### `DelegationStatus` (Enum)
+The lifecycle state returned by `get_delegation_summary`:
+* **`Active`**: `revoked == false` and `now < expires_at`.
+* **`InGrace`**: Expired but within `revocation_grace_period`. It does not make the delegation valid.
+* **`Expired`**: Expired outside the grace window.
+* **`Revoked`**: The owner has revoked the record.
+
+### `DelegationSummary`
+The aggregated, read-only view returned by `get_delegation_summary`.
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `is_valid` | `bool` | `true` only when not revoked and `now < expires_at`. |
+| `status` | `DelegationStatus` | Current lifecycle state. |
+| `time_to_expiry` | `u64` | Saturating seconds from the ledger timestamp to `expires_at`; `0` at or after expiry. |
+| `delegation_type` | `DelegationType` | Attestation or Management scope. |
+| `revoked_at` | `u64` | Ledger timestamp of revocation; `0` when not revoked. |
+| `scheme` | `u32` | Stored signature scheme metadata; the API currently reports Ed25519 (`0`) for legacy-compatible summaries. |
+
+### `DelegatedActionPayload`
+The domain-separated, off-chain signed payload accepted by delegated entrypoints.
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `domain` | `DomainTag` | `Delegate`, `RevokeDelegation`, or `RevokeAttestation`. |
+| `owner` | `Address` | Authority that signed the action. |
+| `target` | `Address` | Delegate or subject; must match the call argument. |
+| `contract_id` | `Address` | Must equal `e.current_contract_address()`. |
+| `nonce` | `u64` | Owner nonce captured from `get_nonce(owner)`. |
+| `scheme` | `u32` | `0` Ed25519, `1` Secp256r1, `2` MLDSA44. |
+| `ledger_number` | `u32` | Ledger sequence at signing time. |
+| `signature_domain` | `String` | Deployment-neutral domain label; must match `CredenceDelegation`. |
+
+The payload is fresh only when `ledger_number` is not ahead of the current ledger and
+`current_sequence - ledger_number <= MAX_PAYLOAD_AGE_LEDGERS` (`200` ledgers).
+
+### `PauseProposalView`
+The aggregated read-only view returned by `get_pause_proposal_state`.
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `proposal_id` | `u64` | Proposal identifier queried. |
+| `action` | `u32` | `1` for Pause, `2` for Unpause, `0` for no live payload. |
+| `approvals` | `u32` | Distinct approval count. |
+| `approved_by` | `Vec<Address>` | Approvers found among the caller-supplied candidate `signers`. |
+| `executed` | `bool` | Whether the view detects that the proposal was executed. |
 
 ---
 
@@ -155,3 +201,468 @@ data   : (old_grace: u64, new_grace: u64)
 ```
 
 Indexers should subscribe to this event to track when the grace window changes.
+
+---
+
+# Complete Entrypoint Reference
+
+The sections below cover every `pub fn` in the `CredenceDelegation` contract implementation.
+**Pause gating** means whether normal mutating operations are rejected by
+`ContractPaused` (`106`). Read-only functions remain usable unless explicitly noted.
+
+### `version`
+
+**Signature**
+```rust
+pub fn version(e: Env) -> String
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None.
+- **Events:** None.
+
+### `initialize`
+
+**Signature**
+```rust
+pub fn initialize(e: Env, admin: Address)
+```
+
+- **Authorization:** Callable once; no existing admin authorization is required before initialization.
+- **Pause gating:** None. Initializes pause state as unpaused.
+- **Errors:** `AlreadyInitialized` (`2`) if an admin is already stored.
+- **Events:** None.
+
+### `delegate`
+
+**Signature**
+```rust
+pub fn delegate(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+    expires_at: u64,
+    nonce: u64,
+) -> Delegation
+```
+
+- **Authorization:** `owner.require_auth()`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `ExpiryInPast` (`500`), `DelegationExpiryTooLong` (`503`), `InvalidNonce` (`208`), `StorageCapReached` (`224`), `Overflow` (`700`).
+- **Events:** `delegation_created` with the stored `Delegation`.
+
+### `revoke_delegation`
+
+**Signature**
+```rust
+pub fn revoke_delegation(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+    nonce: u64,
+)
+```
+
+- **Authorization:** `owner.require_auth()`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `InvalidNonce` (`208`), `DelegationNotFound` (`501`), `AlreadyRevoked` (`502`), `RevocationGraceExpired` (`508`).
+- **Events:** `delegation_revoked` with the updated `Delegation`.
+
+### `revoke_attestation`
+
+**Signature**
+```rust
+pub fn revoke_attestation(e: Env, attester: Address, subject: Address, nonce: u64)
+```
+
+- **Authorization:** `attester.require_auth()`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `InvalidNonce` (`208`), `DelegationNotFound` (`501`), `AlreadyRevoked` (`502`), `RevocationGraceExpired` (`508`).
+- **Events:** `delegation_revoked` with the updated attestation `Delegation`.
+
+### `execute_delegated_delegate`
+
+**Signature**
+```rust
+pub fn execute_delegated_delegate(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+    expires_at: u64,
+    payload: DelegatedActionPayload,
+) -> Delegation
+```
+
+- **Authorization:** `owner.require_auth()` plus a payload whose domain is `Delegate`, owner is `owner`, target is `delegate`, and contract ID/signature domain are valid.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `DomainMismatch` (`225`), `OwnerMismatch` (`219`), `TargetMismatch` (`220`), `ContractIdMismatch` (`221`), `TimestampInFuture` (`118`), `PayloadTooOld` (`510`), `UnknownScheme` (`504`), `VerifierNotRegistered` (`506`), `VerificationFailed` (`507`), `ExpiryInPast` (`500`), `DelegationExpiryTooLong` (`503`), `InvalidNonce` (`208`), `StorageCapReached` (`224`), `Overflow` (`700`).
+- **Events:** `delegation_created` with the stored `Delegation`.
+
+### `execute_delegated_revoke`
+
+**Signature**
+```rust
+pub fn execute_delegated_revoke(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+    payload: DelegatedActionPayload,
+)
+```
+
+- **Authorization:** `owner.require_auth()` plus a payload whose domain is `RevokeDelegation`, owner is `owner`, target is `delegate`, and contract ID/signature domain are valid.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `DomainMismatch` (`225`), `OwnerMismatch` (`219`), `TargetMismatch` (`220`), `ContractIdMismatch` (`221`), `TimestampInFuture` (`118`), `PayloadTooOld` (`510`), `UnknownScheme` (`504`), `VerifierNotRegistered` (`506`), `VerificationFailed` (`507`), `InvalidNonce` (`208`), `DelegationNotFound` (`501`), `AlreadyRevoked` (`502`), `RevocationGraceExpired` (`508`).
+- **Events:** `delegation_revoked` with the updated `Delegation`.
+
+### `execute_delegated_revoke_attest`
+
+**Signature**
+```rust
+pub fn execute_delegated_revoke_attest(
+    e: Env,
+    attester: Address,
+    subject: Address,
+    payload: DelegatedActionPayload,
+)
+```
+
+- **Authorization:** `attester.require_auth()` plus a payload whose domain is `RevokeAttestation`, owner is `attester`, target is `subject`, and contract ID/signature domain are valid.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `DomainMismatch` (`225`), `OwnerMismatch` (`219`), `TargetMismatch` (`220`), `ContractIdMismatch` (`221`), `TimestampInFuture` (`118`), `PayloadTooOld` (`510`), `UnknownScheme` (`504`), `VerifierNotRegistered` (`506`), `VerificationFailed` (`507`), `InvalidNonce` (`208`), `DelegationNotFound` (`501`), `AlreadyRevoked` (`502`), `RevocationGraceExpired` (`508`).
+- **Events:** `delegation_revoked` with the updated attestation `Delegation`.
+
+### `get_delegation_summary`
+
+**Signature**
+```rust
+pub fn get_delegation_summary(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+) -> DelegationSummary
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** `DelegationNotFound` (`501`) if no record exists.
+- **Events:** None.
+
+### `get_delegation_count`
+
+**Signature**
+```rust
+pub fn get_delegation_count(e: Env, owner: Address) -> u32
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None.
+- **Events:** None.
+
+### `get_delegations_by_owner`
+
+**Signature**
+```rust
+pub fn get_delegations_by_owner(
+    e: Env,
+    owner: Address,
+    start: u32,
+    limit: u32,
+) -> Vec<DelegationSummaryEntry>
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** `CursorOutOfRange` (`226`) when `start >= get_delegation_count(owner)`. `limit == 0` returns an empty vector.
+- **Events:** None.
+
+### `cleanup_expired`
+
+**Signature**
+```rust
+pub fn cleanup_expired(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+)
+```
+
+- **Authorization:** None; permissionless.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `DelegationNotFound` (`501`), `DelegationNotExpired` (`509`) unless `now >= expires_at`.
+- **Events:** `delegation_cleaned` with topics `(delegation_cleaned, owner, delegate)` and data `delegation_type`.
+
+### `get_delegation`
+
+**Signature**
+```rust
+pub fn get_delegation(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+) -> Delegation
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** `DelegationNotFound` (`501`) if no record exists.
+- **Events:** None.
+
+### `is_valid_delegate`
+
+**Signature**
+```rust
+pub fn is_valid_delegate(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+) -> bool
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None; a missing record returns `false`.
+- **Events:** None.
+
+### `check_delegation_active`
+
+**Signature**
+```rust
+pub fn check_delegation_active(
+    e: Env,
+    owner: Address,
+    delegate: Address,
+    delegation_type: DelegationType,
+)
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** `DelegationNotFound` (`501`) for a missing record; `DelegationInactive` (`511`) if revoked or expired.
+- **Events:** None.
+
+### `get_attestation_status`
+
+**Signature**
+```rust
+pub fn get_attestation_status(
+    e: Env,
+    attester: Address,
+    subject: Address,
+) -> AttestationStatus
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None; missing data returns `AttestationStatus::NotFound`.
+- **Events:** None.
+
+### `set_revocation_grace_period`
+
+**Signature**
+```rust
+pub fn set_revocation_grace_period(e: Env, admin: Address, grace_seconds: u64)
+```
+
+- **Authorization:** `admin.require_auth()` and the stored admin must match `admin`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `NotAdmin` (`100`), `ParameterOutOfBounds` (`516`) if `grace_seconds > MAX_REVOCATION_GRACE_PERIOD`.
+- **Events:** `grace_period_set` with topics `(grace_period_set, admin)` and data `(old_grace, new_grace)`.
+
+### `get_revocation_grace_period`
+
+**Signature**
+```rust
+pub fn get_revocation_grace_period(e: Env) -> u64
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None.
+- **Events:** None.
+
+### `get_nonce`
+
+**Signature**
+```rust
+pub fn get_nonce(e: Env, identity: Address) -> u64
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None. The default missing nonce is `0`.
+- **Events:** None.
+
+### `invalidate_nonce_range`
+
+**Signature**
+```rust
+pub fn invalidate_nonce_range(e: Env, identity: Address, new_nonce: u64)
+```
+
+- **Authorization:** `identity.require_auth()`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `InvalidNonce` (`208`) if `new_nonce <= current_nonce` or the requested span exceeds `MAX_NONCE_INVALIDATION_SPAN` (`10,000`); `Underflow` (`701`) is also used if checked subtraction fails.
+- **Events:** `nonce_invalidated` with topics `(nonce_invalidated, identity)` and data `(from_nonce, to_nonce)`.
+
+### `register_verifier`
+
+**Signature**
+```rust
+pub fn register_verifier(e: Env, admin: Address, scheme: u32, verifier_id: Address)
+```
+
+- **Authorization:** `admin.require_auth()` and `admin` must equal the stored admin.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `NotInitialized` (`1`), `NotAdmin` (`100`), `UnknownScheme` (`504`) for an unrecognized scheme.
+- **Events:** `verifier_registered` with topics `(verifier_registered, scheme)` and data `verifier_id`, plus the typed `"verifier","registered"` event with `{scheme, verifier_id, admin}`.
+
+### `get_verifier`
+
+**Signature**
+```rust
+pub fn get_verifier(e: Env, scheme: u32) -> Option<Address>
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None; unknown or unregistered schemes return `None`.
+- **Events:** None.
+
+### `pause`
+
+**Signature**
+```rust
+pub fn pause(e: Env, caller: Address) -> Option<u64>
+```
+
+- **Authorization:** If the pause threshold is `0`, the stored admin must call and authenticate. If threshold-based multisig is configured, `caller` must be a registered pause signer.
+- **Pause gating:** Direct admin pause is allowed when unpaused; threshold-based `pause` also starts or approves a proposal.
+- **Errors:** `NotAdmin` (`100`), `NotSigner` (`104`), `InvalidPauseAction` (`107`) for an invalid stored action, `Overflow` (`700`) where approval counts overflow.
+- **Events:** When threshold is `0`, `paused` with data `(None, caller_string)`. In multisig mode, `pause_proposed` for a new proposal and later `pause_approved` when the caller records approval.
+
+### `unpause`
+
+**Signature**
+```rust
+pub fn unpause(e: Env, caller: Address) -> Option<u64>
+```
+
+- **Authorization:** With threshold `0`, the stored admin must call and authenticate. With threshold-based multisig, the admin may always unpause directly; otherwise `caller` must be a registered pause signer.
+- **Pause gating:** This entrypoint is the administrative recovery path used to leave the paused state.
+- **Errors:** `NotInitialized` (`1`), `NotAdmin` (`100`), `NotSigner` (`104`), `InvalidPauseAction` (`107`), `Overflow` (`700`).
+- **Events:** `unpaused` with proposal ID data; threshold-based proposal creation may also emit `pause_proposed`, and approval records emit `pause_approved`.
+
+### `is_paused`
+
+**Signature**
+```rust
+pub fn is_paused(e: Env) -> bool
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None.
+- **Events:** None.
+
+### `set_pause_signer`
+
+**Signature**
+```rust
+pub fn set_pause_signer(e: Env, admin: Address, signer: Address, enabled: bool)
+```
+
+- **Authorization:** `admin.require_auth()` and the stored admin must match `admin`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `ContractPaused` (`106`), `NotAdmin` (`100`).
+- **Events:** `pause_signer_set` with topics `(pause_signer_set, signer)` and data `enabled`.
+
+### `set_pause_threshold`
+
+**Signature**
+```rust
+pub fn set_pause_threshold(e: Env, admin: Address, threshold: u32)
+```
+
+- **Authorization:** `admin.require_auth()` and the stored admin must match `admin`.
+- **Pause gating:** Rejected with `ContractPaused` (`106`) while paused.
+- **Errors:** `ContractPaused` (`106`), `NotAdmin` (`100`), `ThresholdExceedsSigners` (`601`) if threshold exceeds the signer count, `InvalidPauseAction` (`107`) if threshold is `0` while signers exist.
+- **Events:** `pause_threshold_set` with data `threshold`.
+
+### `approve_pause_proposal`
+
+**Signature**
+```rust
+pub fn approve_pause_proposal(e: Env, signer: Address, proposal_id: u64)
+```
+
+- **Authorization:** `signer.require_auth()` and signer must be registered.
+- **Pause gating:** None; approval remains available while paused.
+- **Errors:** `NotSigner` (`104`), `ProposalNotFound` (`603`), `InvalidPauseAction` (`107`), `StaleEpoch` (`513`), `Overflow` (`700`) if the approval count overflows.
+- **Events:** `pause_approved` with topics `(pause_approved, proposal_id)` and data `signer`.
+
+### `execute_pause_proposal`
+
+**Signature**
+```rust
+pub fn execute_pause_proposal(e: Env, proposal_id: u64)
+```
+
+- **Authorization:** No direct signer authorization is required at execution; the stored approval threshold must already have been reached.
+- **Pause gating:** None; required to execute unpause proposals while paused.
+- **Errors:** `ProposalNotFound` (`603`), `InvalidPauseAction` (`107`), `StaleEpoch` (`513`), `InsufficientApprovals` (`605`).
+- **Events:** `paused` for a Pause proposal or `unpaused` for an Unpause proposal; proposal payload and approval-count entries are cleared.
+
+### `get_pause_proposal_state`
+
+**Signature**
+```rust
+pub fn get_pause_proposal_state(
+    e: Env,
+    proposal_id: u64,
+    signers: Vec<Address>,
+) -> PauseProposalView
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** None.
+- **Events:** None.
+
+### `get_proposal_by_legacy_id`
+
+**Signature**
+```rust
+pub fn get_proposal_by_legacy_id(e: Env, legacy_id: u64) -> u32
+```
+
+- **Authorization:** None.
+- **Pause gating:** None.
+- **Errors:** `ProposalNotFound` (`603`) if no proposal exists under the legacy ID.
+- **Events:** None.
+
+---
+
+# Delegated Relayer Flow
+
+1. Query `get_nonce(owner)` immediately before constructing the payload.
+2. Set `domain` to the exact operation domain: `Delegate`, `RevokeDelegation`, or `RevokeAttestation`.
+3. Set `owner` to the signer, `target` to the delegate or subject, and `contract_id` to this contract's address.
+4. Set `scheme` to a supported scheme and `ledger_number` to the current ledger sequence, not a wall-clock timestamp.
+5. Construct the canonical signed payload and signature using the relayer/off-chain signing implementation.
+6. Submit through the matching delegated entrypoint. The contract verifies payload binding and staleness before consuming `payload.nonce`.
+7. If the payload is stale or rejected by its nonce, re-query `get_nonce(owner)` and re-sign when appropriate. Never reuse a consumed nonce.
+
+`MAX_PAYLOAD_AGE_LEDGERS` is `200`; at a 5-second Stellar ledger close target this is approximately 17 minutes. The nonce is per owner and shared across direct and relayed operations.
+
+For replay, nonce, and recovery details, see [Nonce Model](nonce-model.md). For expected revoke replay semantics, see [Delegation Failure Modes](delegation-failure-modes.md). For integration workflows, see [Delegation Handbook](DELEGATION_HANDBOOK.md).
