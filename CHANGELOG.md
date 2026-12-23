@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Checked business-day arithmetic** (`credence_math`): Added `Timestamp::checked_add_business_days(t, n)` that returns `ContractError::Overflow` instead of trapping on overflow; deprecated `Timestamp::add_business_days` now delegates to it. Removed the duplicate `SECONDS_PER_DAY` constant in `timestamp.rs` in favor of `time::SECONDS_PER_DAY` (closes #1892).
+
 - **`fixed_duration_bond` treasury routing** (`fixed_duration_bond`): `collect_fees` now pays the address stored in `FeeConfig.treasury` instead of an arbitrary caller-supplied `recipient`; passing an arbitrary address is no longer possible. Returns `TreasuryNotConfigured` (223) when no fee config exists. `FixedBond` gains a `penalty_treasury: Option<Address>` field snapshotted at creation so `withdraw_early` always routes the penalty to the treasury that was configured when the bond was made — a later `set_penalty_config` call cannot reroute an existing bond's penalty. The `bond_early_exit` event data now includes the resolved treasury address; `fees_collected` event data now carries the fee treasury instead of a recipient. `fixed_duration_bond` added to `scripts/ci-gated-packages.txt`. (Closes #treasury-routing.)
 
 ### Changed
