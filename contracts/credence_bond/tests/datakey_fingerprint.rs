@@ -16,7 +16,7 @@
 //! the variant *tag and shape*, not the runtime data stored under it.
 
 use credence_bond::liquidation_scanner::ScanKey;
-use credence_bond::{DataKey, UpgradeKey};
+use credence_bond::{DataKey, GovernanceKey, UpgradeKey};
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::{FromXdr, ToXdr};
 use soroban_sdk::{Address, Bytes, Env};
@@ -74,29 +74,7 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
         ("Evidence", fp(DataKey::Evidence(0))),
         ("ProposalEvidence", fp(DataKey::ProposalEvidence(0))),
         ("HashExists", fp(DataKey::HashExists(soroban_sdk::String::from_str(env, "test")))),
-        ("GovernanceProposal", fp(DataKey::GovernanceProposal(0))),
-        (
-            "GovernanceVote",
-            fp(DataKey::GovernanceVote(0, a.clone())),
-        ),
-        ("GovernanceGovernors", fp(DataKey::GovernanceGovernors)),
-        ("GovernanceQuorumBps", fp(DataKey::GovernanceQuorumBps)),
-        (
-            "GovernanceMinGovernors",
-            fp(DataKey::GovernanceMinGovernors),
-        ),
-        (
-            "GovernanceDelegate",
-            fp(DataKey::GovernanceDelegate(a.clone())),
-        ),
-        (
-            "GovernanceNextProposalId",
-            fp(DataKey::GovernanceNextProposalId),
-        ),
-        (
-            "GovernanceRequiredForSlash",
-            fp(DataKey::GovernanceRequiredForSlash),
-        ),
+        ("Governance", fp(DataKey::Governance(GovernanceKey::Governors))),
     ]
 }
 
