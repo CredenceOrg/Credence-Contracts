@@ -20,7 +20,7 @@ name = "test_bond_pausable"
 path = "tests/test_bond_pausable.rs"
 
 [[test]]
-name = "datakey_fingerprint_dup"
+name = "datakey_fingerprint"
 path = "tests/datakey_fingerprint.rs"
 
 [[test]]
@@ -85,10 +85,6 @@ name = "test_bond_amount_normalization"
 path = "tests/test_bond_amount_normalization.rs"
 
 # Storage key fingerprint snapshot test (issue #713).
-[[test]]
-name = "datakey_fingerprint"
-path = "tests/datakey_fingerprint.rs"
-
 [dependencies]
 credence_errors = { path = "../credence_errors" }
 credence_math = { path = "../credence_math" }

@@ -118,6 +118,8 @@ pub enum DataKey {
     FlashLoanFeeBps,
     /// Pending admin address proposed via `propose_admin`. Cleared on accept or cancel.
     PendingAdmin,
+    /// True if a withdrawal proposal has been cancelled.
+    ProposalCancelled(u64),
 }
 
 #[contract]
@@ -651,6 +653,14 @@ impl CredenceTreasury {
         if proposal.executed {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
         }
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
         if credence_errors::is_expired(&e, proposal.expires_at) {
             e.events().publish(
                 (Symbol::new(&e, "treasury_proposal_expired"), proposal_id),
@@ -683,6 +693,100 @@ impl CredenceTreasury {
         e.events().publish(
             (Symbol::new(&e, "treasury_withdrawal_approved"), proposal_id),
             (approver,),
+        );
+    }
+
+    /// Revoke the caller's approval of a withdrawal proposal. Only signers can
+    /// revoke their own approval.
+    ///
+    /// Fails with `AlreadyRevoked` if the caller has not approved the proposal.
+    pub fn revoke_approval(e: Env, signer: Address, proposal_id: u64) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        signer.require_auth();
+        let is_signer = e
+            .storage()
+            .instance()
+            .get(&DataKey::Signer(signer.clone()))
+            .unwrap_or(false);
+        if !is_signer {
+            panic_with_error!(&e, ContractError::NotSigner);
+        }
+        let proposal: WithdrawalProposal = e
+            .storage()
+            .instance()
+            .get(&DataKey::Proposal(proposal_id))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        if proposal.executed {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled || credence_errors::is_expired(&e, proposal.expires_at) {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
+        let has_approval: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::Approval(proposal_id, signer.clone()))
+            .unwrap_or(false);
+        if !has_approval {
+            panic_with_error!(&e, ContractError::AlreadyRevoked);
+        }
+        e.storage()
+            .instance()
+            .remove(&DataKey::Approval(proposal_id, signer.clone()));
+        let count: u32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::ApprovalCount(proposal_id))
+            .unwrap_or(0);
+        let new_count = count
+            .checked_sub(1)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::Underflow));
+        e.storage()
+            .instance()
+            .set(&DataKey::ApprovalCount(proposal_id), &new_count);
+        e.events().publish(
+            (Symbol::new(&e, "treasury_approval_revoked"), proposal_id),
+            (signer,),
+        );
+    }
+
+    /// Cancel a withdrawal proposal. The proposer or admin may cancel it.
+    pub fn cancel_withdrawal(e: Env, caller: Address, proposal_id: u64) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let proposal: WithdrawalProposal = e
+            .storage()
+            .instance()
+            .get(&DataKey::Proposal(proposal_id))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        let admin = Self::get_admin(e.clone());
+        if caller != proposal.proposer && caller != admin {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+        caller.require_auth();
+        if proposal.executed {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
+        e.storage()
+            .instance()
+            .set(&DataKey::ProposalCancelled(proposal_id), &true);
+        e.events().publish(
+            (Symbol::new(&e, "treasury_withdrawal_cancelled"), proposal_id),
+            (caller,),
         );
     }
 
@@ -720,6 +824,14 @@ impl CredenceTreasury {
             .instance()
             .get(&DataKey::Proposal(proposal_id))
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
         if credence_errors::is_expired(&e, proposal.expires_at) {
             e.events().publish(
                 (Symbol::new(&e, "treasury_proposal_expired"), proposal_id),
