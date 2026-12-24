@@ -1496,3 +1496,12 @@ mod test_budget_helper;
 
 #[cfg(test)]
 mod test_budget_ceilings;
+
+#[cfg(test)]
+mod test_verifier;
+
+#[cfg(test)]
+mod test_lease_signature;
+
+#[cfg(test)]
+mod test_verify_delegation_active;
