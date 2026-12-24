@@ -60,6 +60,8 @@ Valid state transitions:
 | `ArbitrationDisputeNotFound` | 8 | Arbitration dispute does not exist in the given contract. |
 | `ArbitrationCreatorMismatch` | 9 | Dispute creator is not the arbitration dispute's creator. |
 | `ArbitrationAlreadyBound` | 10 | The `(arbitration_contract, arbitration_dispute_id)` pair is already bound. |
+| `IdOverflow` | 11 | The dispute ID counter would overflow past `u64::MAX`. |
+| `IdCollision` | 12 | The next dispute ID already has a dispute stored under it. |
 
 Pause administration errors use the shared `credence_errors::ContractError`
 catalogue, including `AlreadyInitialized`, `NotInitialized`, `NotAdmin`,
@@ -203,4 +205,6 @@ the original behaviour exactly: its plain address resolver resolves it as before
 | `ArbitrationDisputeNotFound`| 8    | Arbitration dispute does not exist in the given contract.          |
 | `ArbitrationCreatorMismatch`| 9    | Dispute creator is not the arbitration dispute's creator.          |
 | `ArbitrationAlreadyBound`   | 10   | The `(arbitration_contract, arbitration_dispute_id)` pair is bound. |
+| `IdOverflow` | 11 | The dispute ID counter would overflow past `u64::MAX`. |
+| `IdCollision` | 12 | The next dispute ID already has a dispute stored under it. |
 
