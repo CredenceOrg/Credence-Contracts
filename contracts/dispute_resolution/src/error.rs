@@ -22,5 +22,7 @@ pub enum DisputeError {
     /// The `(arbitration_contract, arbitration_dispute_id)` pair is already
     /// bound to another dispute.
     ArbitrationAlreadyBound = 10,
+    /// Pagination cursor is greater than or equal to the indexed dispute count.
+    CursorOutOfRange = 11,
 }
 
