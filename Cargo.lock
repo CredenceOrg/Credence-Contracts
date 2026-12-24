@@ -310,6 +310,7 @@ name = "bounty-escrow"
 version = "0.1.0"
 dependencies = [
  "credence_errors",
+ "interfaces",
  "soroban-sdk",
 ]
 

@@ -205,7 +205,7 @@ Per-identity data is persistent so the instance entry stays constant-size; `remo
 
 **Responsibility:** Canonical dispute status machine with weighted arbitrator voting. Enforces `Open → Voting → Resolving → Resolved / Cancelled` transitions.
 
-**State (instance storage):**
+**State (instance storage unless noted):**
 
 | Key | Type | Description |
 |---|---|---|
@@ -213,8 +213,13 @@ Per-identity data is persistent so the instance entry stays constant-size; `remo
 | `Arbitrator(addr)` | `i128` | Arbitrator voting weight |
 | `Dispute(u64)` | `Dispute` | Dispute record by ID |
 | `DisputeCounter` | `u64` | Auto-incrementing dispute ID |
-| `DisputeVotes(u64)` | `Map<u32, i128>` | Outcome → total weight |
-| `VoterCasted(u64, addr)` | `bool` | Double-vote prevention |
+| `DisputeVotes(u64)` | `Map<u32, i128>` | Outcome → total weight (persistent) |
+| `VoterCasted(u64, addr)` | `bool` | Double-vote prevention (persistent) |
+| `VoterCounter(u64)` / `DisputeVoters(u64)` | `u32` / `Vec<Address>` | Quorum voter count and voter list (persistent) |
+| `RoundOneVoter(u64, addr)` | `bool` | Appeal-round voter exclusion (persistent) |
+| `ActiveDispute(addr)` | `u64` | One-active-dispute-per-creator guard (persistent) |
+
+Vote-scoped keys live in persistent storage so the instance entry — loaded on every invocation — stays flat as votes accumulate; reads fall back to legacy instance-stored copies for pre-migration disputes.
 
 **Events emitted:**
 

@@ -12,36 +12,36 @@
       "write_bytes": 608
     },
     "create_dispute": {
-      "cpu_insns": 239088,
-      "mem_bytes": 34589,
+      "cpu_insns": 256071,
+      "mem_bytes": 38423,
       "read_entries": 2,
-      "write_entries": 5,
+      "write_entries": 6,
       "read_bytes": 588,
-      "write_bytes": 1580
+      "write_bytes": 1636
     },
     "vote": {
-      "cpu_insns": 250620,
-      "mem_bytes": 36866,
+      "cpu_insns": 321724,
+      "mem_bytes": 54268,
       "read_entries": 3,
-      "write_entries": 2,
-      "read_bytes": 1264,
-      "write_bytes": 1428
+      "write_entries": 6,
+      "read_bytes": 1176,
+      "write_bytes": 1564
     },
     "resolve_dispute": {
-      "cpu_insns": 293922,
-      "mem_bytes": 46922,
-      "read_entries": 1,
-      "write_entries": 1,
-      "read_bytes": 1408,
-      "write_bytes": 1324
-    },
-    "cancel_dispute": {
-      "cpu_insns": 209480,
-      "mem_bytes": 35997,
+      "cpu_insns": 241254,
+      "mem_bytes": 37983,
       "read_entries": 2,
       "write_entries": 2,
-      "read_bytes": 1080,
-      "write_bytes": 1136
+      "read_bytes": 1276,
+      "write_bytes": 996
+    },
+    "cancel_dispute": {
+      "cpu_insns": 256756,
+      "mem_bytes": 43100,
+      "read_entries": 2,
+      "write_entries": 5,
+      "read_bytes": 992,
+      "write_bytes": 1048
     },
     "get_arbitrators_page": {
       "cpu_insns": 101409,
