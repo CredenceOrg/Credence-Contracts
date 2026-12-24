@@ -54,6 +54,7 @@ error code instead of an opaque transaction failure.
 | 106 | `ContractPaused` | ✓ | Contract is paused; state-mutating operations disallowed |
 | 107 | `InvalidPauseAction` | ✓ | Pause action value is invalid |
 | 108 | `InsufficientSignatures` | ✓ | Not enough approvals to execute proposal |
+| 109 | `ZeroBytes32` | ✓ | Input `BytesN<32>` argument is all-zero |
 | 110 | `InvalidAdminAddress` | ✓ | Proposed admin is the zero/identity address |
 | 111 | `AdminUnchanged` | ✓ | Proposed admin is the same as the current admin |
 | 112 | `TimelockNotReady` | ✓ | Timelock delay has not yet elapsed |
@@ -72,7 +73,6 @@ error code instead of an opaque transaction failure.
 | 125 | `MaxPauseSignersExceeded` | ✓ | Adding a pause signer would exceed the configured cap |
 | 126 | `LeaseSignerMismatch` | ✓ | Caller is not the signer bound to the lease |
 | 127 | `RoleRequired` | ✓ | Caller does not hold the role required for the action |
-| 127 | `ZeroBytes32` | ✓ | Input `BytesN<32>` argument is all-zero |
 | 128 | `OperationExpired` | ✓ | Queued timelock operation is past its configured execution grace period |
 | 129 | `UpgradeAuthorizationNotFound` | ✓ | No upgrade authorization exists for the address |
 | 130 | `UpgradeSelfRoleNotAllowed` | ✓ | Upgrade admin cannot grant themselves an equal or higher role |
@@ -122,17 +122,21 @@ error code instead of an opaque transaction failure.
 | 232 | `DuplicateIdempotencyKey` | ✓ | Idempotency key has already been used for this operation |
 | 233 | `InvariantViolation` | ✗ | Post-write self-check detected bond/attestation accounting drift |
 | 234 | `InvalidCurrency` | ✓ | Empty or whitespace-only currency symbol |
-| 235 | `SnapshotGenerationMismatch` | ✗ | Snapshot generation does not match the current epoch |
+| 235 | `SnapshotGenerationMismatch` | ✓ | Snapshot generation does not match the current epoch |
 | 236 | `CooldownRequestAlreadyPending` | ✓ | A cooldown request is already pending |
 | 237 | `CooldownRequestNotFound` | ✓ | No cooldown request exists for this bond |
 | 238 | `CooldownPeriodNotElapsed` | ✓ | The cooldown period has not elapsed yet |
 | 239 | `BytesTooLarge` | ✓ | Caller-supplied `Bytes` input exceeds the accepted length |
+| 240 | `NegativeAmount` | ✓ | Token amount must be non-negative |
+| 241 | `InsufficientTokenAllowance` | ✓ | Token allowance is smaller than the requested transfer amount |
+| 242 | `UnsupportedStellarNetwork` | ✓ | The configured Stellar network label is not supported |
 | 243 | `NoPendingClaims` | ✓ | User has no pending claims to process |
 | 244 | `NoValidClaimsToProcess` | ✓ | No pending claims match the processing request |
 | 245 | `UpgradeProposalNotApproved` | ✓ | Upgrade proposal has not been approved |
 | 246 | `UpgradeImplementationMismatch` | ✓ | Implementation does not match the upgrade proposal |
 | 247 | `ImplementationNotSet` | ✗ | No implementation address has been set |
 | 248 | `SameImplementation` | ✓ | New implementation is the same as the current implementation |
+| 249 | `InvalidTokenAmount` | ✓ | Token helper rejected a negative token amount |
 | 250 | `ClaimAlreadyProcessed` | ✗ | Claim has already been processed and cannot be paid again |
 | 251 | `ClaimExpired` | ✗ | Claim's expiry time has passed |
 | 252 | `ClaimNotFound` | ✓ | No pending claim exists for the given user and claim ID |
@@ -151,8 +155,18 @@ error code instead of an opaque transaction failure.
 | 265 | `UpgradeProposalNotPending` | ✗ | Upgrade proposal is not pending |
 | 266 | `UpgradeProposalAlreadyApproved` | ✗ | Approver has already approved this upgrade proposal |
 | 267 | `ParameterOutOfBounds` | ✓ | Protocol parameter value is outside its allowed `[min, max]` bounds |
+| 268 | `TokenTransferFailed` | ✓ | Token transfer failed |
+| 269 | `TokenApproveFailed` | ✓ | Token approval failed |
+| 270 | `WithdrawalNotRequested` | ✓ | A rolling-bond withdrawal has not been requested |
+| 271 | `BondNotEligibleForLiquidation` | ✓ | Bond is not fully slashed or expired without renewal |
+| 272 | `SelfTransferNotAllowed` | ✓ | A contract cannot transfer tokens to itself |
 | 273 | `NoFeesToCollect` | ✓ | No fees available to collect from the contract |
 | 274 | `LockupAlreadyElapsed` | ✓ | Lock period has already elapsed; use normal withdraw instead of early exit |
+| 275 | `InvalidEmergencyFeeBps` | ✓ | Emergency fee basis points must be between 0 and 10,000 |
+| 276 | `EmergencyConfigNotSet` | ✓ | Emergency configuration has not been set |
+| 277 | `EmergencyRecordNotFound` | ✓ | No emergency withdrawal record exists for the given id |
+| 278 | `EmergencyTransitionNotFound` | ✓ | No emergency mode transition record exists for the given id |
+| 279 | `DrainRecordNotFound` | ✓ | No emergency drain record exists for the given id |
 
 ### Attestation (300–399)
 
@@ -163,6 +177,9 @@ error code instead of an opaque transaction failure.
 | 302 | `AttestationAlreadyRevoked` | ✓ | Attestation has already been revoked |
 | 303 | `InvalidAttestationWeight` | ✓ | Attestation weight must be positive |
 | 304 | `AttestationWeightExceedsMax` | ✓ | Attestation weight exceeds the configured maximum |
+| 305 | `AttestationDataTooLarge` | ✓ | Caller-supplied attestation data exceeds the maximum accepted length |
+| 306 | `AttestationMultiplierExceedsMax` | ✓ | Configured attestation weight multiplier exceeds the maximum basis points |
+| 307 | `AttestationMaxWeightExceedsMax` | ✓ | Configured maximum attestation weight exceeds the protocol maximum |
 
 ### Registry (400–499)
 

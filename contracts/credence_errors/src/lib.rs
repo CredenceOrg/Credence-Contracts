@@ -600,21 +600,18 @@ pub enum ContractError {
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     InvalidFeeBps = 253,
-    InvalidFeeBps = 240,
 
     /// No slash record was found for the given identity and index.
     /// Replaces: panic!("slash record not found")
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     SlashRecordNotFound = 254,
-    SlashRecordNotFound = 241,
 
     /// Slash is blocked because collateral was increased in the current ledger.
     /// Replaces: panic!("{}", SLASH_BLOCKED_REASON)
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     SameLedgerSlashBlocked = 255,
-    SameLedgerSlashBlocked = 242,
 
     /// Cooldown execution is blocked because collateral was increased in the current ledger.
     /// Replaces: panic!("{}", COOLDOWN_BLOCKED_REASON)
@@ -774,7 +771,6 @@ pub enum ContractError {
     /// Contracts: bond
     /// Wire-stable: do not renumber this error code.
     DrainRecordNotFound = 279,
-    SameLedgerCooldownBlocked = 243,
 
     // --- Attestation (300-399) ---
     /// An attestation already exists from this attester for this bond.
@@ -980,70 +976,6 @@ pub enum ContractError {
     /// Contracts: multisig
     /// Wire-stable: do not renumber this error code.
     StaleSignerEpoch = 515,
-
-    /// A numeric parameter (e.g. a time window, limit, or cap) is outside
-    /// the allowed range for this contract.
-    /// Contracts: delegation
-    /// Wire-stable: do not renumber this error code.
-    ParameterOutOfBounds = 516,
-
-    // --- Shared Bond/Delegation payload mismatch errors (218-221) ---
-    // Wire-stable: codes documented in the note above; kept distinct from the
-    // delegation scheme/verifier errors (504-507).
-    DomainMismatch = 225,
-    OwnerMismatch = 219,
-    TargetMismatch = 220,
-    ContractIdMismatch = 221,
-
-    /// A signed payload's deadline has passed.
-    /// Replaces: panic!("signature expired")
-    /// Contracts: bond, delegation, timelock
-    /// Wire-stable: do not renumber this error code.
-    SignatureExpired = 222,
-
-    // --- Admin Transfer (115-119) ---
-    /// No pending admin transfer exists.
-    NoPendingAdmin = 115,
-
-    /// Proposed admin is the zero/identity address.
-    InvalidAdminAddress = 110,
-
-    /// Proposed admin is the same as the current admin.
-    AdminUnchanged = 111,
-
-    /// Timelock delay has not yet elapsed.
-    TimelockNotReady = 112,
-
-    /// Emergency drain is not permitted: contract must be paused and timelock window must have elapsed.
-    /// Contracts: bond
-    /// Wire-stable: do not renumber this error code.
-    EmergencyDrainNotPermitted = 117,
-
-    /// Supplied timestamp or ledger number is ahead of the current ledger.
-    ///
-    /// Raised by `verify_no_future_ledger` when the caller-supplied
-    /// timestamp exceeds the on-chain ledger timestamp, indicating the
-    /// value could not have been produced by the network.
-    ///
-    /// Contracts: general-purpose
-    /// Wire-stable: do not renumber this error code.
-    TimestampInFuture = 118,
-
-    /// Requested max-pause-signers value is zero or exceeds the hard cap.
-    /// Contracts: multisig
-    /// Wire-stable: do not renumber this error code.
-    InvalidMaxPauseSigners = 119,
-
-    /// Registering another pause signer would exceed the configured cap.
-    /// Contracts: multisig
-    /// Wire-stable: do not renumber this error code.
-    RoleNotHeldAtLedger = 116,
-
-    /// Signature or operation deadline has passed.
-    /// Replaces: panic!("signature expired")
-    /// Contracts: bond, delegation
-    /// Wire-stable: do not renumber this error code.
-    SignatureExpired = 222,
 
     // --- Treasury (600-699) ---
     /// Amount argument must be strictly positive (> 0).
@@ -1375,10 +1307,6 @@ impl ErrorExt for ContractError {
             | ContractError::EmergencyRecordNotFound
             | ContractError::EmergencyTransitionNotFound
             | ContractError::DrainRecordNotFound => ErrorCategory::Bond,
-            | ContractError::InvalidFeeBps
-            | ContractError::SlashRecordNotFound
-            | ContractError::SameLedgerSlashBlocked
-            | ContractError::SameLedgerCooldownBlocked => ErrorCategory::Bond,
 
             ContractError::DuplicateAttestation
             | ContractError::AttestationNotFound
@@ -1412,8 +1340,7 @@ impl ErrorExt for ContractError {
             | ContractError::PayloadTooOld
             | ContractError::DelegationInactive
             | ContractError::PromiseNotKept
-            | ContractError::StaleEpoch
-            | ContractError::ParameterOutOfBounds => ErrorCategory::Delegation,
+            | ContractError::StaleEpoch => ErrorCategory::Delegation,
 
             ContractError::AmountMustBePositive
             | ContractError::ThresholdExceedsSigners
@@ -1648,7 +1575,7 @@ impl ErrorExt for ContractError {
             ContractError::UpgradeImplementationMismatch => "Implementation does not match the upgrade proposal",
             ContractError::ImplementationNotSet => "No implementation address has been set",
             ContractError::SameImplementation => "New implementation is the same as the current implementation",
-            ContractError::InvalidTokenAmount => "Token amount must be non-negative",
+            ContractError::InvalidTokenAmount => "Token helper rejected a negative token amount",
             ContractError::TokenTransferFailed => "Token transfer failed",
             ContractError::TokenApproveFailed => "Token approval failed",
             ContractError::WithdrawalNotRequested => {
@@ -1793,9 +1720,6 @@ impl ErrorExt for ContractError {
             ContractError::GovernanceApprovalCategoryMismatch => {
                 "Governance approval category does not match the target parameter category"
             }
-            ContractError::ParameterOutOfBounds => {
-                "Protocol parameter value is outside its allowed bounds"
-            }
             ContractError::InvalidEmergencyFeeBps => {
                 "Emergency fee basis points must be between 0 and 10,000"
             }
@@ -1935,10 +1859,6 @@ impl ErrorExt for ContractError {
             | ContractError::BondDurationTooShort  // extend duration to at least 1 day
             | ContractError::BondDurationTooLong   // shorten duration to at most 365 days
             | ContractError::InvalidRecipient      // supply a non-self recipient
-            | ContractError::InvalidFeeBps         // supply fee_bps within allowed bounds
-            | ContractError::SlashRecordNotFound   // query an existing slash record index
-            | ContractError::SameLedgerSlashBlocked // retry in a subsequent ledger
-            | ContractError::SameLedgerCooldownBlocked // retry in a subsequent ledger
             => true,
 
             // FATAL Bond: caller cannot directly fix any of these.
@@ -2007,8 +1927,7 @@ impl ErrorExt for ContractError {
             | ContractError::VerifierAlreadyRegistered
             | ContractError::VerifierNotRegistered
             | ContractError::DelegationNotExpired
-            | ContractError::PayloadTooOld
-            | ContractError::ParameterOutOfBounds => true,    // re-submit with a value within the allowed range
+            | ContractError::PayloadTooOld => true,
 
             // FATAL Delegation: caller cannot fix these.
             ContractError::UnknownScheme => false,           // scheme tag not supported by this build
