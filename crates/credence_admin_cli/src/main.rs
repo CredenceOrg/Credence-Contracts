@@ -497,6 +497,89 @@ fn build_caller_args(caller: &str) -> Result<Vec<ScVal>> {
     Ok(vec![addr_to_sc_val(caller)?])
 }
 
+// ---------------------------------------------------------------------------
+// fixed_duration_bond argument builders
+// ---------------------------------------------------------------------------
+
+/// Encode args for `set_fee_config(admin: Address, treasury: Address, fee_bps: u32)`.
+fn build_fixed_bond_set_fee_config_args(
+    admin: &str,
+    treasury: &str,
+    fee_bps: u32,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        addr_to_sc_val(treasury)?,
+        ScVal::U32(fee_bps),
+    ])
+}
+
+/// Encode args for `set_penalty_config(admin: Address, treasury: Address, base_penalty_bps: u32)`.
+fn build_fixed_bond_set_penalty_config_args(
+    admin: &str,
+    treasury: &str,
+    base_penalty_bps: u32,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        addr_to_sc_val(treasury)?,
+        ScVal::U32(base_penalty_bps),
+    ])
+}
+
+/// Encode args for `collect_fees(admin: Address, recipient: Address)`.
+fn build_fixed_bond_collect_fees_args(admin: &str, recipient: &str) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, addr_to_sc_val(recipient)?])
+}
+
+/// Encode args for `transfer_admin(new_admin: Address)`.
+fn build_fixed_bond_transfer_admin_args(new_admin: &str) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(new_admin)?])
+}
+
+// ---------------------------------------------------------------------------
+// credence_delegation argument builders
+// ---------------------------------------------------------------------------
+
+/// Encode args for `register_verifier(admin: Address, scheme: u32, verifier_id: Address)`.
+fn build_delegation_register_verifier_args(
+    admin: &str,
+    scheme: u32,
+    verifier_id: &str,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        ScVal::U32(scheme),
+        addr_to_sc_val(verifier_id)?,
+    ])
+}
+
+/// Encode args for `set_pause_threshold(admin: Address, threshold: u32)`.
+fn build_delegation_set_pause_threshold_args(admin: &str, threshold: u32) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, ScVal::U32(threshold)])
+}
+
+/// Encode args for `set_revocation_grace_period(admin: Address, grace_seconds: u64)`.
+fn build_delegation_set_revocation_grace_period_args(
+    admin: &str,
+    grace_seconds: u64,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, ScVal::U64(grace_seconds)])
+}
+
+/// Encode args for `approve_pause_proposal(signer: Address, proposal_id: u64)`.
+fn build_delegation_approve_pause_proposal_args(
+    signer: &str,
+    proposal_id: u64,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(signer)?, ScVal::U64(proposal_id)])
+}
+
+/// Encode args for `execute_pause_proposal(proposal_id: u64)`.
+fn build_delegation_execute_pause_proposal_args(proposal_id: u64) -> Result<Vec<ScVal>> {
+    Ok(vec![ScVal::U64(proposal_id)])
+}
+
 /// Parse a typed `--arg TYPE:VALUE` specification into an `ScVal`.
 ///
 /// Supported types: `address`, `bool`, `bytes`, `bytes32`, `i32`, `i64`,
