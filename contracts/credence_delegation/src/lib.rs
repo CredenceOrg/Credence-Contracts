@@ -1491,8 +1491,26 @@ mod test_operator_epoch_guard;
 mod test_boundary_recovery;
 
 #[cfg(test)]
+mod test_nonce_replay;
+
+#[cfg(test)]
+mod test_payload_staleness;
+
+#[cfg(test)]
+mod test_events_schema;
+
+#[cfg(test)]
 mod test_summary;
 mod test_budget_helper;
 
 #[cfg(test)]
 mod test_budget_ceilings;
+
+#[cfg(test)]
+mod test_verifier;
+
+#[cfg(test)]
+mod test_lease_signature;
+
+#[cfg(test)]
+mod test_verify_delegation_active;

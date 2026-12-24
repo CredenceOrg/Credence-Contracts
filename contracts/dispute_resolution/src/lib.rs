@@ -64,18 +64,34 @@ pub struct ArbitrationBinding {
     pub arbitration_dispute_id: u64,
 }
 
-const STORAGE_TTL_EXTEND_TO: u32 = 3600;
+// ─── Storage TTL ─────────────────────────────────────────────────────────────
+//
+// Disputes must outlive the arbitration ruling they may depend on, which can
+// take days, so the persistent window matches `arbitration` and
+// `credence_registry` (~180 days at a 5 s ledger cadence).
+
+/// Persistent-storage TTL: the Soroban network cap (~180 days at 5 s/ledger).
+const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
+/// Extend persistent entries once their remaining TTL drops to half of
+/// [`PERSISTENT_TTL_EXTEND_TO`].
+const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
+
+/// Instance-storage TTL: one year of ledgers at a 5 s ledger cadence.
+const INSTANCE_TTL_EXTEND_TO: u32 = 31_536_000;
+/// Extend the instance entry once its remaining TTL drops to half of
+/// [`INSTANCE_TTL_EXTEND_TO`].
+const INSTANCE_TTL_THRESHOLD: u32 = INSTANCE_TTL_EXTEND_TO / 2;
 
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
-        .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
 }
 
 fn bump_persistent_ttl(e: &Env, key: DataKey) {
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 const MAX_ITER_HARD_CAP: u32 = 200;
@@ -164,7 +180,7 @@ fn get_binding(e: &Env, id: u64) -> Option<ArbitrationBinding> {
         .get::<DataKey, ArbitrationBinding>(&key)?;
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
     Some(binding)
 }
 
@@ -283,6 +299,28 @@ impl DisputeResolutionContract {
         pausable::execute_pause_proposal(&env, proposal_id)
     }
 
+    /// Shared helper: bump the dispute counter, check for overflow/collision,
+    /// and return the new dispute's ID.
+    ///
+    /// Returns `DisputeError::IdOverflow` if the counter would wrap past
+    /// `u64::MAX`, and `DisputeError::IdCollision` if the generated ID already
+    /// has a dispute stored under `DataKey::Dispute(id)`.
+    fn allocate_dispute_id(env: &Env) -> Result<u64, DisputeError> {
+        let counter_key = DataKey::DisputeCounter;
+        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
+        let next_id = id.checked_add(1).ok_or(DisputeError::IdOverflow)?;
+
+        // Defensive: ensure we never overwrite an existing dispute.
+        let dispute_key = DataKey::Dispute(next_id);
+        if env.storage().persistent().has(&dispute_key) {
+            return Err(DisputeError::IdCollision);
+        }
+
+        env.storage().instance().set(&counter_key, &next_id);
+
+        Ok(next_id)
+    }
+
     /// Create a new dispute and return its unique `u64` ID.
     ///
     /// The `creator` must authorize the call. The `resolver` is the only
@@ -297,19 +335,12 @@ impl DisputeResolutionContract {
         pausable::require_not_paused(&env);
         creator.require_auth();
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match Self::allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
-
         let dispute = Dispute {
             id,
             creator: creator.clone(),
@@ -383,18 +414,12 @@ impl DisputeResolutionContract {
             env.panic_with_error(DisputeError::ArbitrationAlreadyBound);
         }
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match Self::allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
 
         let dispute = Dispute {
             id,
