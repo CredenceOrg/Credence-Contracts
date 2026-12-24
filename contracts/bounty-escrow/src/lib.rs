@@ -274,6 +274,10 @@ impl BountyEscrow {
             .set(&DataKey::PauseProposalCounter, &0_u32);
     }
 
+    /// Locks `amount` for `beneficiary` until `expires_at`.
+    ///
+    /// Panics with `SelfTransferNotAllowed` when `beneficiary` is the
+    /// depositor, and with `InvalidRecipient` when it is the escrow contract.
     pub fn lock(
         env: Env,
         depositor: Address,
@@ -283,6 +287,12 @@ impl BountyEscrow {
     ) -> u64 {
         pausable::require_not_paused(&env);
         depositor.require_auth();
+        if beneficiary == depositor {
+            panic_with_error!(&env, ContractError::SelfTransferNotAllowed);
+        }
+        if beneficiary == env.current_contract_address() {
+            panic_with_error!(&env, ContractError::InvalidRecipient);
+        }
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
         }
@@ -807,6 +817,40 @@ mod tests {
         let escrow = f.client.get_escrow(&id).unwrap();
         assert_eq!(escrow.status, EscrowStatus::Released);
         assert_eq!(escrow.remaining_amount, 0);
+    }
+
+    #[test]
+    fn lock_rejects_depositor_as_beneficiary() {
+        let f = setup();
+        let before = f.token.balance(&f.depositor);
+
+        assert_eq!(
+            f.client
+                .try_lock(&f.depositor, &f.depositor, &1_000, &2_000),
+            Err(Ok(contract_error(ContractError::SelfTransferNotAllowed)))
+        );
+        assert_eq!(f.token.balance(&f.depositor), before);
+        assert_eq!(f.token.balance(&f.client.address), 0);
+
+        let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+        assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn lock_rejects_contract_as_beneficiary() {
+        let f = setup();
+        let before = f.token.balance(&f.depositor);
+        let contract = f.client.address.clone();
+
+        assert_eq!(
+            f.client.try_lock(&f.depositor, &contract, &1_000, &2_000),
+            Err(Ok(contract_error(ContractError::InvalidRecipient)))
+        );
+        assert_eq!(f.token.balance(&f.depositor), before);
+        assert_eq!(f.token.balance(&f.client.address), 0);
+
+        let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+        assert_eq!(id, 1);
     }
 
     #[test]
