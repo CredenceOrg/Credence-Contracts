@@ -294,6 +294,12 @@ mod tests {
         assert_eq!(ContractError::RefundExceedsRemaining as u32, 804);
         assert_eq!(ContractError::InvalidEscrowExpiry as u32, 805);
         assert_eq!(ContractError::NotEscrowParty as u32, 806);
+        assert_eq!(ContractError::EscrowAlreadyDisputed as u32, 807);
+        assert_eq!(ContractError::EscrowNotDisputable as u32, 808);
+        assert_eq!(ContractError::EscrowNotDisputed as u32, 809);
+        assert_eq!(ContractError::ArbitrationNotResolved as u32, 810);
+        assert_eq!(ContractError::ArbitrationTied as u32, 811);
+        assert_eq!(ContractError::ArbitrationNoQuorum as u32, 812);
     }
 
     // ---------------------------------------------------------------------------
@@ -563,6 +569,12 @@ mod tests {
             ContractError::RefundExceedsRemaining,
             ContractError::InvalidEscrowExpiry,
             ContractError::NotEscrowParty,
+            ContractError::EscrowAlreadyDisputed,
+            ContractError::EscrowNotDisputable,
+            ContractError::EscrowNotDisputed,
+            ContractError::ArbitrationNotResolved,
+            ContractError::ArbitrationTied,
+            ContractError::ArbitrationNoQuorum,
         ];
         for v in &escrow_variants {
             assert_eq!(
@@ -1628,6 +1640,12 @@ mod tests {
             ContractError::RefundExceedsRemaining => true,
             ContractError::InvalidEscrowExpiry => true,
             ContractError::NotEscrowParty => true,
+            ContractError::EscrowAlreadyDisputed => true,
+            ContractError::EscrowNotDisputable => true,
+            ContractError::EscrowNotDisputed => true,
+            ContractError::ArbitrationNotResolved => true,
+            ContractError::ArbitrationTied => true,
+            ContractError::ArbitrationNoQuorum => true,
             ContractError::GovernanceApproverMismatch => true,
             ContractError::GovernanceApprovalExpired => true,
             ContractError::GovernanceApprovalCategoryMismatch => true,

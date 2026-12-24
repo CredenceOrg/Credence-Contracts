@@ -1137,6 +1137,39 @@ pub enum ContractError {
     /// Contracts: bounty-escrow
     /// Wire-stable: do not renumber this error code.
     NotEscrowParty = 806,
+
+    // --- Escrow dispute errors (807-812) ---
+    /// Escrow is already disputed and cannot be bound to a new arbitration dispute.
+    /// Contracts: bounty-escrow
+    /// Wire-stable: do not renumber this error code.
+    EscrowAlreadyDisputed = 807,
+
+    /// Escrow cannot be bound to a dispute because it is not in a disputable state
+    /// (Locked or PartiallyRefunded).
+    /// Contracts: bounty-escrow
+    /// Wire-stable: do not renumber this error code.
+    EscrowNotDisputable = 808,
+
+    /// Escrow is not currently disputed.
+    /// Contracts: bounty-escrow
+    /// Wire-stable: do not renumber this error code.
+    EscrowNotDisputed = 809,
+
+    /// The bound arbitration dispute is not in a final `Resolved` status, or the
+    /// outcome is 0 (tie or no-quorum).
+    /// Contracts: bounty-escrow
+    /// Wire-stable: do not renumber this error code.
+    ArbitrationNotResolved = 810,
+
+    /// The bound arbitration dispute ended in a tie.
+    /// Contracts: bounty-escrow
+    /// Wire-stable: do not renumber this error code.
+    ArbitrationTied = 811,
+
+    /// The bound arbitration dispute ended without meeting quorum.
+    /// Contracts: bounty-escrow
+    /// Wire-stable: do not renumber this error code.
+    ArbitrationNoQuorum = 812,
 }
 
 /// @title  ErrorExt
@@ -1369,7 +1402,13 @@ impl ErrorExt for ContractError {
             | ContractError::EscrowNotExpired
             | ContractError::RefundExceedsRemaining
             | ContractError::InvalidEscrowExpiry
-            | ContractError::NotEscrowParty => ErrorCategory::Escrow,
+            | ContractError::NotEscrowParty
+            | ContractError::EscrowAlreadyDisputed
+            | ContractError::EscrowNotDisputable
+            | ContractError::EscrowNotDisputed
+            | ContractError::ArbitrationNotResolved
+            | ContractError::ArbitrationTied
+            | ContractError::ArbitrationNoQuorum => ErrorCategory::Escrow,
         }
     }
 
@@ -1713,6 +1752,12 @@ impl ErrorExt for ContractError {
             ContractError::RefundExceedsRemaining => "Refund amount exceeds the escrow's remaining balance",
             ContractError::InvalidEscrowExpiry => "Escrow expiry must be in the future",
             ContractError::NotEscrowParty => "Caller is neither the escrow depositor nor the contract admin",
+            ContractError::EscrowAlreadyDisputed => "Escrow is already disputed",
+            ContractError::EscrowNotDisputable => "Escrow is not in a disputable state",
+            ContractError::EscrowNotDisputed => "Escrow is not currently disputed",
+            ContractError::ArbitrationNotResolved => "Arbitration dispute is not resolved",
+            ContractError::ArbitrationTied => "Arbitration dispute ended in a tie",
+            ContractError::ArbitrationNoQuorum => "Arbitration dispute ended without quorum",
             ContractError::GovernanceApproverMismatch => {
                 "Governance approval approver does not match the calling admin"
             }
@@ -1968,6 +2013,12 @@ impl ErrorExt for ContractError {
             ContractError::RefundExceedsRemaining => true, // caller requests a smaller amount
             ContractError::InvalidEscrowExpiry => true, // caller supplies a later expiry
             ContractError::NotEscrowParty => true, // sign as depositor or admin
+            ContractError::EscrowAlreadyDisputed => true, // bind to a different dispute id
+            ContractError::EscrowNotDisputable => true, // fund escrow first, then dispute
+            ContractError::EscrowNotDisputed => true, // admin clears dispute then retries
+            ContractError::ArbitrationNotResolved => true, // wait for final ruling
+            ContractError::ArbitrationTied => true, // admin clears tied dispute
+            ContractError::ArbitrationNoQuorum => true, // admin clears no-quorum dispute
 
             // --- Arithmetic (700-799): code-level impossibility. ---
             ContractError::Overflow | ContractError::Underflow => false,

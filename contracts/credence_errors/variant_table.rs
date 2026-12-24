@@ -397,4 +397,10 @@ pub const ALL_VARIANTS: &[(&str, ContractError)] = &[
     ), // 804
     ("InvalidEscrowExpiry", ContractError::InvalidEscrowExpiry), // 805
     ("NotEscrowParty", ContractError::NotEscrowParty), // 806
+    ("EscrowAlreadyDisputed", ContractError::EscrowAlreadyDisputed), // 807
+    ("EscrowNotDisputable", ContractError::EscrowNotDisputable), // 808
+    ("EscrowNotDisputed", ContractError::EscrowNotDisputed), // 809
+    ("ArbitrationNotResolved", ContractError::ArbitrationNotResolved), // 810
+    ("ArbitrationTied", ContractError::ArbitrationTied), // 811
+    ("ArbitrationNoQuorum", ContractError::ArbitrationNoQuorum), // 812
 ];

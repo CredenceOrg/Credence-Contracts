@@ -256,6 +256,12 @@ error code instead of an opaque transaction failure.
 | 804 | `RefundExceedsRemaining` | ✓ | Refund amount exceeds the escrow's remaining balance |
 | 805 | `InvalidEscrowExpiry` | ✓ | Escrow expiry must be in the future |
 | 806 | `NotEscrowParty` | ✓ | Caller is neither the escrow depositor nor the contract admin |
+| 807 | `EscrowAlreadyDisputed` | ✓ | Escrow is already disputed |
+| 808 | `EscrowNotDisputable` | ✓ | Escrow is not in a disputable state |
+| 809 | `EscrowNotDisputed` | ✓ | Escrow is not currently disputed |
+| 810 | `ArbitrationNotResolved` | ✓ | Arbitration dispute is not resolved |
+| 811 | `ArbitrationTied` | ✓ | Arbitration dispute ended in a tie |
+| 812 | `ArbitrationNoQuorum` | ✓ | Arbitration dispute ended without quorum |
 
 ---
 
