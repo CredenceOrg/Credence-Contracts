@@ -60,6 +60,8 @@ Valid state transitions:
 | `ArbitrationDisputeNotFound` | 8 | Arbitration dispute does not exist in the given contract. |
 | `ArbitrationCreatorMismatch` | 9 | Dispute creator is not the arbitration dispute's creator. |
 | `ArbitrationAlreadyBound` | 10 | The `(arbitration_contract, arbitration_dispute_id)` pair is already bound. |
+| `IdOverflow` | 11 | The dispute ID counter would overflow past `u64::MAX`. |
+| `IdCollision` | 12 | The next dispute ID already has a dispute stored under it. |
 
 Pause administration errors use the shared `credence_errors::ContractError`
 catalogue, including `AlreadyInitialized`, `NotInitialized`, `NotAdmin`,
@@ -94,6 +96,30 @@ The pause guard rejects `create_dispute`, `resolve`, and `close` with
 `DisputeError::Paused`. Read operations, including `get_dispute` and
 `is_paused`, remain available. Pause proposals can still be approved and
 executed while paused so the contract can be unpaused.
+
+## Storage TTL
+
+Dispute records must stay live while a bound arbitration ruling is pending, so
+the TTL windows match the `arbitration` and `credence_registry` contracts
+(at a 5 s ledger cadence):
+
+| Storage | Threshold | Extend to | Approx. window |
+| ------- | --------- | --------- | -------------- |
+| Persistent (`Dispute(id)`, `ArbitrationBinding(id)`, `ArbitrationBound`) | `PERSISTENT_TTL_THRESHOLD` = 1_555_200 | `PERSISTENT_TTL_EXTEND_TO` = 3_110_400 | ~180 days |
+| Instance | `INSTANCE_TTL_THRESHOLD` = 15_768_000 | `INSTANCE_TTL_EXTEND_TO` = 31_536_000 | ~1 year (clamped by the host to the ledger's `max_entry_ttl`) |
+
+The persistent threshold is half of the extend-to value. It applies to:
+
+- `bump_instance_ttl` — the instance entry, on every entry point that touches
+  the dispute counter, pause state, or lifecycle.
+- `bump_persistent_ttl` — `Dispute(id)` and `ArbitrationBound` entries after a
+  write.
+- `get_binding` — `ArbitrationBinding(id)`, refreshed when a binding is read.
+
+`get_dispute` refreshes the instance TTL and the `Dispute(id)` entry.
+`get_arbitration_binding` refreshes the instance TTL and any existing
+`ArbitrationBinding(id)`. As a result, a dispute survives well past the old 3,600-ledger (~5 h) window;
+`tests/test.rs::test_dispute_survives_past_old_ttl_window` covers this.
 
 ## Security & Determinism
 
@@ -179,4 +205,6 @@ the original behaviour exactly: its plain address resolver resolves it as before
 | `ArbitrationDisputeNotFound`| 8    | Arbitration dispute does not exist in the given contract.          |
 | `ArbitrationCreatorMismatch`| 9    | Dispute creator is not the arbitration dispute's creator.          |
 | `ArbitrationAlreadyBound`   | 10   | The `(arbitration_contract, arbitration_dispute_id)` pair is bound. |
+| `IdOverflow` | 11 | The dispute ID counter would overflow past `u64::MAX`. |
+| `IdCollision` | 12 | The next dispute ID already has a dispute stored under it. |
 

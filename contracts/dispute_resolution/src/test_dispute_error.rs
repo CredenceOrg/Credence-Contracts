@@ -13,8 +13,11 @@
 extern crate std;
 
 use crate::error::DisputeError;
-use crate::{DisputeResolutionContract, DisputeStatus};
-use soroban_sdk::{testutils::Address as _, Address, Env};
+use crate::{DataKey, Dispute, DisputeResolutionContract, DisputeResolutionContractClient, DisputeStatus};
+use interfaces::arbitration::{ArbitrationDispute, ArbitrationStatus};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, testutils::Address as _, Address, Env, String,
+};
 
 // ---------------------------------------------------------------------------
 // Enum boundary: wire codes and derived traits
@@ -30,11 +33,11 @@ fn wire_codes_are_stable() {
     assert_eq!(DisputeError::ArbitrationNotResolved as u32, 5);
     assert_eq!(DisputeError::ArbitrationTied as u32, 6);
     assert_eq!(DisputeError::ArbitrationNoQuorum as u32, 7);
-    assert_eq!(DisputeError::IdOverflow as u32, 8);
-    assert_eq!(DisputeError::IdCollision as u32, 9);
-    assert_eq!(DisputeError::ArbitrationDisputeNotFound as u32, 10);
-    assert_eq!(DisputeError::ArbitrationCreatorMismatch as u32, 11);
-    assert_eq!(DisputeError::ArbitrationAlreadyBound as u32, 12);
+    assert_eq!(DisputeError::ArbitrationDisputeNotFound as u32, 8);
+    assert_eq!(DisputeError::ArbitrationCreatorMismatch as u32, 9);
+    assert_eq!(DisputeError::ArbitrationAlreadyBound as u32, 10);
+    assert_eq!(DisputeError::IdOverflow as u32, 11);
+    assert_eq!(DisputeError::IdCollision as u32, 12);
 }
 
 #[test]
@@ -145,122 +148,110 @@ fn created_dispute_is_returned_and_the_error_is_only_for_absent_ids() {
 // Overflow and collision tests for create_dispute and create_arbitration_dispute
 // ---------------------------------------------------------------------------
 
-#[test]
-fn create_dispute_overflow() {
+/// Minimal arbitration contract: every dispute exists and belongs to the stored creator.
+#[contract]
+struct MockArbitration;
+
+#[contractimpl]
+impl MockArbitration {
+    pub fn set_creator(env: Env, creator: Address) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("creator"), &creator);
+    }
+
+    pub fn get_dispute(env: Env, dispute_id: u64) -> ArbitrationDispute {
+        ArbitrationDispute {
+            id: dispute_id,
+            creator: env
+                .storage()
+                .instance()
+                .get(&symbol_short!("creator"))
+                .unwrap(),
+            description: String::from_str(&env, "mock"),
+            voting_start: 0,
+            voting_end: 0,
+            status: ArbitrationStatus::Open,
+            outcome: 0,
+            cancellation_reason: None,
+            cancelled_by_role: None,
+        }
+    }
+}
+
+/// Seed the counter to `u64::MAX` so the next bump overflows.
+fn seed_overflow(e: &Env, contract_id: &Address) {
+    e.as_contract(contract_id, || {
+        e.storage()
+            .instance()
+            .set(&DataKey::DisputeCounter, &u64::MAX);
+    });
+}
+
+/// Pre-write a dispute at ID 1 so the next allocated ID collides.
+fn seed_collision(e: &Env, contract_id: &Address) {
+    e.as_contract(contract_id, || {
+        let dispute = Dispute {
+            id: 1,
+            creator: Address::generate(e),
+            status: DisputeStatus::Open,
+            resolver: contract_id.clone(),
+        };
+        e.storage().persistent().set(&DataKey::Dispute(1), &dispute);
+    });
+}
+
+fn assert_create_dispute_fails(seed: fn(&Env, &Address), expected: DisputeError) {
     let e = Env::default();
     e.mock_all_auths();
     let contract_id = register(&e);
+    seed(&e, &contract_id);
 
-    e.as_contract(&contract_id, || {
-        // Seed the counter to u64::MAX so the next bump overflows.
-        let counter_key = DataKey::DisputeCounter;
-        e.storage().instance().set(&counter_key, &u64::MAX);
-    });
+    let err = DisputeResolutionContractClient::new(&e, &contract_id)
+        .try_create_dispute(&Address::generate(&e), &Address::generate(&e))
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(expected as u32)
+    );
+}
 
-    // create_dispute should panic with IdOverflow when counter is at MAX.
-    let e2 = Env::default();
-    let contract_id2 = register(&e2);
-    e2.as_contract(&contract_id2, || {
-        let creator = Address::generate(&e2);
-        let resolver = contract_id2.clone();
-        DisputeResolutionContract::create_dispute(e2.clone(), creator, resolver);
-    });
+fn assert_create_arbitration_dispute_fails(seed: fn(&Env, &Address), expected: DisputeError) {
+    let e = Env::default();
+    e.mock_all_auths();
+    let contract_id = register(&e);
+    let arbitration = e.register_contract(None, MockArbitration);
+    let creator = Address::generate(&e);
+    MockArbitrationClient::new(&e, &arbitration).set_creator(&creator);
+    seed(&e, &contract_id);
+
+    let err = DisputeResolutionContractClient::new(&e, &contract_id)
+        .try_create_arbitration_dispute(&creator, &arbitration, &1)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(expected as u32)
+    );
+}
+
+#[test]
+fn create_dispute_overflow() {
+    assert_create_dispute_fails(seed_overflow, DisputeError::IdOverflow);
 }
 
 #[test]
 fn create_dispute_collision() {
-    let e = Env::default();
-    e.mock_all_auths();
-    let contract_id = register(&e);
-
-    e.as_contract(&contract_id, || {
-        // Pre-write a dispute at ID 1 so the next allocated ID collides.
-        let dispute_key = DataKey::Dispute(1);
-        let dispute = Dispute {
-            id: 1,
-            creator: Address::generate(&e),
-            status: DisputeStatus::Open,
-            resolver: contract_id.clone(),
-        };
-        e.storage().persistent().set(&dispute_key, &dispute);
-        e.storage().persistent().extend_ttl(
-            &dispute_key,
-            STORAGE_TTL_EXTEND_TO / 2,
-            STORAGE_TTL_EXTEND_TO,
-        );
-    });
-
-    // create_dispute should panic with IdCollision since ID 1 already exists.
-    let e2 = Env::default();
-    let contract_id2 = register(&e2);
-    e2.as_contract(&contract_id2, || {
-        let creator = Address::generate(&e2);
-        let resolver = contract_id2.clone();
-        DisputeResolutionContract::create_dispute(e2.clone(), creator, resolver);
-    });
+    assert_create_dispute_fails(seed_collision, DisputeError::IdCollision);
 }
 
 #[test]
 fn create_arbitration_dispute_overflow() {
-    let e = Env::default();
-    e.mock_all_auths();
-    let contract_id = register(&e);
-
-    e.as_contract(&contract_id, || {
-        // Seed the counter to u64::MAX so the next bump overflows.
-        let counter_key = DataKey::DisputeCounter;
-        e.storage().instance().set(&counter_key, &u64::MAX);
-    });
-
-    // create_arbitration_dispute should panic with IdOverflow when counter is at MAX.
-    let e2 = Env::default();
-    let contract_id2 = register(&e2);
-    e2.as_contract(&contract_id2, || {
-        let creator = Address::generate(&e2);
-        let arbitration = Address::generate(&e2);
-        DisputeResolutionContract::create_arbitration_dispute(
-            e2.clone(),
-            creator,
-            arbitration,
-            1,
-        );
-    });
+    assert_create_arbitration_dispute_fails(seed_overflow, DisputeError::IdOverflow);
 }
 
 #[test]
 fn create_arbitration_dispute_collision() {
-    let e = Env::default();
-    e.mock_all_auths();
-    let contract_id = register(&e);
-
-    e.as_contract(&contract_id, || {
-        // Pre-write a dispute at ID 1 so the next allocated ID collides.
-        let dispute_key = DataKey::Dispute(1);
-        let dispute = Dispute {
-            id: 1,
-            creator: Address::generate(&e),
-            status: DisputeStatus::Open,
-            resolver: contract_id.clone(),
-        };
-        e.storage().persistent().set(&dispute_key, &dispute);
-        e.storage().persistent().extend_ttl(
-            &dispute_key,
-            STORAGE_TTL_EXTEND_TO / 2,
-            STORAGE_TTL_EXTEND_TO,
-        );
-    });
-
-    // create_arbitration_dispute should panic with IdCollision since ID 1 already exists.
-    let e2 = Env::default();
-    let contract_id2 = register(&e2);
-    e2.as_contract(&contract_id2, || {
-        let creator = Address::generate(&e2);
-        let arbitration = Address::generate(&e2);
-        DisputeResolutionContract::create_arbitration_dispute(
-            e2.clone(),
-            creator,
-            arbitration,
-            1,
-        );
-    });
+    assert_create_arbitration_dispute_fails(seed_collision, DisputeError::IdCollision);
 }

@@ -93,6 +93,32 @@ mod tests {
     }
 
     #[test]
+    fn treasury_approval_revoked_schema_matches() {
+        let e = Env::default();
+        let proposal_id = 1u64;
+        let signer = Address::generate(&e);
+        e.events().publish(
+            (Symbol::new(&e, "treasury_approval_revoked"), proposal_id),
+            (signer,),
+        );
+        let events = e.events().all();
+        verify_event_structure(&events, 2, 1);
+    }
+
+    #[test]
+    fn treasury_withdrawal_cancelled_schema_matches() {
+        let e = Env::default();
+        let proposal_id = 1u64;
+        let caller = Address::generate(&e);
+        e.events().publish(
+            (Symbol::new(&e, "treasury_withdrawal_cancelled"), proposal_id),
+            (caller,),
+        );
+        let events = e.events().all();
+        verify_event_structure(&events, 2, 1);
+    }
+
+    #[test]
     fn treasury_withdrawal_executed_schema_matches() {
         let e = Env::default();
         let proposal_id = 1u64;
