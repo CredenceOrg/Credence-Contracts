@@ -564,6 +564,7 @@ dependencies = [
  "credence_errors",
  "credence_math",
  "insta",
+ "interfaces",
  "proptest",
  "serde",
  "serde_json",
