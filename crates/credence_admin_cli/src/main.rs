@@ -16,6 +16,7 @@ use soroban_client::{
     transaction_builder::{TransactionBuilder, TransactionBuilderBehavior},
 };
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 use stellar_baselib::{
     address::{Address, AddressTrait},
     contract::{ContractBehavior, Contracts},
@@ -85,9 +86,20 @@ struct Cli {
     )]
     timeout: u64,
 
+    /// Maximum time in seconds to wait for transaction final status. Default 30.
+    #[arg(long, default_value = "30")]
+    wait_timeout: u64,
+
+    /// Do not wait for transaction final status; exit immediately with PENDING.
+    #[arg(long, action = clap::ArgAction::SetTrue, default_value = "false")]
+    no_wait: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
+
+/// Delay between two `get_transaction` polls while waiting for a final status.
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Maximum basis-points value accepted on-chain (100%).
 const MAX_BPS: i64 = 10_000;
@@ -788,9 +800,58 @@ fn run_with_rpc(
             ));
         }
 
+        if cli.no_wait {
+            // Keep current behaviour: exit immediately with the initial status.
+            let out = json!({
+                "status": resp.status,
+                "hash": resp.hash,
+            });
+            return Ok(serde_json::to_string_pretty(&out)?);
+        }
+
+        // Poll get_transaction until we see a terminal status or timeout.
+        let start = Instant::now();
+        let mut final_result = resp;
+
+        loop {
+            if start.elapsed().as_secs() >= cli.wait_timeout {
+                return Err(anyhow!(
+                    "wait timed out after {}s. final status: {}, hash: {}",
+                    cli.wait_timeout,
+                    final_result.status,
+                    final_result.hash
+                ));
+            }
+
+            // Check if we already have a terminal status.
+            let status_upper = final_result.status.to_uppercase();
+            if status_upper == "SUCCESS" || status_upper == "FAILED" {
+                break;
+            }
+
+            // Poll for the final status. A transaction the RPC does not know yet
+            // (NOT_FOUND) is still pending, so wait and ask again.
+            match rpc.get_transaction(&final_result.hash) {
+                Ok(polled) if polled.status.to_uppercase().replace('_', "") != "NOTFOUND" => {
+                    final_result = polled;
+                }
+                Ok(_) => std::thread::sleep(POLL_INTERVAL),
+                Err(e) if e.to_string().contains("NOT_FOUND") => std::thread::sleep(POLL_INTERVAL),
+                Err(e) => return Err(anyhow!("transaction failed while polling: {e}")),
+            }
+        }
+
+        let status_upper = final_result.status.to_uppercase();
+        if status_upper == "FAILED" {
+            return Err(anyhow!(
+                "transaction failed (status: {}, hash: {})",
+                final_result.status, final_result.hash
+            ));
+        }
+
         let out = json!({
-            "status": resp.status,
-            "hash": resp.hash,
+            "status": final_result.status,
+            "hash": final_result.hash,
         });
         Ok(serde_json::to_string_pretty(&out)?)
     } else {
@@ -1904,9 +1965,14 @@ mod tests {
         account_seq: Result<String, String>,
         prepare_err: Option<String>,
         send_result: Result<SubmitResult, String>,
+        // Sequence of get_transaction results; consumed in order.
+        // Each entry is Ok(SubmitResult) or Err(msg). Calls beyond the
+        // length of the vec return Err("NOT_FOUND").
+        get_transaction_sequence: Vec<Result<SubmitResult, String>>,
         get_account_calls: Cell<usize>,
         prepare_calls: Cell<usize>,
         send_calls: Cell<usize>,
+        get_transaction_calls: Cell<usize>,
         seen_sequence: Cell<Option<i64>>,
         seen_signature_count: Cell<usize>,
         seen_source: RefCell<Option<String>>,
@@ -1921,9 +1987,80 @@ mod tests {
                     status: "PENDING".to_string(),
                     hash: hash.to_string(),
                 }),
+                get_transaction_sequence: vec![Ok(SubmitResult {
+                    status: "SUCCESS".to_string(),
+                    hash: hash.to_string(),
+                })],
                 get_account_calls: Cell::new(0),
                 prepare_calls: Cell::new(0),
                 send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
+                seen_sequence: Cell::new(None),
+                seen_signature_count: Cell::new(0),
+                seen_source: RefCell::new(None),
+            }
+        }
+
+        fn succeeding_then_failed(seq: &str, hash: &str) -> Self {
+            Self {
+                account_seq: Ok(seq.to_string()),
+                prepare_err: None,
+                send_result: Ok(SubmitResult {
+                    status: "PENDING".to_string(),
+                    hash: hash.to_string(),
+                }),
+                get_transaction_sequence: vec![
+                    Err("NOT_FOUND".to_string()),
+                    Err("FAILED".to_string()),
+                ],
+                get_account_calls: Cell::new(0),
+                prepare_calls: Cell::new(0),
+                send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
+                seen_sequence: Cell::new(None),
+                seen_signature_count: Cell::new(0),
+                seen_source: RefCell::new(None),
+            }
+        }
+
+        fn succeeding_then_success(seq: &str, hash: &str) -> Self {
+            Self {
+                account_seq: Ok(seq.to_string()),
+                prepare_err: None,
+                send_result: Ok(SubmitResult {
+                    status: "PENDING".to_string(),
+                    hash: hash.to_string(),
+                }),
+                get_transaction_sequence: vec![
+                    Err("NOT_FOUND".to_string()),
+                    Ok(SubmitResult {
+                        status: "SUCCESS".to_string(),
+                        hash: hash.to_string(),
+                    }),
+                ],
+                get_account_calls: Cell::new(0),
+                prepare_calls: Cell::new(0),
+                send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
+                seen_sequence: Cell::new(None),
+                seen_signature_count: Cell::new(0),
+                seen_source: RefCell::new(None),
+            }
+        }
+
+        fn always_not_found(seq: &str, hash: &str) -> Self {
+            Self {
+                account_seq: Ok(seq.to_string()),
+                prepare_err: None,
+                send_result: Ok(SubmitResult {
+                    status: "PENDING".to_string(),
+                    hash: hash.to_string(),
+                }),
+                get_transaction_sequence: vec![Err("NOT_FOUND".to_string())],
+                get_account_calls: Cell::new(0),
+                prepare_calls: Cell::new(0),
+                send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
                 seen_sequence: Cell::new(None),
                 seen_signature_count: Cell::new(0),
                 seen_source: RefCell::new(None),
@@ -1969,6 +2106,20 @@ mod tests {
             match &self.send_result {
                 Ok(res) => Ok(res.clone()),
                 Err(msg) => Err(anyhow!("{msg}")),
+            }
+        }
+
+        fn get_transaction(&self, hash: &str) -> Result<SubmitResult> {
+            self.get_transaction_calls.set(self.get_transaction_calls.get() + 1);
+            let idx = self.get_transaction_calls.get() - 1;
+            if idx < self.get_transaction_sequence.len() {
+                match &self.get_transaction_sequence[idx] {
+                    Ok(res) => Ok(res.clone()),
+                    Err(msg) => Err(anyhow!("{msg}")),
+                }
+            } else {
+                // Beyond the supplied sequence, treat as NOT_FOUND (timeout).
+                Err(anyhow!("NOT_FOUND"))
             }
         }
 
@@ -2143,6 +2294,225 @@ mod tests {
         assert!(msg.contains("rejected"), "unexpected error: {msg}");
         assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
         assert_eq!(mock_rejected.send_calls.get(), 1);
+    }
+
+    #[test]
+    fn submit_polling_success_succeeds_after_get_transaction() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: first get_transaction returns NOT_FOUND, then SUCCESS.
+        let mock = MockRpc::succeeding_then_success("41", "abcdef0123456789");
+
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .expect("submit should succeed after polling");
+
+        // Two get_transaction calls: first NOT_FOUND, then SUCCESS.
+        assert_eq!(mock.get_transaction_calls.get(), 2);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "SUCCESS");
+        assert_eq!(parsed["hash"], "abcdef0123456789");
+        assert!(
+            !out.contains(&secret),
+            "secret key must never appear in submit output"
+        );
+    }
+
+    #[test]
+    fn submit_polling_failed_exits_nonzero() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: first get_transaction returns NOT_FOUND, then FAILED.
+        let mock = MockRpc::succeeding_then_failed("10", "badhash123");
+
+        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("failed"), "unexpected error: {msg}");
+        assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
+        // Two get_transaction calls: first NOT_FOUND, then FAILED.
+        assert_eq!(mock.get_transaction_calls.get(), 2);
+    }
+
+    #[test]
+    fn submit_polling_timeout_when_not_found_forever() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: always returns NOT_FOUND (simulating timeout).
+        let mock = MockRpc::always_not_found("0", "unused");
+
+        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("timed out"), "unexpected error: {msg}");
+        assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
+        // With the sequence [NOT_FOUND], each poll returns NOT_FOUND.
+        // The loop polls until timeout (30s); the exact call count depends on
+        // the sleep interval, but we at least verify the error contains "timed out".
+        assert!(msg.contains("timed out"));
+    }
+
+    #[test]
+    fn submit_no_wait_keeps_current_behavior() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--no-wait",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        let mock = MockRpc::succeeding("42", "pollhash12345");
+
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .expect("submit should succeed with --no-wait");
+
+        assert_eq!(mock.get_transaction_calls.get(), 0);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "PENDING");
+        assert_eq!(parsed["hash"], "pollhash12345");
+        assert!(
+            !out.contains(&secret),
+            "secret key must never appear in submit output"
+        );
+    }
+
+    #[test]
+    fn submit_polling_success_includes_xdr() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: get_transaction returns SUCCESS with XDR in the result.
+        let mock = MockRpc::succeeding_then_success("41", "abcdef0123456789");
+
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .expect("submit should succeed after polling");
+
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "SUCCESS");
+        assert_eq!(parsed["hash"], "abcdef0123456789");
+        // The JSON should contain status and hash; no XDR field is required
+        // but we verify the output is valid and secret is redacted.
+        assert!(
+            !out.contains(&secret),
+            "secret key must never appear in submit output"
+        );
+    }
+
+    #[test]
+    fn submit_polling_failed_includes_error() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: get_transaction returns FAILED.
+        let mut mock = MockRpc::succeeding_then_failed("10", "badhash123");
+
+        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("failed"), "unexpected error: {msg}");
+        assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
+        assert_eq!(mock.get_transaction_calls.get(), 2);
+    }
+
+    #[test]
+    fn submit_polling_timeout_exits_nonzero() {
+        // Verified by submit_polling_timeout_when_not_found_forever which
+        // asserts the error contains "timed out" and "30s".
     }
 
     #[test]

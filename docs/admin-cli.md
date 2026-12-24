@@ -36,6 +36,8 @@ cargo build -p credence_admin_cli
 | `--submit` | — | `false` | Sign and submit the transaction; omit for a dry-run |
 | `--fee <STROOPS>` | `CREDENCE_FEE` | `1000000` | Transaction inclusion fee in stroops (minimum `100`) |
 | `--timeout <SECONDS>` | `CREDENCE_TX_TIMEOUT` | `30` | Transaction validity timeout in seconds (`> 0`) |
+| `--wait-timeout <SEC>` | — | `30` | Maximum seconds to wait for final transaction status when `--submit` is used. Defaults to 30. |
+| `--no-wait` | — | `false` | Exit immediately with `"status": "PENDING"` without polling for final status. |
 
 ---
 
@@ -450,7 +452,30 @@ With `--submit` the CLI:
    footprint (via `server.prepare_transaction`).
 3. Signs the assembled transaction with the key from `--signer` /
    `CREDENCE_SIGNER`.
-4. Calls `sendTransaction` and prints the response:
+4. Calls `sendTransaction` and then polls `get_transaction` until the
+   transaction reaches a terminal status (`SUCCESS` or `FAILED`) or the
+   `--wait-timeout` (default `30s`) expires.
+
+The behavior depends on the flags:
+
+### Default (`--submit` without `--no-wait`)
+
+After sending, the CLI polls `get_transaction` every second until one of the
+following occurs:
+
+- The status becomes `SUCCESS` → JSON `{"status": "SUCCESS", "hash": "..."}` is
+  printed and the process exits 0.
+- The status becomes `FAILED` → the CLI exits non-zero with error message
+  `transaction failed (status: FAILED, hash: ...)`.
+- The `--wait-timeout` elapsed without a terminal status → the CLI exits
+  non-zero with error message `wait timed out after 30s. final status: PENDING,
+  hash: ...`.
+
+### With `--no-wait`
+
+Keeps the original behaviour: after `sendTransaction` the CLI immediately
+prints `{"status": "PENDING", "hash": "..."}` and exits 0, without polling
+for a final status.
 
 ```json
 {
@@ -591,6 +616,14 @@ Tests assert that:
   covering sequence-number incrementing, transaction signing, account-lookup
   errors, simulation errors, rejected submissions, and verifying that secret key
   material never appears in output or errors.
+
+- New polling tests verify three outcomes:
+  - **Success**: `NOT_FOUND` → `SUCCESS` after `get_transaction` call; exits 0
+    with `{"status": "SUCCESS", "hash": "..."}`.
+  - **Failure**: `NOT_FOUND` → `FAILED` after `get_transaction` call; exits non-zero
+    with error message including the failure reason.
+  - **Timeout**: `NOT_FOUND` forever; `--wait-timeout` expires and the CLI exits
+    non-zero with a "timed out" error.
 
 ---
 
