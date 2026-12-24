@@ -85,18 +85,25 @@ Single enum `DataKey` (`contracts/arbitration/src/lib.rs`), used across instance
 | `Arbitrator(Address)` | Voting weight for a registered arbitrator |
 | `Dispute(u64)` | Dispute record by id |
 | `DisputeCounter` | Next dispute id |
-| `DisputeVotes(u64)` | Per-outcome weight tally for a dispute |
-| `VoterCasted(u64, Address)` | Has-voted flag per (dispute, voter) |
-| `VoterCounter(u64)` | Distinct-voter count per dispute (quorum check) |
+| `DisputeVotes(u64)` | Per-outcome weight tally for a dispute (persistent) |
+| `VoterCasted(u64, Address)` | Has-voted flag per (dispute, voter) (persistent) |
+| `VoterCounter(u64)` | Distinct-voter count per dispute (quorum check; persistent) |
 | `ArbitratorRegistry` | `Vec<Address>` of all registered arbitrators |
 | `MinTotalWeight` / `MinVoters` | Quorum configuration |
-| `ActiveDispute(Address)` | Tracks a creator's in-flight dispute (one-at-a-time guard) |
+| `ActiveDispute(Address)` | Tracks a creator's in-flight dispute (one-at-a-time guard; persistent) |
+| `DisputeVoters(u64)` | Voters who cast a vote on a dispute, used to clear per-voter flags (persistent) |
+| `RoundOneVoter(u64, Address)` | Round-one voter exclusion marker for appeal rounds (persistent) |
 | `CreatorDispute(Address, u32)` | Persistent dispute ID at a creator's history index |
 | `CreatorDisputeCount(Address)` | Persistent number of indexed disputes for a creator |
 
 Instance TTL: same `31_536_000` / half-life pattern as `admin`. Creator dispute
 index slots and counts are persistent with a `3_110_400`-ledger target TTL,
-extended at half-life when written or read.
+extended at half-life when written or read. Vote-scoped entries — creator
+dispute index slots, tallies (`DisputeVotes`), voter counters and lists,
+per-voter `VoterCasted` / `RoundOneVoter` flags, `ActiveDispute` guards, and
+the per-dispute weight snapshots — are persistent with the same TTL window,
+extended at half-life on every read and write; reads fall back to legacy
+instance-stored copies so pre-migration disputes keep resolving.
 
 ### credence_bond
 

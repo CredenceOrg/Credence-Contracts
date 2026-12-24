@@ -154,7 +154,14 @@ fn test_create_dispute_recovers_from_stale_active_dispute_marker() {
     assert_eq!(dispute.creator, s.creator);
     assert_eq!(dispute.status, DisputeStatus::Voting);
     s.env.as_contract(&s.client.address, || {
+        // The active-dispute guard is persisted per creator; instance storage
+        // must stay free of per-creator/per-dispute vote data.
         assert!(s
+            .env
+            .storage()
+            .persistent()
+            .has(&DataKey::ActiveDispute(s.creator.clone())));
+        assert!(!s
             .env
             .storage()
             .instance()

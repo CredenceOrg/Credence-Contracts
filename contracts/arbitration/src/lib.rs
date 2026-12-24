@@ -122,6 +122,172 @@ pub enum DataKey {
 const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
 const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Per-dispute / per-voter storage helpers
+//
+// Every vote-scoped key (`VoterCasted`, `DisputeVoters`, `VoterCounter`,
+// `DisputeVotes`, `RoundOneVoter`, `ActiveDispute`) lives in persistent
+// storage: instance storage is a single ledger entry that is loaded on every
+// call, so letting these keys accumulate there makes every later invocation
+// more expensive and eventually runs into the entry size limit.
+//
+// Reads consult persistent storage first and fall back to instance storage so
+// disputes created before the migration still resolve; writes always target
+// persistent storage and also drop any legacy instance copy. Persistent TTLs
+// are extended to the workspace persistent window on every hit.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn extend_persistent_ttl(e: &Env, key: &DataKey) {
+    e.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+/// Remove a vote-scoped key from both stores: persistent (canonical location)
+/// and instance (legacy location, so migrated data does not linger there).
+fn remove_vote_key(e: &Env, key: &DataKey) {
+    e.storage().persistent().remove(key);
+    e.storage().instance().remove(key);
+}
+
+// ── ActiveDispute ───────────────────────────────────────────────────────────
+
+fn read_active_dispute(e: &Env, creator: &Address) -> Option<u64> {
+    let key = DataKey::ActiveDispute(creator.clone());
+    if let Some(id) = e.storage().persistent().get::<DataKey, u64>(&key) {
+        extend_persistent_ttl(e, &key);
+        return Some(id);
+    }
+    e.storage().instance().get(&key)
+}
+
+fn write_active_dispute(e: &Env, creator: &Address, dispute_id: u64) {
+    let key = DataKey::ActiveDispute(creator.clone());
+    e.storage().persistent().set(&key, &dispute_id);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── DisputeVotes ────────────────────────────────────────────────────────────
+
+fn read_votes(e: &Env, dispute_id: u64) -> Map<u32, i128> {
+    let key = DataKey::DisputeVotes(dispute_id);
+    if let Some(votes) = e
+        .storage()
+        .persistent()
+        .get::<DataKey, Map<u32, i128>>(&key)
+    {
+        extend_persistent_ttl(e, &key);
+        return votes;
+    }
+    e.storage()
+        .instance()
+        .get(&key)
+        .unwrap_or_else(|| Map::new(e))
+}
+
+fn write_votes(e: &Env, dispute_id: u64, votes: &Map<u32, i128>) {
+    let key = DataKey::DisputeVotes(dispute_id);
+    e.storage().persistent().set(&key, votes);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── VoterCounter ─────────────────────────────────────────────────────────────
+
+fn read_voter_count(e: &Env, dispute_id: u64) -> u32 {
+    let key = DataKey::VoterCounter(dispute_id);
+    if let Some(count) = e.storage().persistent().get::<DataKey, u32>(&key) {
+        extend_persistent_ttl(e, &key);
+        return count;
+    }
+    e.storage().instance().get(&key).unwrap_or(0)
+}
+
+fn write_voter_count(e: &Env, dispute_id: u64, count: u32) {
+    let key = DataKey::VoterCounter(dispute_id);
+    e.storage().persistent().set(&key, &count);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── VoterCasted ─────────────────────────────────────────────────────────────
+
+fn has_voted_flag(e: &Env, dispute_id: u64, voter: &Address) -> bool {
+    let key = DataKey::VoterCasted(dispute_id, voter.clone());
+    if e.storage().persistent().has(&key) {
+        extend_persistent_ttl(e, &key);
+        return true;
+    }
+    e.storage().instance().has(&key)
+}
+
+fn mark_voted(e: &Env, dispute_id: u64, voter: &Address) {
+    let key = DataKey::VoterCasted(dispute_id, voter.clone());
+    e.storage().persistent().set(&key, &true);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── DisputeVoters ───────────────────────────────────────────────────────────
+
+fn read_voters(e: &Env, dispute_id: u64) -> Vec<Address> {
+    let key = DataKey::DisputeVoters(dispute_id);
+    if let Some(voters) = e.storage().persistent().get::<DataKey, Vec<Address>>(&key) {
+        extend_persistent_ttl(e, &key);
+        return voters;
+    }
+    e.storage()
+        .instance()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(e))
+}
+
+fn push_voter(e: &Env, dispute_id: u64, voter: &Address) {
+    let key = DataKey::DisputeVoters(dispute_id);
+    let mut voters = read_voters(e, dispute_id);
+    voters.push_back(voter.clone());
+    e.storage().persistent().set(&key, &voters);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── RoundOneVoter ───────────────────────────────────────────────────────────
+
+fn has_round_one_voter(e: &Env, dispute_id: u64, voter: &Address) -> bool {
+    let key = DataKey::RoundOneVoter(dispute_id, voter.clone());
+    if e.storage().persistent().has(&key) {
+        extend_persistent_ttl(e, &key);
+        return true;
+    }
+    e.storage().instance().has(&key)
+}
+
+fn mark_round_one_voter(e: &Env, dispute_id: u64, voter: &Address) {
+    let key = DataKey::RoundOneVoter(dispute_id, voter.clone());
+    e.storage().persistent().set(&key, &true);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── Bulk cleanup ────────────────────────────────────────────────────────────
+
+/// Drop every vote-scoped key for `dispute_id` from persistent storage and from
+/// legacy instance storage. `VoterCasted` / `RoundOneVoter` are cleared for
+/// every voter recorded in the dispute's voter list — including arbitrators
+/// later unregistered — so stale flags never block future voting rounds.
+fn clear_dispute_vote_state(e: &Env, dispute_id: u64) {
+    remove_vote_key(e, &DataKey::DisputeVotes(dispute_id));
+    remove_vote_key(e, &DataKey::VoterCounter(dispute_id));
+
+    let voters = read_voters(e, dispute_id);
+    for voter in voters.iter() {
+        remove_vote_key(e, &DataKey::VoterCasted(dispute_id, voter.clone()));
+        remove_vote_key(e, &DataKey::RoundOneVoter(dispute_id, voter));
+    }
+    remove_vote_key(e, &DataKey::DisputeVoters(dispute_id));
+}
+
 fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), ArbitrationError> {
     // Prevent a creator from re-entering the dispute lifecycle while an
     // unresolved dispute remains active for the same address.
@@ -130,7 +296,7 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
     // after a prior resolved/cancelled state or storage drift). Treat that as a
     // recoverable stale state instead of permanently locking the creator out.
     let key = DataKey::ActiveDispute(creator.clone());
-    let Some(active_id) = e.storage().instance().get::<DataKey, u64>(&key) else {
+    let Some(active_id) = read_active_dispute(e, creator) else {
         return Ok(());
     };
 
@@ -139,7 +305,7 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
         .instance()
         .get::<DataKey, Dispute>(&DataKey::Dispute(active_id))
     else {
-        e.storage().instance().remove(&key);
+        remove_vote_key(e, &key);
         return Ok(());
     };
 
@@ -153,14 +319,12 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
         return Err(ArbitrationError::OngoingDispute);
     }
 
-    e.storage().instance().remove(&key);
+    remove_vote_key(e, &key);
     Ok(())
 }
 
 fn clear_active_dispute(e: &Env, creator: &Address) {
-    e.storage()
-        .instance()
-        .remove(&DataKey::ActiveDispute(creator.clone()));
+    remove_vote_key(e, &DataKey::ActiveDispute(creator.clone()));
 }
 
 /// Capture a frozen snapshot of all currently registered arbitrators and their
@@ -400,9 +564,7 @@ impl CredenceArbitration {
 
         e.storage().instance().set(&DataKey::Dispute(id), &dispute);
         bump_instance_ttl(&e);
-        e.storage()
-            .instance()
-            .set(&DataKey::ActiveDispute(creator.clone()), &id);
+        write_active_dispute(&e, &creator, id);
         snapshot_arbitrator_weights(&e, id);
 
         let creator_dispute_count_key = DataKey::CreatorDisputeCount(creator.clone());
@@ -485,11 +647,7 @@ impl CredenceArbitration {
         // Creator may only cancel before any votes are cast and within the voting window.
         // Admin retains a moderation override to cancel a Voting dispute at any time.
         if role == symbol_short!("creator") {
-            let voter_count: u32 = e
-                .storage()
-                .instance()
-                .get(&DataKey::VoterCounter(dispute_id))
-                .unwrap_or(0);
+            let voter_count: u32 = read_voter_count(&e, dispute_id);
             let now = e.ledger().timestamp();
             if voter_count != 0 || now > dispute.voting_end {
                 return Err(ArbitrationError::CancelNotAllowed);
@@ -506,6 +664,9 @@ impl CredenceArbitration {
             .instance()
             .set(&DataKey::Dispute(dispute_id), &dispute);
         bump_instance_ttl(&e);
+        // Cancelled is terminal for voting: drop the vote-scoped keys so they
+        // do not linger in storage after the dispute is closed.
+        clear_dispute_vote_state(&e, dispute_id);
 
         e.events().publish(
             (Symbol::new(&e, "dispute_cancelled"), dispute_id),
@@ -557,47 +718,32 @@ impl CredenceArbitration {
         }
 
         // Round-two: reject arbitrators who voted in round one.
-        if dispute.status == DisputeStatus::Appealed {
-            let round_one_key = DataKey::RoundOneVoter(dispute_id, voter.clone());
-            if e.storage().instance().has(&round_one_key) {
-                return Err(ArbitrationError::ArbitratorVotedInRoundOne);
-            }
+        if dispute.status == DisputeStatus::Appealed && has_round_one_voter(&e, dispute_id, &voter)
+        {
+            return Err(ArbitrationError::ArbitratorVotedInRoundOne);
         }
 
-        let voter_casted_key = DataKey::VoterCasted(dispute_id, voter.clone());
-        if e.storage().instance().has(&voter_casted_key) {
+        if has_voted_flag(&e, dispute_id, &voter) {
             return Err(ArbitrationError::AlreadyVoted);
         }
-        e.storage().instance().set(&voter_casted_key, &true);
+        mark_voted(&e, dispute_id, &voter);
 
         // Record the voter so reopen_dispute can clear VoterCasted for every
         // actual voter — including arbitrators later unregistered — rather
         // than only iterating the current registry.
-        let voters_key = DataKey::DisputeVoters(dispute_id);
-        let mut voters: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&voters_key)
-            .unwrap_or_else(|| Vec::new(&e));
-        voters.push_back(voter.clone());
-        e.storage().instance().set(&voters_key, &voters);
+        push_voter(&e, dispute_id, &voter);
 
         // Track distinct voter count for quorum
-        let voter_counter_key = DataKey::VoterCounter(dispute_id);
-        let voter_count: u32 = e.storage().instance().get(&voter_counter_key).unwrap_or(0);
-        e.storage().instance().set(
-            &voter_counter_key,
-            &voter_count
+        let voter_count: u32 = read_voter_count(&e, dispute_id);
+        write_voter_count(
+            &e,
+            dispute_id,
+            voter_count
                 .checked_add(1)
                 .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow)),
         );
 
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        let mut votes: Map<u32, i128> = e
-            .storage()
-            .instance()
-            .get(&votes_key)
-            .unwrap_or(Map::new(&e));
+        let mut votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
         let current_tally = votes.get(outcome).unwrap_or(0);
         votes.set(
@@ -606,7 +752,7 @@ impl CredenceArbitration {
                 .checked_add(weight)
                 .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow)),
         );
-        e.storage().instance().set(&votes_key, &votes);
+        write_votes(&e, dispute_id, &votes);
 
         e.events().publish(
             (Symbol::new(&e, "vote_cast"), dispute_id, voter),
@@ -671,11 +817,7 @@ impl CredenceArbitration {
         };
 
         if min_total_weight > 0 || min_voters > 0 {
-            let votes: Map<u32, i128> = e
-                .storage()
-                .instance()
-                .get(&DataKey::DisputeVotes(dispute_id))
-                .unwrap_or(Map::new(&e));
+            let votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
             let mut total_weight: i128 = 0;
             for (_, w) in votes.iter() {
@@ -684,11 +826,7 @@ impl CredenceArbitration {
                     .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
             }
 
-            let voter_count: u32 = e
-                .storage()
-                .instance()
-                .get(&DataKey::VoterCounter(dispute_id))
-                .unwrap_or(0);
+            let voter_count: u32 = read_voter_count(&e, dispute_id);
 
             let weight_met = total_weight >= min_total_weight;
             let voters_met = voter_count >= min_voters;
@@ -766,12 +904,7 @@ impl CredenceArbitration {
         }
 
         // Tally
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        let votes: Map<u32, i128> = e
-            .storage()
-            .instance()
-            .get(&votes_key)
-            .unwrap_or(Map::new(&e));
+        let votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
         let mut winning_outcome = 0u32;
         let mut max_weight: i128 = -1;
@@ -1022,11 +1155,7 @@ impl CredenceArbitration {
         let min_voters: u32 = e.storage().instance().get(&DataKey::MinVoters).unwrap_or(0);
 
         if min_total_weight > 0 || min_voters > 0 {
-            let votes: Map<u32, i128> = e
-                .storage()
-                .instance()
-                .get(&DataKey::DisputeVotes(dispute_id))
-                .unwrap_or(Map::new(&e));
+            let votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
             let mut total_weight: i128 = 0;
             for (_, w) in votes.iter() {
@@ -1035,11 +1164,7 @@ impl CredenceArbitration {
                     .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
             }
 
-            let voter_count: u32 = e
-                .storage()
-                .instance()
-                .get(&DataKey::VoterCounter(dispute_id))
-                .unwrap_or(0);
+            let voter_count: u32 = read_voter_count(&e, dispute_id);
 
             let weight_met = total_weight >= min_total_weight;
             let voters_met = voter_count >= min_voters;
@@ -1149,11 +1274,8 @@ impl CredenceArbitration {
             .get(&DataKey::ArbitratorRegistry)
             .unwrap_or_else(|| Vec::new(&e));
         for addr in registry.iter() {
-            let voter_key = DataKey::VoterCasted(dispute_id, addr.clone());
-            if e.storage().instance().has(&voter_key) {
-                e.storage()
-                    .instance()
-                    .set(&DataKey::RoundOneVoter(dispute_id, addr), &true);
+            if has_voted_flag(&e, dispute_id, &addr) {
+                mark_round_one_voter(&e, dispute_id, &addr);
             }
         }
 
@@ -1163,15 +1285,10 @@ impl CredenceArbitration {
         dispute.status = DisputeStatus::Appealed;
 
         // Reset vote state for round two.
-        e.storage()
-            .instance()
-            .remove(&DataKey::VoterCounter(dispute_id));
-        e.storage()
-            .instance()
-            .remove(&DataKey::DisputeVotes(dispute_id));
+        remove_vote_key(&e, &DataKey::VoterCounter(dispute_id));
+        remove_vote_key(&e, &DataKey::DisputeVotes(dispute_id));
         for addr in registry.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, addr);
-            e.storage().instance().remove(&voter_casted_key);
+            remove_vote_key(&e, &DataKey::VoterCasted(dispute_id, addr));
         }
 
         // Set new voting window.
@@ -1188,10 +1305,7 @@ impl CredenceArbitration {
             .set(&DataKey::Dispute(dispute_id), &dispute);
 
         // Re-establish active dispute guard: the dispute is live again.
-        e.storage().instance().set(
-            &DataKey::ActiveDispute(dispute.creator.clone()),
-            &dispute_id,
-        );
+        write_active_dispute(&e, &dispute.creator, dispute_id);
 
         // Increment appeal count.
         e.storage()
@@ -1241,12 +1355,7 @@ impl CredenceArbitration {
     /// Get current total weight for an outcome.
     pub fn get_tally(e: Env, dispute_id: u64, outcome: u32) -> i128 {
         bump_instance_ttl(&e);
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        let votes: Map<u32, i128> = e
-            .storage()
-            .instance()
-            .get(&votes_key)
-            .unwrap_or(Map::new(&e));
+        let votes: Map<u32, i128> = read_votes(&e, dispute_id);
         votes.get(outcome).unwrap_or(0)
     }
 
@@ -1279,9 +1388,7 @@ impl CredenceArbitration {
     /// `true` if the voter has already voted, `false` otherwise.
     pub fn has_voted(e: Env, dispute_id: u64, voter: Address) -> bool {
         bump_instance_ttl(&e);
-        e.storage()
-            .instance()
-            .has(&DataKey::VoterCasted(dispute_id, voter))
+        has_voted_flag(&e, dispute_id, &voter)
     }
 
     /// Get a paginated list of registered arbitrator addresses.
@@ -1467,6 +1574,9 @@ impl CredenceArbitration {
         e.storage()
             .persistent()
             .remove(&DataKey::DisputeWeightSnapshot(dispute_id));
+        // Archived is terminal for voting: drop the vote-scoped keys so they do
+        // not linger in storage after the dispute is filed away.
+        clear_dispute_vote_state(&e, dispute_id);
         e.events().publish(
             (Symbol::new(&e, "dispute_archived"), dispute_id),
             from as u32,
@@ -1524,34 +1634,10 @@ impl CredenceArbitration {
         // clears this marker, so a reopened dispute would otherwise leave the
         // creator free to open a second concurrent dispute, defeating the
         // one-active-dispute-per-creator invariant enforced by create_dispute.
-        e.storage().instance().set(
-            &DataKey::ActiveDispute(dispute.creator.clone()),
-            &dispute_id,
-        );
+        write_active_dispute(&e, &dispute.creator, dispute_id);
 
-        // Clear vote tracking data for the reopened dispute
-        let voter_counter_key = DataKey::VoterCounter(dispute_id);
-        e.storage().instance().remove(&voter_counter_key);
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        e.storage().instance().remove(&votes_key);
-
-        // Clear VoterCasted entries for every voter who actually cast a vote.
-        // Iterating the registry would miss arbitrators who were unregistered
-        // after voting and later re-registered, leaving stale AlreadyVoted
-        // markers that permanently block them from voting again.
-        let voters_key = DataKey::DisputeVoters(dispute_id);
-        let voters: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&voters_key)
-            .unwrap_or_else(|| Vec::new(&e));
-        for voter in voters.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, voter.clone());
-            e.storage().instance().remove(&voter_casted_key);
-            // Also clear round-one voter markers so the reopened dispute starts clean.
-            let round_one_key = DataKey::RoundOneVoter(dispute_id, voter);
-            e.storage().instance().remove(&round_one_key);
-        }
+        // Clear vote tracking data for the reopened dispute.
+        clear_dispute_vote_state(&e, dispute_id);
 
         // Refresh the frozen arbitrator weight snapshot for the new voting period
         snapshot_arbitrator_weights(&e, dispute_id);
@@ -1562,7 +1648,6 @@ impl CredenceArbitration {
         e.storage()
             .instance()
             .remove(&DataKey::ResolvedAt(dispute_id));
-        e.storage().instance().remove(&voters_key);
         e.events().publish(
             (Symbol::new(&e, "dispute_reopened"), dispute_id),
             from as u32,
@@ -1646,6 +1731,8 @@ mod test_appeal;
 mod test_dispute_count;
 #[cfg(test)]
 mod test_unregister;
+#[cfg(test)]
+mod test_vote_storage;
 
 #[cfg(test)]
 mod duration_tests {
