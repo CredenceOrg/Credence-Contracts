@@ -138,8 +138,8 @@ being worked around in this crate.
 
 ## Quick Reference — Run All Checks Locally
 
-A `Makefile` at the repo root mirrors the five CI jobs. Run everything in one
-command:
+A `Makefile` at the repo root mirrors the CI jobs and adds the repository's
+script checks. Run everything in one command:
 
 ```bash
 make ci-local
@@ -154,6 +154,7 @@ Individual targets:
 | `make clippy` | `clippy` — `cargo clippy -p <pkg> --all-targets --locked -- -D warnings` per gated package |
 | `make wasm` | `wasm` — wasm32v1-none build + `scripts/check_wasm_size.sh` |
 | `make panic-check` | `no-bare-panic` — `python3 scripts/check_no_panic.py` |
+| `make scripts-check` | repository script checks — gated packages, SDK pin, and script tests |
 | `make fmt-fix` | *(not in CI)* — auto-fix formatting |
 
 Both `make ci-local` and the workflow read package names exclusively from

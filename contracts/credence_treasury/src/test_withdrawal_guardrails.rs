@@ -478,6 +478,97 @@ fn test_proposal_amount_validation_before_guardrails() {
 }
 
 #[test]
+fn test_revoking_approval_blocks_execution_until_reapproved() {
+    let e = Env::default();
+    let (client, _admin, signer, recipient, _token) =
+        setup_withdrawal_scenario(&e, 5_000, 0);
+    let second_signer = Address::generate(&e);
+    client.add_signer(&second_signer);
+    client.set_threshold(&2);
+
+    let id = client.propose_withdrawal(&signer, &recipient, &1_000);
+    client.approve_withdrawal(&signer, &id);
+    client.revoke_approval(&signer, &id);
+
+    assert_contract_error(
+        client.try_execute_withdrawal(&id, &0),
+        ContractError::InsufficientApprovals as u32,
+    );
+
+    client.approve_withdrawal(&signer, &id);
+    client.approve_withdrawal(&second_signer, &id);
+    client.execute_withdrawal(&id, &0);
+}
+
+#[test]
+fn test_revoking_missing_approval_fails() {
+    let e = Env::default();
+    let (client, _admin, signer, recipient, _token) =
+        setup_withdrawal_scenario(&e, 5_000, 0);
+    let id = client.propose_withdrawal(&signer, &recipient, &1_000);
+
+    assert_contract_error(
+        client.try_revoke_approval(&signer, &id),
+        ContractError::AlreadyRevoked as u32,
+    );
+}
+
+#[test]
+fn test_proposer_can_cancel_and_cancelled_proposal_is_terminal() {
+    let e = Env::default();
+    let (client, _admin, signer, recipient, _token) =
+        setup_withdrawal_scenario(&e, 5_000, 0);
+    let id = client.propose_withdrawal(&signer, &recipient, &1_000);
+    client.approve_withdrawal(&signer, &id);
+
+    client.cancel_withdrawal(&signer, &id);
+
+    assert_contract_error(
+        client.try_cancel_withdrawal(&signer, &id),
+        ContractError::ProposalExpired as u32,
+    );
+    assert_contract_error(
+        client.try_approve_withdrawal(&signer, &id),
+        ContractError::ProposalExpired as u32,
+    );
+    assert_contract_error(
+        client.try_execute_withdrawal(&id, &0),
+        ContractError::ProposalExpired as u32,
+    );
+}
+
+#[test]
+fn test_admin_can_cancel_withdrawal() {
+    let e = Env::default();
+    let (client, admin, signer, recipient, _token) =
+        setup_withdrawal_scenario(&e, 5_000, 0);
+    let id = client.propose_withdrawal(&signer, &recipient, &1_000);
+
+    client.cancel_withdrawal(&admin, &id);
+
+    assert_contract_error(
+        client.try_execute_withdrawal(&id, &0),
+        ContractError::ProposalExpired as u32,
+    );
+}
+
+#[test]
+fn test_stranger_cannot_cancel_withdrawal() {
+    let e = Env::default();
+    let (client, _admin, signer, recipient, _token) =
+        setup_withdrawal_scenario(&e, 5_000, 0);
+    let id = client.propose_withdrawal(&signer, &recipient, &1_000);
+    let stranger = Address::generate(&e);
+
+    assert_contract_error(
+        client.try_cancel_withdrawal(&stranger, &id),
+        ContractError::NotAdmin as u32,
+    );
+    client.approve_withdrawal(&signer, &id);
+    client.execute_withdrawal(&id, &0);
+}
+
+#[test]
 fn test_operator_top_up_allows_withdrawal() {
     let e = Env::default();
     // Initial setup: balance 9_000, min liquidity 8_000
