@@ -4,7 +4,7 @@
 use super::*;
 use soroban_sdk::{
     contract, contractimpl,
-    testutils::{Address as _, Ledger},
+    testutils::{storage::Persistent as _, Address as _, Ledger},
     xdr::ToXdr,
     Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
@@ -90,6 +90,13 @@ fn setup_with_target() -> (
     let target_id = env.register(MockTarget, ());
     let target = MockTargetClient::new(&env, &target_id);
     target.initialize(&client.address);
+    // A real target keeps its own instance entry alive; the mock does not, so
+    // tests that advance the ledger extend it here to keep the target callable.
+    env.as_contract(&target_id, || {
+        env.storage()
+            .instance()
+            .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+    });
     (env, client, admin, target)
 }
 
@@ -139,6 +146,83 @@ fn call_bound_op_invokes_target() {
         client.get_operation(&op_id).unwrap().status,
         OperationStatus::Executed
     );
+}
+
+#[test]
+fn operations_page_includes_call_bound_ops_and_updated_statuses() {
+    let (env, client, admin, target) = setup_with_target();
+    let hash_only = BytesN::from_array(&env, &[10; 32]);
+    let hash_only_id = client.queue_operation(&admin, &hash_only, &min_delay_seconds());
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 7);
+    let executed_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &BytesN::from_array(&env, &[11; 32]),
+        &min_delay_seconds(),
+    );
+    let cancelled_hash = BytesN::from_array(&env, &[12; 32]);
+    let cancelled_hash_id = client.queue_operation(&admin, &cancelled_hash, &min_delay_seconds());
+    let cancelled_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &BytesN::from_array(&env, &[13; 32]),
+        &min_delay_seconds(),
+    );
+
+    let executed = client.get_operation(&executed_id).unwrap();
+    env.ledger().with_mut(|li| li.timestamp = executed.eta);
+    client.execute_operation(&executed_id);
+    client.cancel_operation(&admin, &cancelled_id);
+
+    env.as_contract(&client.address, || {
+        assert!(!env
+            .storage()
+            .instance()
+            .has(&DataKey::Operation(executed_id)));
+        assert!(!env
+            .storage()
+            .instance()
+            .has(&DataKey::Operation(cancelled_id)));
+    });
+
+    let page = client.get_operations_page(&0, &10);
+    assert_eq!(page.len(), 4);
+    assert_eq!(page.get(0).unwrap().id, hash_only_id);
+    assert_eq!(page.get(0).unwrap().status, OperationStatus::Pending);
+    assert_eq!(page.get(1).unwrap().id, executed_id);
+    assert_eq!(page.get(1).unwrap().status, OperationStatus::Executed);
+    assert_eq!(page.get(2).unwrap().id, cancelled_hash_id);
+    assert_eq!(page.get(2).unwrap().status, OperationStatus::Pending);
+    assert_eq!(page.get(3).unwrap().id, cancelled_id);
+    assert_eq!(page.get(3).unwrap().status, OperationStatus::Cancelled);
+}
+
+#[test]
+fn operation_read_paths_include_legacy_instance_summaries() {
+    let (env, client, _admin) = setup();
+    let legacy = QueuedOperation {
+        id: 0,
+        op_hash: BytesN::from_array(&env, &[14; 32]),
+        eta: 100,
+        expires_at: 200,
+        status: OperationStatus::Pending,
+    };
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::Operation(legacy.id), &legacy);
+        env.storage()
+            .instance()
+            .set(&DataKey::OperationCounter, &1_u64);
+    });
+
+    assert_eq!(client.get_operation(&0), Some(legacy.clone()));
+    assert_eq!(client.get_operations_page(&0, &10).get(0), Some(legacy));
 }
 
 #[test]
@@ -401,7 +485,139 @@ fn cancelled_call_never_runs() {
     assert!(!client.is_operation_executed(&op.op_hash));
 }
 
-// ?? supporting behaviour ?????????????????????????????????????????????????
+// ── TTL lifetime across the execution window ──────────────────────────────
+
+/// Advance the ledger by `seconds` worth of ledgers (5 s per ledger).
+///
+/// Queued records are read at queue time only, so the test records are checked
+/// after the chain has moved on with no read in between.
+fn advance_ledger(env: &Env, seconds: u64) {
+    let ledgers = (seconds / SECONDS_PER_LEDGER) as u32;
+    env.ledger().with_mut(|li| {
+        li.sequence_number += ledgers;
+        li.timestamp += seconds;
+    });
+}
+
+#[test]
+fn call_bound_op_ttl_covers_its_execution_window() {
+    let (env, client, admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 7);
+    let salt = BytesN::from_array(&env, &[10; 32]);
+
+    let op_id = client.queue_call(
+        &admin,
+        &target.address,
+        &func,
+        &args,
+        &salt,
+        &min_delay_seconds(),
+    );
+    let op = client.get_operation(&op_id).unwrap();
+
+    // The TTL written at queue time must outlive `expires_at`, not just the
+    // next few minutes, otherwise the record can archive before `eta`.
+    let needed = ledgers_until(op.expires_at, env.ledger().timestamp());
+    let ttl = env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::CallBoundOperation(op_id))
+    });
+    assert!(
+        ttl >= needed,
+        "record TTL {ttl} does not reach expires_at at {needed} ledgers"
+    );
+
+    // Let the whole minimum delay pass without touching the record.
+    advance_ledger(&env, min_delay_seconds());
+
+    // The record is still there after the delay, so execution succeeds.
+    assert_eq!(
+        client.get_operation(&op_id).unwrap().status,
+        OperationStatus::Pending
+    );
+    client.execute_operation(&op_id);
+    assert_eq!(target.get_value(), 7);
+    assert_eq!(target.call_count(), 1);
+    assert_eq!(
+        client.get_operation(&op_id).unwrap().status,
+        OperationStatus::Executed
+    );
+}
+
+#[test]
+fn hash_only_op_ttl_covers_its_execution_window() {
+    let (env, client, admin, _target) = setup_with_target();
+    let op_hash = BytesN::from_array(&env, &[11; 32]);
+
+    let op_id = client.queue_operation(&admin, &op_hash, &min_delay_seconds());
+    let op = client.get_operation(&op_id).unwrap();
+
+    let needed = ledgers_until(op.expires_at, env.ledger().timestamp());
+    let ttl = env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Operation(op_id))
+    });
+    assert!(
+        ttl >= needed,
+        "record TTL {ttl} does not reach expires_at at {needed} ledgers"
+    );
+
+    advance_ledger(&env, min_delay_seconds());
+
+    assert_eq!(
+        client.get_operation(&op_id).unwrap().status,
+        OperationStatus::Pending
+    );
+    client.execute_operation(&op_id);
+    assert_eq!(
+        client.get_operation(&op_id).unwrap().status,
+        OperationStatus::Executed
+    );
+    assert!(client.is_operation_executed(&op_hash));
+}
+
+#[test]
+fn ttl_covers_window_beyond_the_default_extend_to() {
+    // A delay longer than the flat extend-to value must extend further, so the
+    // record is still alive when its window opens.
+    let long_delay = u64::from(PERSISTENT_TTL_EXTEND_TO) * SECONDS_PER_LEDGER * 2;
+    let (env, client, admin, target) = setup_with_target();
+    let func = Symbol::new(&env, "set_value");
+    let args = args_u32(&env, 9);
+    let salt = BytesN::from_array(&env, &[12; 32]);
+
+    let op_id = client.queue_call(&admin, &target.address, &func, &args, &salt, &long_delay);
+    let op = client.get_operation(&op_id).unwrap();
+
+    let needed = ledgers_until(op.expires_at, env.ledger().timestamp());
+    assert!(needed > PERSISTENT_TTL_EXTEND_TO);
+    let ttl = env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::CallBoundOperation(op_id))
+    });
+    assert!(
+        ttl >= needed,
+        "record TTL {ttl} does not reach expires_at at {needed} ledgers"
+    );
+}
+
+#[test]
+fn ledgers_until_rounds_up_and_clamps_to_the_network_maximum() {
+    // A 0 or past expiry needs no extra ledgers.
+    assert_eq!(ledgers_until(100, 100), 0);
+    assert_eq!(ledgers_until(99, 100), 0);
+    // Part of a ledger still needs a whole ledger.
+    assert_eq!(ledgers_until(106, 100), 2);
+    assert_eq!(ledgers_until(105, 100), 1);
+    // A window past the network maximum is clamped, never rejected.
+    assert_eq!(ledgers_until(u64::MAX, 0), MAX_PERSISTENT_TTL);
+}
+
+// ── supporting behaviour ─────────────────────────────────────────────────
 
 #[test]
 fn queue_call_requires_admin() {

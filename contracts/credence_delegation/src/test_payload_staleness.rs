@@ -114,6 +114,7 @@ fn stale_delegate_is_rejected() {
         &DelegationType::Attestation,
         &expires_at(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let err = result
@@ -146,6 +147,7 @@ fn exactly_at_limit_delegate_is_accepted() {
         &DelegationType::Attestation,
         &expires_at(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     // If we reach here the delegation was accepted.
 }
@@ -166,6 +168,7 @@ fn fresh_delegate_is_accepted() {
         &DelegationType::Attestation,
         &expires_at(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -208,6 +211,7 @@ fn stale_revoke_is_rejected() {
         &delegate,
         &DelegationType::Attestation,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let err = result
@@ -253,7 +257,12 @@ fn stale_revoke_attest_is_rejected() {
         signature_domain: String::from_str(&e, "CredenceDelegation"),
     };
 
-    let result = client.try_execute_delegated_revoke_attest(&attester, &subject, &payload);
+    let result = client.try_execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 
     let err = result
         .expect_err("a stale revoke-attest payload must be rejected")
@@ -313,6 +322,7 @@ fn future_ledger_number_is_rejected() {
         &DelegationType::Attestation,
         &expires_at(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let err = result

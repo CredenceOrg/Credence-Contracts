@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Checked business-day arithmetic** (`credence_math`): Added `Timestamp::checked_add_business_days(t, n)` that returns `ContractError::Overflow` instead of trapping on overflow; deprecated `Timestamp::add_business_days` now delegates to it. Removed the duplicate `SECONDS_PER_DAY` constant in `timestamp.rs` in favor of `time::SECONDS_PER_DAY` (closes #1892).
+
+- **`fixed_duration_bond` treasury routing** (`fixed_duration_bond`): `collect_fees` now pays the address stored in `FeeConfig.treasury` instead of an arbitrary caller-supplied `recipient`; passing an arbitrary address is no longer possible. Returns `TreasuryNotConfigured` (223) when no fee config exists. `FixedBond` gains a `penalty_treasury: Option<Address>` field snapshotted at creation so `withdraw_early` always routes the penalty to the treasury that was configured when the bond was made — a later `set_penalty_config` call cannot reroute an existing bond's penalty. The `bond_early_exit` event data now includes the resolved treasury address; `fees_collected` event data now carries the fee treasury instead of a recipient. `fixed_duration_bond` added to `scripts/ci-gated-packages.txt`. (Closes #treasury-routing.)
+
 ### Changed
 
 - **Timelock timing bounds**: Bound grace periods to one hour–30 days and queue delays to at most 365 days, returning `ParameterOutOfBounds` for excessive values while preserving the short-delay error (#1960).
@@ -21,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Shared ledger and Stellar Asset test fixtures**: Added timestamp, ledger-sequence, and Stellar Asset registration helpers to `testutils`; migrated `fixed_duration_bond` tests to the shared fixtures (closes #1914).
 - **Multisig signature revocation**: Signers can withdraw their approval from pending, unexpired proposals; the signature count and execution threshold reflect revocations. Added a typed missing-signature error and lifecycle tests (closes #1951).
+- **Bounded bond liquidation scans** (`credence_bond`): Exposed keeper pagination over registered bond holders with generation-checked cursors, lifecycle registry maintenance, and scan-budget coverage (closes #1925).
 - **DataKey fingerprint snapshots**: Added pinned XDR fingerprints for every `DataKey` variant in `credence_registry`, `credence_treasury`, `timelock`, `credence_multisig`, `fixed_duration_bond`, and `bounty-escrow` so storage-key changes cannot silently orphan ledger entries (closes #1758).
 - **Dispute-resolution event schema tests**: Pin the topic order and data types for `created`, `resolved`, and `closed`, and verify failed transitions emit no events (closes #1746).
 - **Dispute-resolution pause controls**: Added admin-configured pause administration with signer-threshold proposals; `create_dispute`, `resolve`, and `close` now reject writes while paused, while reads remain available (closes #1747).
@@ -44,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Relayed delegation signature verification** (`credence_delegation`): Bind Secp256r1 and MLDSA44 signatures to a canonical XDR/SHA-256 digest of the relayed action, reject empty signatures, and preserve Ed25519 Soroban authorization (closes #1920).
 - **Registry bond code hash validation and pause gate** (`credence_registry`): `set_bond_code_hash` now rejects any hash whose length is not exactly 32 bytes at write time — under-length (including empty) input fails with `InvalidStringifiedBytes` (#230) and over-length input with `BytesTooLarge` (#239) — so a malformed reference can no longer be pinned and surface only later as `ContractCodeVerificationFailed` on every `register_trustless` call. `set_bond_code_hash` is now pause-gated like every other admin mutator, and it, `get_bond_code_hash` and `register_trustless` all extend the instance TTL. Tests pin the 0/31/32/33-byte boundaries, the paused-rejection path, and that rejected writes leave the stored hash unchanged (closes #1945).
 
 - **Credence bond claim errors**: Replaced bare claim panics with typed contract errors, reusing `AmountMustBePositive` and appending wire-stable claim error codes 240–244. Added typed-error regression coverage and updated the error catalogue (closes #1700).

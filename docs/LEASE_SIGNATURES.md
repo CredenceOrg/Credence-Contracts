@@ -52,8 +52,10 @@ fn build_payload(
 }
 ```
 
-The payload should be hashed and signed by the owner before the relayer submits
-it to the contract.
+For Secp256r1 and MLDSA44, the owner signs the canonical XDR digest described
+below. The signature is a separate `Bytes` argument to the relayer entrypoint;
+it is not embedded in `DelegatedActionPayload`. Ed25519 remains authorized by
+Soroban's `owner.require_auth()` and does not use this signature argument.
 
 ---
 
@@ -65,8 +67,11 @@ The contract validates a relayed payload in a strict order:
    target, and contract address.
 2. `check_payload_age(...)` — reject stale payloads whose `ledger_number` is too
    old or in the future.
-3. `verify_delegated_signature(...)` — dispatch according to the `scheme` tag.
-4. `consume_nonce(...)` — burn the nonce only after the payload is accepted.
+3. `delegated_action_digest(...)` — build the canonical SHA-256 digest from the
+   payload and the action-specific call arguments.
+4. `verify_delegated_signature(...)` — dispatch the digest and separate
+   signature bytes according to the `scheme` tag.
+5. `consume_nonce(...)` — burn the nonce only after the payload is accepted.
 
 This order matters. A stale or mismatched payload should fail before a nonce is
 consumed, and a replayed payload should not silently look like a fresh request.
@@ -79,7 +84,7 @@ The relay payload uses a wire-stable `scheme` tag:
 
 | Scheme tag | Meaning | Verification path |
 | :--- | :--- | :--- |
-| `0` | `Ed25519` | Verified implicitly by Soroban auth at the call site via `owner.require_auth()` |
+| `0` | `Ed25519` | Verified by Soroban auth through `owner.require_auth()` |
 | `1` | `Secp256r1` | Dispatched to a registered verifier contract |
 | `2` | `MLDSA44` | Dispatched to a registered verifier contract |
 
@@ -88,14 +93,15 @@ deployment. New schemes must be appended at the end only.
 
 ### Ed25519
 
-Legacy delegated requests are implicitly treated as Ed25519. The dispatcher does
-not perform a second cryptographic check for this path; it trusts the Soroban
-auth engine that already validated the owner signature at the call site.
+Legacy delegated requests are implicitly treated as Ed25519. The dispatcher
+calls `owner.require_auth()` for this path and relies on Soroban's auth engine.
 
 ### Secp256r1 and MLDSA44
 
 For these schemes, the contract looks up a registered verifier contract for the
-requested scheme and invokes it with:
+requested scheme and invokes it with the owner, the 32-byte canonical digest,
+and the separate signature argument. These schemes do not require Ed25519
+authorization from `owner.require_auth()`:
 
 ```rust
 fn verify(owner: Address, message: Bytes, signature: Bytes) -> bool
@@ -129,11 +135,59 @@ public contract interface and not depend on human-readable strings.
 
 - Populate `ledger_number` with the current Stellar ledger sequence at signing
   time, not with wall-clock time.
+- Submit within `MAX_PAYLOAD_AGE_LEDGERS` (200 ledger sequences); older payloads
+  fail and must be signed again.
 - Use a fresh nonce from `get_nonce(owner)` for every new relayed request.
 - Re-sign promptly if the payload is stale; a payload that is too old will fail
   before the nonce is consumed.
 - Keep the `signature_domain` and `contract_id` fields consistent with the
   deployment you are targeting.
+
+## Canonical action digest
+
+The digest is `SHA-256` of the XDR serialization of a Soroban `Vec<Val>`, in
+this fixed order:
+
+1. `signature_domain` (`String`, exactly `"CredenceDelegation"`)
+2. `domain` stable `u32` tag (`Delegate = 0`, `RevokeDelegation = 1`, `RevokeAttestation = 2`)
+3. `owner` (`Address`)
+4. `target` (`Address`)
+5. `contract_id` (`Address`)
+6. `nonce` (`u64`)
+7. `scheme` (`u32`)
+8. `ledger_number` (`u32`)
+9. `delegation_type` stable `u32` tag (`Attestation = 0`, `Management = 1`)
+10. `expires_at` (`u64`), only for `execute_delegated_delegate`
+
+`delegation_type` binds the permission scope as well as the payload fields.
+The relayer must construct and sign the digest for the exact call parameters;
+changing a bound field invalidates the signature. The digest has a pinned
+golden vector in `contracts/credence_delegation/src/domain.rs`.
+
+Golden vector (`SHA-256` output):
+
+```text
+signature_domain = "CredenceDelegation"
+domain           = Delegate (0)
+owner            = CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM
+target           = CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4
+contract_id      = CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M
+nonce            = 7
+scheme           = Secp256r1 (1)
+ledger_number    = 1234
+delegation_type  = Management (1)
+expires_at       = 1700000123
+digest           = 472bf01112fa0ca5be0e50cacb45b48c3a5839e18de3f3ec3709166ce8ba800a
+```
+
+The signature bytes are appended as the final argument to each relayer
+entrypoint:
+
+```rust
+execute_delegated_delegate(owner, delegate, delegation_type, expires_at, payload, signature)
+execute_delegated_revoke(owner, delegate, delegation_type, payload, signature)
+execute_delegated_revoke_attest(attester, subject, payload, signature)
+```
 
 A relayer that follows this model can safely submit a signed payload without
 relying on hidden assumptions about the underlying verifier path.

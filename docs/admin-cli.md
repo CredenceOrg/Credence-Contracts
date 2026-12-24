@@ -34,6 +34,8 @@ cargo build -p credence_admin_cli
 | `--contract <C_ADDR>` | `CREDENCE_CONTRACT` | *(required)* | Bech32m contract address (`C…`) to invoke |
 | `--signer <SECRET>` | `CREDENCE_SIGNER` | *(required for `--submit`)* | Stellar secret key (`S…`) of the transaction signer / admin |
 | `--submit` | — | `false` | Sign and submit the transaction; omit for a dry-run |
+| `--fee <STROOPS>` | `CREDENCE_FEE` | `1000000` | Transaction inclusion fee in stroops (minimum `100`) |
+| `--timeout <SECONDS>` | `CREDENCE_TX_TIMEOUT` | `30` | Transaction validity timeout in seconds (`> 0`) |
 
 ---
 
@@ -197,6 +199,202 @@ credence-admin --contract C… arbitration-pause --caller G…
 
 ---
 
+## `fixed_duration_bond` subcommands
+
+### `fixed-bond-set-fee-config`
+
+Calls `set_fee_config(admin, treasury, fee_bps)` on a `fixed_duration_bond` contract.
+Sets the bond-creation fee; `fee_bps = 0` disables it.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  fixed-bond-set-fee-config \
+  --admin    G… \
+  --treasury G… \
+  --fee-bps  50
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--admin G…` | Stellar address | Admin authority address |
+| `--treasury G…` | Stellar address | Address that receives creation fees |
+| `--fee-bps <u32>` | `0..=10000` | Creation fee in basis points (0 disables the fee; validated before any RPC call) |
+
+---
+
+### `fixed-bond-set-penalty-config`
+
+Calls `set_penalty_config(admin, treasury, base_penalty_bps)` on a `fixed_duration_bond` contract.
+Sets the default early-exit penalty for new bonds; `base_penalty_bps = 0` disables early exit.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  fixed-bond-set-penalty-config \
+  --admin            G… \
+  --treasury         G… \
+  --base-penalty-bps 300
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--admin G…` | Stellar address | Admin authority address |
+| `--treasury G…` | Stellar address | Address that receives early-exit penalties |
+| `--base-penalty-bps <u32>` | `0..=10000` | Default penalty in basis points (0 disables early exit; validated before any RPC call) |
+
+---
+
+### `fixed-bond-collect-fees`
+
+Calls `collect_fees(admin, recipient)` on a `fixed_duration_bond` contract.
+Transfers all accumulated creation fees to `recipient`. Panics on-chain if no fees are owed.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  fixed-bond-collect-fees \
+  --admin     G… \
+  --recipient G…
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--admin G…` | Stellar address | Admin authority address |
+| `--recipient G…` | Stellar address | Address that receives the collected fees |
+
+---
+
+### `fixed-bond-transfer-admin`
+
+Calls `transfer_admin(new_admin)` on a `fixed_duration_bond` contract.
+Replaces the current admin. The current admin must authorize the transaction.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  fixed-bond-transfer-admin \
+  --new-admin G…
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--new-admin G…` | Stellar address | Replacement admin address |
+
+---
+
+## Additional `credence_delegation` subcommands
+
+### `delegation-register-verifier`
+
+Calls `register_verifier(admin, scheme, verifier_id)` on a `credence_delegation` contract.
+Maps a signature scheme to its verifier contract, enabling post-quantum and hardware-key support.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  delegation-register-verifier \
+  --admin       G… \
+  --scheme      1 \
+  --verifier-id C…
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--admin G…` | Stellar address | Admin authority address |
+| `--scheme <u32>` | `0..=2` | Signature scheme (0 = Ed25519, 1 = Secp256r1, 2 = MLDSA44; validated before any RPC call) |
+| `--verifier-id C…` | Contract address | Verifier contract address for the given scheme |
+
+---
+
+### `delegation-set-pause-threshold`
+
+Calls `set_pause_threshold(admin, threshold)` on a `credence_delegation` contract.
+Sets the minimum number of pause-signer approvals required to execute a pause proposal.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  delegation-set-pause-threshold \
+  --admin     G… \
+  --threshold 2
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--admin G…` | Stellar address | Admin authority address |
+| `--threshold <u32>` | unsigned integer | Minimum approval count to execute a pause proposal |
+
+---
+
+### `delegation-set-revocation-grace-period`
+
+Calls `set_revocation_grace_period(admin, grace_seconds)` on a `credence_delegation` contract.
+Configures the post-expiry window during which late revocation is still permitted.
+Pass `0` to restore the legacy hard-cliff behaviour (no grace window, unlimited post-expiry revocation).
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  delegation-set-revocation-grace-period \
+  --admin         G… \
+  --grace-seconds 600
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--admin G…` | Stellar address | Admin authority address |
+| `--grace-seconds <u64>` | seconds | Post-expiry grace window (0 restores legacy behaviour; default on-chain is 300 s) |
+
+---
+
+### `delegation-approve-pause-proposal`
+
+Calls `approve_pause_proposal(signer, proposal_id)` on a `credence_delegation` contract.
+Records one pause-signer's approval of an in-flight pause or unpause proposal.
+
+```sh
+credence-admin \
+  --contract C… \
+  --signer   S… \
+  delegation-approve-pause-proposal \
+  --signer      G… \
+  --proposal-id 7
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--signer G…` | Stellar address | Pause-signer address casting the approval |
+| `--proposal-id <u64>` | unsigned integer | Proposal ID to approve |
+
+---
+
+### `delegation-execute-pause-proposal`
+
+Calls `execute_pause_proposal(proposal_id)` on a `credence_delegation` contract.
+Executes a proposal that has collected enough approvals (≥ threshold). Permissionless — any
+caller may trigger execution once the approval threshold is reached.
+
+```sh
+credence-admin \
+  --contract C… \
+  delegation-execute-pause-proposal \
+  --proposal-id 7
+```
+
+| Argument | Type | Description |
+|----------|------|-------------|
+| `--proposal-id <u64>` | unsigned integer | Proposal ID to execute |
+
+---
+
 ## Typed `--arg` values
 
 `--arg` accepts `TYPE:VALUE` pairs. Negative numbers are supported (use
@@ -230,6 +428,8 @@ When `--submit` is **omitted** the CLI builds the full transaction offline
   "function": "set_early_exit_config",
   "network": "Test SDF Network ; September 2015",
   "source": "G…",
+  "fee": 1000000,
+  "timeout": 30,
   "envelope_xdr": "<base64-encoded TransactionEnvelope XDR>",
   "tx_hash": "<hex sha256 of the signature payload>"
 }

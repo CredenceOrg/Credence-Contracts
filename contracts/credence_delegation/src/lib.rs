@@ -11,28 +11,9 @@ use soroban_sdk::panic_with_error;
 use soroban_sdk::{
     contract, contractimpl, contracttype, Address, Env, String, Symbol, TryFromVal, Val, Vec,
 };
+use soroban_sdk::{contract, contractimpl, contracttype, Address, Bytes, Env, Symbol, Vec};
 
-/// Signature domain identifier for the CredenceDelegation contract.
-///
-/// This constant binds signatures to this specific contract, preventing
-/// cross-contract replay attacks where a signature intended for one contract
-/// could be replayed against another. Each contract in the Credence system
-/// has a unique signature domain constant.
-///
-/// # Security
-///
-/// Without domain separation, a signature created for contract A could be
-/// replayed against contract B if both contracts share the same nonce namespace
-/// and signature verification logic. By including this domain in the signed
-/// payload hash, we ensure signatures are only valid for their intended contract.
-///
-/// # Value
-///
-/// The domain is a human-readable string that uniquely identifies this contract
-/// within the Credence system. It should be included in the signed payload hash
-/// along with other payload fields (nonce, deadline, etc.).
-#[allow(dead_code)]
-const SIGNATURE_DOMAIN: &str = "CredenceDelegation";
+use soroban_sdk::String;
 
 pub mod audit;
 pub mod domain;
@@ -40,7 +21,7 @@ pub mod nonce;
 pub mod pausable;
 pub mod verifier;
 
-pub use domain::{DelegatedActionPayload, DomainTag};
+pub use domain::{DelegatedActionPayload, DomainTag, SIGNATURE_DOMAIN};
 pub use pausable::PauseProposalView;
 pub use verifier::SchemeTag;
 
@@ -488,10 +469,11 @@ impl CredenceDelegation {
     /// * `contract_id`— must match this deployment (prevents cross-contract replay)
     /// * `nonce`      — consumed and incremented on success
     ///
-    /// `owner.require_auth()` is still called so the Soroban auth engine
-    /// validates the underlying transaction signature. The same expiry bounds
-    /// as [`Self::delegate`] apply before nonce consumption, so invalid
-    /// expiries cannot burn a relayed payload's nonce.
+    /// Ed25519 payloads are authorized through Soroban's `owner.require_auth()`.
+    /// Secp256r1 and MLDSA44 use the separate `signature` argument and a
+    /// registered verifier. The same expiry bounds as [`Self::delegate`] apply
+    /// before nonce consumption, so invalid expiries cannot burn a relayed
+    /// payload's nonce.
     ///
     /// # Expiry Validation (Boundary Enforcement)
     /// - **Lower bound**: `expires_at > now` (strictly greater)
@@ -505,10 +487,10 @@ impl CredenceDelegation {
         delegation_type: DelegationType,
         expires_at: u64,
         payload: DelegatedActionPayload,
+        signature: Bytes,
     ) -> Delegation {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
-        owner.require_auth();
 
         // Domain-separated payload verification
         domain::verify_payload(&e, &payload, DomainTag::Delegate, &owner, &delegate);
@@ -518,16 +500,11 @@ impl CredenceDelegation {
         // but before nonce consumption (so a stale payload does not burn a nonce slot).
         domain::check_payload_age(&e, &payload);
 
-        // Signature scheme dispatch: Ed25519 is covered by owner.require_auth() above;
-        // Secp256r1/MLDSA44 dispatch to their registered verifier contracts.
+        // Ed25519 uses Soroban auth; other schemes dispatch to their verifier.
         let scheme = domain::decode_scheme_safe(&payload);
-        verifier::verify_delegated_signature(
-            &e,
-            &owner,
-            &soroban_sdk::Bytes::new(&e),
-            &soroban_sdk::Bytes::new(&e),
-            scheme.to_u32(),
-        );
+        let digest =
+            domain::delegated_action_digest(&e, &payload, &delegation_type, Some(expires_at));
+        verifier::verify_delegated_signature(&e, &owner, &digest, &signature, scheme.to_u32());
 
         Self::validate_delegation_expiry(&e, expires_at);
 
@@ -548,6 +525,8 @@ impl CredenceDelegation {
     ///
     /// Payload domain must be `DomainTag::RevokeDelegation` — a signature
     /// produced for `execute_delegated_delegate` cannot be replayed here.
+    /// The signature is passed separately from the payload. Ed25519 uses
+    /// `owner.require_auth()`; Secp256r1 and MLDSA44 use the registered verifier.
     ///
     /// Validation order is explicit and security-critical:
     /// 1. Domain-separated payload verification
@@ -563,10 +542,10 @@ impl CredenceDelegation {
         delegate: Address,
         delegation_type: DelegationType,
         payload: DelegatedActionPayload,
+        signature: Bytes,
     ) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
-        owner.require_auth();
 
         domain::verify_payload(&e, &payload, DomainTag::RevokeDelegation, &owner, &delegate);
 
@@ -575,13 +554,8 @@ impl CredenceDelegation {
 
         // Signature scheme dispatch for non-Ed25519 schemes.
         let scheme = domain::decode_scheme_safe(&payload);
-        verifier::verify_delegated_signature(
-            &e,
-            &owner,
-            &soroban_sdk::Bytes::new(&e),
-            &soroban_sdk::Bytes::new(&e),
-            scheme.to_u32(),
-        );
+        let digest = domain::delegated_action_digest(&e, &payload, &delegation_type, None);
+        verifier::verify_delegated_signature(&e, &owner, &digest, &signature, scheme.to_u32());
 
         nonce::consume_nonce(&e, &owner, payload.nonce);
 
@@ -591,6 +565,8 @@ impl CredenceDelegation {
     /// Relayer-friendly variant of `revoke_attestation`.
     ///
     /// Payload domain must be `DomainTag::RevokeAttestation`.
+    /// The signature is passed separately from the payload. Ed25519 uses
+    /// `attester.require_auth()`; Secp256r1 and MLDSA44 use the registered verifier.
     ///
     /// Validation order is explicit and security-critical:
     /// 1. Domain-separated payload verification
@@ -605,10 +581,10 @@ impl CredenceDelegation {
         attester: Address,
         subject: Address,
         payload: DelegatedActionPayload,
+        signature: Bytes,
     ) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
-        attester.require_auth();
 
         domain::verify_payload(
             &e,
@@ -623,13 +599,9 @@ impl CredenceDelegation {
 
         // Signature scheme dispatch for non-Ed25519 schemes.
         let scheme = domain::decode_scheme_safe(&payload);
-        verifier::verify_delegated_signature(
-            &e,
-            &attester,
-            &soroban_sdk::Bytes::new(&e),
-            &soroban_sdk::Bytes::new(&e),
-            scheme.to_u32(),
-        );
+        let delegation_type = DelegationType::Attestation;
+        let digest = domain::delegated_action_digest(&e, &payload, &delegation_type, None);
+        verifier::verify_delegated_signature(&e, &attester, &digest, &signature, scheme.to_u32());
 
         nonce::consume_nonce(&e, &attester, payload.nonce);
 
@@ -637,7 +609,7 @@ impl CredenceDelegation {
             &e,
             attester,
             subject,
-            DelegationType::Attestation,
+            delegation_type,
             "attestation",
         );
     }
@@ -1520,6 +1492,10 @@ mod test_boundary_recovery;
 
 #[cfg(test)]
 mod test_summary;
+mod test_budget_helper;
+
+#[cfg(test)]
+mod test_budget_ceilings;
 
 #[cfg(test)]
 mod test_verifier;
