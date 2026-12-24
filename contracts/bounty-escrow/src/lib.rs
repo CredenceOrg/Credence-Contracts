@@ -565,6 +565,7 @@ impl BountyEscrow {
     /// Set the arbitration contract address that will be used to resolve disputes.
     /// Only the admin may call this.
     pub fn set_arbitration_contract(env: Env, contract: Address) {
+        let admin = Self::get_admin(env.clone());
         admin.require_auth();
         env.storage()
             .instance()
@@ -583,7 +584,7 @@ impl BountyEscrow {
     pub fn open_dispute(env: Env, caller: Address, id: u64, arbitration_dispute_id: u64) {
         caller.require_auth();
         let key = DataKey::Escrow(id);
-        let escrow = load_escrow(&env, &key);
+        let mut escrow = load_escrow(&env, &key);
         if escrow.depositor != caller && escrow.beneficiary != caller {
             panic_with_error!(&env, ContractError::NotEscrowParty);
         }
@@ -594,17 +595,20 @@ impl BountyEscrow {
             panic_with_error!(&env, ContractError::EscrowNotDisputable);
         }
 
-        let arbitration_contract: Address = env
+        // The arbitration contract must be configured before a dispute can be bound.
+        if !env
             .storage()
             .instance()
-            .get(&DataKey::ArbitrationContract)
-            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized));
+            .has(&DataKey::ArbitrationContract)
+        {
+            panic_with_error!(&env, ContractError::NotInitialized);
+        }
 
         // Bind the escrow to the arbitration dispute by storing the dispute id.
         env.storage()
             .persistent()
             .set(&DataKey::EscrowDispute(id), &arbitration_dispute_id);
-        bump_persistent(&env, &key);
+        bump_persistent(&env, &DataKey::EscrowDispute(id));
 
         escrow.status = EscrowStatus::Disputed;
         env.storage().persistent().set(&key, &escrow);
@@ -626,7 +630,7 @@ impl BountyEscrow {
     ///   in a `Resolved` status, or the outcome is 0 (tie/no-quorum).
     pub fn settle_dispute(env: Env, id: u64) {
         let key = DataKey::Escrow(id);
-        let escrow = load_escrow(&env, &key);
+        let mut escrow = load_escrow(&env, &key);
         if !is_disputed(escrow.status) {
             panic_with_error!(&env, ContractError::EscrowNotDisputed);
         }
@@ -713,6 +717,7 @@ impl BountyEscrow {
     /// Returns the escrow to the `Locked` state so funds can be released or refunded
     /// normally. Emits `("escrow_dispute_cleared", id)`.
     pub fn clear_dispute(env: Env, id: u64) {
+        let admin = Self::get_admin(env.clone());
         admin.require_auth();
         let key = DataKey::Escrow(id);
         let mut escrow = load_escrow(&env, &key);
