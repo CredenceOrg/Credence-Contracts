@@ -195,6 +195,28 @@ impl DisputeResolutionContract {
         pausable::execute_pause_proposal(&env, proposal_id)
     }
 
+    /// Shared helper: bump the dispute counter, check for overflow/collision,
+    /// store the new dispute, and return its ID.
+    ///
+    /// Returns `DisputeError::IdOverflow` if the counter would wrap past
+    /// `u64::MAX`, and `DisputeError::IdCollision` if the generated ID already
+    /// has a dispute stored under `DataKey::Dispute(id)`.
+    fn allocate_dispute_id(env: &Env) -> Result<u64, DisputeError> {
+        let counter_key = DataKey::DisputeCounter;
+        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
+        let next_id = id.checked_add(1).ok_or(DisputeError::IdOverflow)?;
+
+        // Defensive: ensure we never overwrite an existing dispute.
+        let dispute_key = DataKey::Dispute(next_id);
+        if env.storage().persistent().has(&dispute_key) {
+            return Err(DisputeError::IdCollision);
+        }
+
+        env.storage().instance().set(&counter_key, &next_id);
+
+        Ok(next_id)
+    }
+
     /// Create a new dispute and return its unique `u64` ID.
     ///
     /// The `creator` must authorize the call. The `resolver` is the only
@@ -209,19 +231,12 @@ impl DisputeResolutionContract {
         pausable::require_not_paused(&env);
         creator.require_auth();
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
-
         let dispute = Dispute {
             id,
             creator: creator.clone(),
@@ -295,17 +310,12 @@ impl DisputeResolutionContract {
         }
 
         let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
 
         let dispute = Dispute {
             id,

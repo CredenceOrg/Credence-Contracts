@@ -18,9 +18,13 @@ pub enum DisputeError {
     /// The arbitration dispute does not exist in the given arbitration contract.
     ArbitrationDisputeNotFound = 8,
     /// The dispute creator is not the creator of the arbitration dispute.
-    ArbitrationCreatorMismatch = 9,
+    ArbitrationCreatorMismatch = 11,
     /// The `(arbitration_contract, arbitration_dispute_id)` pair is already
     /// bound to another dispute.
-    ArbitrationAlreadyBound = 10,
+    ArbitrationAlreadyBound = 12,
+    /// dispute ID counter overflow (bumped past u64::MAX).
+    IdOverflow = 8,
+    /// dispute ID collision (attempted to reuse an existing dispute key).
+    IdCollision = 9,
 }
 
