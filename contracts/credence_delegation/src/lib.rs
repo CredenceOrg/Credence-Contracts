@@ -1491,6 +1491,15 @@ mod test_operator_epoch_guard;
 mod test_boundary_recovery;
 
 #[cfg(test)]
+mod test_nonce_replay;
+
+#[cfg(test)]
+mod test_payload_staleness;
+
+#[cfg(test)]
+mod test_events_schema;
+
+#[cfg(test)]
 mod test_summary;
 mod test_budget_helper;
 
