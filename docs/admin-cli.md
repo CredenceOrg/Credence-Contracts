@@ -34,6 +34,8 @@ cargo build -p credence_admin_cli
 | `--contract <C_ADDR>` | `CREDENCE_CONTRACT` | *(required)* | Bech32m contract address (`C…`) to invoke |
 | `--signer <SECRET>` | `CREDENCE_SIGNER` | *(required for `--submit`)* | Stellar secret key (`S…`) of the transaction signer / admin |
 | `--submit` | — | `false` | Sign and submit the transaction; omit for a dry-run |
+| `--fee <STROOPS>` | `CREDENCE_FEE` | `1000000` | Transaction inclusion fee in stroops (minimum `100`) |
+| `--timeout <SECONDS>` | `CREDENCE_TX_TIMEOUT` | `30` | Transaction validity timeout in seconds (`> 0`) |
 
 ---
 
@@ -426,6 +428,8 @@ When `--submit` is **omitted** the CLI builds the full transaction offline
   "function": "set_early_exit_config",
   "network": "Test SDF Network ; September 2015",
   "source": "G…",
+  "fee": 1000000,
+  "timeout": 30,
   "envelope_xdr": "<base64-encoded TransactionEnvelope XDR>",
   "tx_hash": "<hex sha256 of the signature payload>"
 }
