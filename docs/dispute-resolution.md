@@ -62,6 +62,7 @@ Valid state transitions:
 | `ArbitrationAlreadyBound` | 10 | The `(arbitration_contract, arbitration_dispute_id)` pair is already bound. |
 | `IdOverflow` | 11 | The dispute ID counter would overflow past `u64::MAX`. |
 | `IdCollision` | 12 | The next dispute ID already has a dispute stored under it. |
+| `CursorOutOfRange` | 13 | Pagination cursor is greater than or equal to the indexed dispute count. |
 
 Pause administration errors use the shared `credence_errors::ContractError`
 catalogue, including `AlreadyInitialized`, `NotInitialized`, `NotAdmin`,
@@ -207,4 +208,5 @@ the original behaviour exactly: its plain address resolver resolves it as before
 | `ArbitrationAlreadyBound`   | 10   | The `(arbitration_contract, arbitration_dispute_id)` pair is bound. |
 | `IdOverflow` | 11 | The dispute ID counter would overflow past `u64::MAX`. |
 | `IdCollision` | 12 | The next dispute ID already has a dispute stored under it. |
+| `CursorOutOfRange` | 13 | Pagination cursor is greater than or equal to the indexed dispute count. |
 

@@ -26,5 +26,7 @@ pub enum DisputeError {
     IdOverflow = 11,
     /// The next dispute ID already has a dispute stored under it.
     IdCollision = 12,
+    /// Pagination cursor is greater than or equal to the indexed dispute count.
+    CursorOutOfRange = 13,
 }
 

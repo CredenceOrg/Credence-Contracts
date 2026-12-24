@@ -38,6 +38,7 @@ fn wire_codes_are_stable() {
     assert_eq!(DisputeError::ArbitrationAlreadyBound as u32, 10);
     assert_eq!(DisputeError::IdOverflow as u32, 11);
     assert_eq!(DisputeError::IdCollision as u32, 12);
+    assert_eq!(DisputeError::CursorOutOfRange as u32, 13);
 }
 
 #[test]
