@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn test_codes_upgrade_authorization() {
-        assert_eq!(ContractError::UpgradeAuthorizationAlreadyExists as u32, 128);
+        assert_eq!(ContractError::UpgradeAuthorizationAlreadyExists as u32, 133);
         assert_eq!(ContractError::UpgradeAuthorizationNotFound as u32, 129);
         assert_eq!(ContractError::UpgradeSelfRoleNotAllowed as u32, 130);
         assert_eq!(ContractError::LastUpgradeAdmin as u32, 131);
@@ -189,31 +189,31 @@ mod tests {
         assert_eq!(ContractError::CooldownRequestNotFound as u32, 237);
         assert_eq!(ContractError::CooldownPeriodNotElapsed as u32, 238);
         assert_eq!(ContractError::BytesTooLarge as u32, 239);
-        assert_eq!(ContractError::ClaimAlreadyProcessed as u32, 240);
-        assert_eq!(ContractError::ClaimExpired as u32, 241);
-        assert_eq!(ContractError::ClaimNotFound as u32, 242);
+        assert_eq!(ContractError::ClaimAlreadyProcessed as u32, 250);
+        assert_eq!(ContractError::ClaimExpired as u32, 251);
+        assert_eq!(ContractError::ClaimNotFound as u32, 252);
         assert_eq!(ContractError::NoPendingClaims as u32, 243);
         assert_eq!(ContractError::NoValidClaimsToProcess as u32, 244);
-        assert_eq!(ContractError::BondAmountBelowMinimum as u32, 240);
-        assert_eq!(ContractError::BondAmountExceedsMaximum as u32, 241);
-        assert_eq!(ContractError::BondDurationTooShort as u32, 242);
-        assert_eq!(ContractError::BondDurationTooLong as u32, 243);
-        assert_eq!(ContractError::InvalidRecipient as u32, 244);
-        assert_eq!(ContractError::UpgradeNotAuthorized as u32, 240);
-        assert_eq!(ContractError::UpgradeAuthNotActive as u32, 241);
-        assert_eq!(ContractError::UpgradeAuthExpired as u32, 242);
-        assert_eq!(ContractError::UpgradeProposalNotPending as u32, 243);
-        assert_eq!(ContractError::UpgradeProposalAlreadyApproved as u32, 244);
+        assert_eq!(ContractError::BondAmountBelowMinimum as u32, 257);
+        assert_eq!(ContractError::BondAmountExceedsMaximum as u32, 258);
+        assert_eq!(ContractError::BondDurationTooShort as u32, 259);
+        assert_eq!(ContractError::BondDurationTooLong as u32, 260);
+        assert_eq!(ContractError::InvalidRecipient as u32, 261);
+        assert_eq!(ContractError::UpgradeNotAuthorized as u32, 262);
+        assert_eq!(ContractError::UpgradeAuthNotActive as u32, 263);
+        assert_eq!(ContractError::UpgradeAuthExpired as u32, 264);
+        assert_eq!(ContractError::UpgradeProposalNotPending as u32, 265);
+        assert_eq!(ContractError::UpgradeProposalAlreadyApproved as u32, 266);
         assert_eq!(ContractError::UpgradeProposalNotApproved as u32, 245);
         assert_eq!(ContractError::UpgradeImplementationMismatch as u32, 246);
         assert_eq!(ContractError::ImplementationNotSet as u32, 247);
         assert_eq!(ContractError::SameImplementation as u32, 248);
-        assert_eq!(ContractError::NoFeesToCollect as u32, 240);
-        assert_eq!(ContractError::LockupAlreadyElapsed as u32, 241);
-        assert_eq!(ContractError::InvalidFeeBps as u32, 240);
-        assert_eq!(ContractError::SlashRecordNotFound as u32, 241);
-        assert_eq!(ContractError::SameLedgerSlashBlocked as u32, 242);
-        assert_eq!(ContractError::SameLedgerCooldownBlocked as u32, 243);
+        assert_eq!(ContractError::NoFeesToCollect as u32, 273);
+        assert_eq!(ContractError::LockupAlreadyElapsed as u32, 274);
+        assert_eq!(ContractError::InvalidFeeBps as u32, 253);
+        assert_eq!(ContractError::SlashRecordNotFound as u32, 254);
+        assert_eq!(ContractError::SameLedgerSlashBlocked as u32, 255);
+        assert_eq!(ContractError::SameLedgerCooldownBlocked as u32, 256);
     }
 
     #[test]
@@ -294,6 +294,12 @@ mod tests {
         assert_eq!(ContractError::RefundExceedsRemaining as u32, 804);
         assert_eq!(ContractError::InvalidEscrowExpiry as u32, 805);
         assert_eq!(ContractError::NotEscrowParty as u32, 806);
+        assert_eq!(ContractError::EscrowAlreadyDisputed as u32, 807);
+        assert_eq!(ContractError::EscrowNotDisputable as u32, 808);
+        assert_eq!(ContractError::EscrowNotDisputed as u32, 809);
+        assert_eq!(ContractError::ArbitrationNotResolved as u32, 810);
+        assert_eq!(ContractError::ArbitrationTied as u32, 811);
+        assert_eq!(ContractError::ArbitrationNoQuorum as u32, 812);
     }
 
     // ---------------------------------------------------------------------------
@@ -563,6 +569,12 @@ mod tests {
             ContractError::RefundExceedsRemaining,
             ContractError::InvalidEscrowExpiry,
             ContractError::NotEscrowParty,
+            ContractError::EscrowAlreadyDisputed,
+            ContractError::EscrowNotDisputable,
+            ContractError::EscrowNotDisputed,
+            ContractError::ArbitrationNotResolved,
+            ContractError::ArbitrationTied,
+            ContractError::ArbitrationNoQuorum,
         ];
         for v in &escrow_variants {
             assert_eq!(
@@ -1522,12 +1534,12 @@ mod tests {
             ContractError::DuplicateIdempotencyKey => true,
             ContractError::InvalidStringifiedBytes => true,
             ContractError::InvariantViolation => false, // post-write drift
-            ContractError::SnapshotGenerationMismatch => false,
+            ContractError::SnapshotGenerationMismatch => true, // refetch the generation, then retry
             ContractError::TreasuryNotConfigured => true, // admin can configure treasury then retry
-            ContractError::DomainMismatch => false,       // payload binding
-            ContractError::BatchTooLarge => true,         // reduce batch size
-            ContractError::EmptyBatch => true,            // supply at least one item
-            ContractError::BytesTooLarge => true,         // resubmit with shorter input
+            ContractError::DomainMismatch => false,     // payload binding
+            ContractError::BatchTooLarge => true,       // reduce batch size
+            ContractError::EmptyBatch => true,          // supply at least one item
+            ContractError::BytesTooLarge => true,       // resubmit with shorter input
             ContractError::ClaimAlreadyProcessed => false,
             ContractError::ClaimExpired => false,
             ContractError::ClaimNotFound => true,
@@ -1608,7 +1620,7 @@ mod tests {
             ContractError::TreasuryBeneficiaryMismatch => true, // call with the correct treasury address
             ContractError::CorridorNotRegistered => true, // admin registers the corridor, then retry
             ContractError::TokenChangeWithBalance => true, // drain treasury to zero, then retry
-            ContractError::SignatureNotFound => true, // sign before retrying
+            ContractError::SignatureNotFound => true,     // sign before retrying
 
             // Registry pagination: caller can supply a valid cursor.
             ContractError::CursorOutOfRange => true,
@@ -1628,6 +1640,12 @@ mod tests {
             ContractError::RefundExceedsRemaining => true,
             ContractError::InvalidEscrowExpiry => true,
             ContractError::NotEscrowParty => true,
+            ContractError::EscrowAlreadyDisputed => true,
+            ContractError::EscrowNotDisputable => true,
+            ContractError::EscrowNotDisputed => true,
+            ContractError::ArbitrationNotResolved => true,
+            ContractError::ArbitrationTied => true,
+            ContractError::ArbitrationNoQuorum => true,
             ContractError::GovernanceApproverMismatch => true,
             ContractError::GovernanceApprovalExpired => true,
             ContractError::GovernanceApprovalCategoryMismatch => true,
@@ -1639,6 +1657,23 @@ mod tests {
             ContractError::EmergencyRecordNotFound => true,
             ContractError::EmergencyTransitionNotFound => true,
             ContractError::DrainRecordNotFound => true,
+
+            // Bond/token inputs: caller corrects the amount, allowance,
+            // network or target, or waits for the required state.
+            ContractError::NegativeAmount => true, // pass a non-negative amount
+            ContractError::InsufficientTokenAllowance => true, // approve more, then retry
+            ContractError::UnsupportedStellarNetwork => true, // call on a supported network
+            ContractError::InvalidTokenAmount => true, // pass a valid token amount
+            ContractError::TokenTransferFailed => true, // fund/approve the account, then retry
+            ContractError::TokenApproveFailed => true, // fix the approval inputs, then retry
+            ContractError::WithdrawalNotRequested => true, // request withdrawal first
+            ContractError::BondNotEligibleForLiquidation => true, // wait until it becomes eligible
+            ContractError::SelfTransferNotAllowed => true, // choose a different recipient
+
+            // Attestation payload limits: caller shrinks or lowers the input.
+            ContractError::AttestationDataTooLarge => true, // send smaller data
+            ContractError::AttestationMultiplierExceedsMax => true, // lower the multiplier
+            ContractError::AttestationMaxWeightExceedsMax => true, // lower the max weight
         }
     }
 
@@ -1831,6 +1866,9 @@ mod tests {
     #[test]
     fn test_require_within_ttl_happy_path() {
         use soroban_sdk::Env;
+        // The macro expands to `timestamp >= now + 1`; clippy's int_plus_one
+        // suggestion does not apply to a macro argument chosen by the test.
+        #[allow(clippy::int_plus_one)]
         fn test_valid() -> Result<(), ContractError> {
             let e = Env::default();
             let now = e.ledger().timestamp();
@@ -1856,6 +1894,9 @@ mod tests {
     #[test]
     fn test_require_within_ttl_rejects_already_expired() {
         use soroban_sdk::Env;
+        // `timestamp >= 0_u64` below is always true; that is the point of the
+        // expired-at-zero case, so silence the type-limits lint for it.
+        #[allow(unused_comparisons)]
         fn test_expired() -> Result<(), ContractError> {
             let e = Env::default();
             let now = e.ledger().timestamp();

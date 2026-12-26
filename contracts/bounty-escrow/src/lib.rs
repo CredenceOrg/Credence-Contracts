@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
 use credence_errors::ContractError;
+use interfaces::arbitration::{ArbitrationClient, ArbitrationDispute, ArbitrationStatus};
 use soroban_sdk::{
     contract, contractimpl, contracttype, panic_with_error, token, Address, Env, Symbol, Vec,
 };
@@ -26,6 +27,7 @@ pub enum EscrowStatus {
     PartiallyRefunded = 1,
     Released = 2,
     Refunded = 3,
+    Disputed = 4,
 }
 
 #[contracttype]
@@ -57,6 +59,8 @@ pub enum DataKey {
     PauseApproval(u32, Address),
     PauseApprovalCount(u32),
     PendingAdmin,
+    ArbitrationContract,
+    EscrowDispute(u64),
 }
 
 #[contracttype]
@@ -241,6 +245,10 @@ fn is_open(status: EscrowStatus) -> bool {
     status == EscrowStatus::Locked || status == EscrowStatus::PartiallyRefunded
 }
 
+fn is_disputed(status: EscrowStatus) -> bool {
+    status == EscrowStatus::Disputed
+}
+
 #[contract]
 pub struct BountyEscrow;
 
@@ -346,6 +354,9 @@ impl BountyEscrow {
         if caller != escrow.depositor && caller != admin {
             panic_with_error!(&env, ContractError::NotEscrowParty);
         }
+        if is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotReleasable);
+        }
         if !is_open(escrow.status) || escrow.remaining_amount <= 0 {
             panic_with_error!(&env, ContractError::EscrowNotReleasable);
         }
@@ -378,6 +389,9 @@ impl BountyEscrow {
         let key = DataKey::Escrow(id);
         let mut escrow = load_escrow(&env, &key);
         escrow.depositor.require_auth();
+        if is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotRefundable);
+        }
         if !is_open(escrow.status) {
             panic_with_error!(&env, ContractError::EscrowNotRefundable);
         }
@@ -546,6 +560,177 @@ impl BountyEscrow {
             (Symbol::new(&env, "admin_proposal_cancelled"),),
             (current_admin, pending),
         );
+    }
+
+    /// Set the arbitration contract address that will be used to resolve disputes.
+    /// Only the admin may call this.
+    pub fn set_arbitration_contract(env: Env, contract: Address) {
+        let admin = Self::get_admin(env.clone());
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ArbitrationContract, &contract);
+        env.events()
+            .publish((Symbol::new(&env, "arb_contract_set"),), (contract,));
+    }
+
+    /// Bind an open escrow to an arbitration dispute id.
+    ///
+    /// `caller` must be the depositor or beneficiary of the escrow.
+    /// The escrow must be in the `Locked` or `PartiallyRefunded` state (not
+    /// already `Released`, `Refunded`, or `Disputed`).
+    ///
+    /// Emits `("escrow_disputed", id)` → `(dispute_id, arbitration_dispute_id)`.
+    pub fn open_dispute(env: Env, caller: Address, id: u64, arbitration_dispute_id: u64) {
+        caller.require_auth();
+        let key = DataKey::Escrow(id);
+        let mut escrow = load_escrow(&env, &key);
+        if escrow.depositor != caller && escrow.beneficiary != caller {
+            panic_with_error!(&env, ContractError::NotEscrowParty);
+        }
+        if is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowAlreadyDisputed);
+        }
+        if !is_open(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotDisputable);
+        }
+
+        // The arbitration contract must be configured before a dispute can be bound.
+        if !env
+            .storage()
+            .instance()
+            .has(&DataKey::ArbitrationContract)
+        {
+            panic_with_error!(&env, ContractError::NotInitialized);
+        }
+
+        // Bind the escrow to the arbitration dispute by storing the dispute id.
+        env.storage()
+            .persistent()
+            .set(&DataKey::EscrowDispute(id), &arbitration_dispute_id);
+        bump_persistent(&env, &DataKey::EscrowDispute(id));
+
+        escrow.status = EscrowStatus::Disputed;
+        env.storage().persistent().set(&key, &escrow);
+        bump_persistent(&env, &key);
+
+        env.events().publish(
+            (Symbol::new(&env, "escrow_disputed"), id),
+            (id, arbitration_dispute_id),
+        );
+    }
+
+    /// Read the arbitration ruling for a disputed escrow and pay out according to
+    /// the outcome. Only final `Resolved` rulings with a recognised outcome are
+    /// accepted; ties and no-quorum leave the escrow disputed.
+    ///
+    /// # Errors
+    /// - `ContractError::EscrowNotDisputed` – the escrow is not currently disputed.
+    /// - `ContractError::ArbitrationNotResolved` – the arbitration dispute is not
+    ///   in a `Resolved` status, or the outcome is 0 (tie/no-quorum).
+    pub fn settle_dispute(env: Env, id: u64) {
+        let key = DataKey::Escrow(id);
+        let mut escrow = load_escrow(&env, &key);
+        if !is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotDisputed);
+        }
+
+        let arbitration_contract: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::ArbitrationContract)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized));
+
+        // Read the arbitration dispute id stored when the escrow was bound to dispute.
+        let arbitration_dispute_id: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::EscrowDispute(id))
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::EscrowNotDisputed));
+
+        // Read the arbitration dispute ruling.
+        let ruling: ArbitrationDispute = ArbitrationClient::new(&env, &arbitration_contract)
+            .get_dispute(&arbitration_dispute_id);
+
+        // Verify the ruling using the same logic as verify_ruling in dispute_resolution.
+        match ruling.status {
+            ArbitrationStatus::Resolved => {
+                if ruling.outcome == 0 {
+                    panic_with_error!(&env, ContractError::ArbitrationNotResolved);
+                }
+                // Outcome 1 = beneficiary wins, outcome 2 = depositor wins
+                if ruling.outcome == 1 {
+                    // Beneficiary wins: pay full remaining amount to beneficiary
+                    let payout = escrow.remaining_amount;
+                    escrow.remaining_amount = 0;
+                    escrow.status = EscrowStatus::Released;
+                    env.storage().persistent().set(&key, &escrow);
+                    bump_persistent(&env, &key);
+
+                    token::Client::new(&env, &token_address(&env)).transfer(
+                        &env.current_contract_address(),
+                        &escrow.beneficiary,
+                        &payout,
+                    );
+
+                    env.events().publish(
+                        (Symbol::new(&env, "escrow_released"), id),
+                        (escrow.beneficiary, payout),
+                    );
+                } else if ruling.outcome == 2 {
+                    // Depositor wins: pay full remaining amount to depositor
+                    let payout = escrow.remaining_amount;
+                    escrow.remaining_amount = 0;
+                    escrow.status = EscrowStatus::Released;
+                    env.storage().persistent().set(&key, &escrow);
+                    bump_persistent(&env, &key);
+
+                    token::Client::new(&env, &token_address(&env)).transfer(
+                        &env.current_contract_address(),
+                        &escrow.depositor,
+                        &payout,
+                    );
+
+                    env.events().publish(
+                        (Symbol::new(&env, "escrow_released"), id),
+                        (escrow.depositor, payout),
+                    );
+                } else {
+                    panic_with_error!(&env, ContractError::ArbitrationNotResolved);
+                }
+            }
+            ArbitrationStatus::Tied => {
+                // Tie: leave escrow disputed, admin must clear it
+                panic_with_error!(&env, ContractError::ArbitrationTied);
+            }
+            ArbitrationStatus::NoQuorum => {
+                // No quorum: leave escrow disputed, admin must clear it
+                panic_with_error!(&env, ContractError::ArbitrationNoQuorum);
+            }
+            _ => panic_with_error!(&env, ContractError::ArbitrationNotResolved),
+        }
+    }
+
+    /// Clear a disputed escrow when the arbitration ruling is a tie or no-quorum,
+    /// or when the admin wants to reset the dispute. Only the admin may call this.
+    ///
+    /// Returns the escrow to the `Locked` state so funds can be released or refunded
+    /// normally. Emits `("escrow_dispute_cleared", id)`.
+    pub fn clear_dispute(env: Env, id: u64) {
+        let admin = Self::get_admin(env.clone());
+        admin.require_auth();
+        let key = DataKey::Escrow(id);
+        let mut escrow = load_escrow(&env, &key);
+        if !is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotDisputed);
+        }
+        // Reset to Locked so release/refund can proceed.
+        escrow.status = EscrowStatus::Locked;
+        env.storage().persistent().set(&key, &escrow);
+        bump_persistent(&env, &key);
+
+        env.events()
+            .publish((Symbol::new(&env, "escrow_dispute_cleared"), id), (id,));
     }
 }
 

@@ -2,7 +2,7 @@
 use credence_errors::ContractError;
 use interfaces::arbitration::{ArbitrationClient, ArbitrationDispute, ArbitrationStatus};
 use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short, vec, Address, Env, IntoVal, Symbol,
+    contract, contractimpl, contracttype, symbol_short, vec, Address, Env, IntoVal, Symbol, Vec,
 };
 mod error;
 pub use error::DisputeError;
@@ -13,6 +13,9 @@ mod test_dispute_error;
 
 #[cfg(test)]
 mod test_lifecycle;
+
+#[cfg(test)]
+mod test_indexes;
 
 /// Lifecycle state of a dispute.
 ///
@@ -61,18 +64,111 @@ pub struct ArbitrationBinding {
     pub arbitration_dispute_id: u64,
 }
 
-const STORAGE_TTL_EXTEND_TO: u32 = 3600;
+// ─── Storage TTL ─────────────────────────────────────────────────────────────
+//
+// Disputes must outlive the arbitration ruling they may depend on, which can
+// take days, so the persistent window matches `arbitration` and
+// `credence_registry` (~180 days at a 5 s ledger cadence).
+
+/// Persistent-storage TTL: the Soroban network cap (~180 days at 5 s/ledger).
+const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
+/// Extend persistent entries once their remaining TTL drops to half of
+/// [`PERSISTENT_TTL_EXTEND_TO`].
+const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
+
+/// Instance-storage TTL: one year of ledgers at a 5 s ledger cadence.
+const INSTANCE_TTL_EXTEND_TO: u32 = 31_536_000;
+/// Extend the instance entry once its remaining TTL drops to half of
+/// [`INSTANCE_TTL_EXTEND_TO`].
+const INSTANCE_TTL_THRESHOLD: u32 = INSTANCE_TTL_EXTEND_TO / 2;
 
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
-        .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
 }
 
 fn bump_persistent_ttl(e: &Env, key: DataKey) {
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+const MAX_ITER_HARD_CAP: u32 = 200;
+const DEFAULT_MAX_ITER: u32 = 50;
+
+fn append_index_entry(
+    e: &Env,
+    count_key: DataKey,
+    entry_key_fn: impl FnOnce(u32) -> DataKey,
+    id: u64,
+) {
+    let index: u32 = e.storage().persistent().get(&count_key).unwrap_or(0);
+    let next_count = index
+        .checked_add(1)
+        .unwrap_or_else(|| e.panic_with_error(ContractError::Overflow));
+    let entry_key = entry_key_fn(index);
+    e.storage().persistent().set(&entry_key, &id);
+    bump_persistent_ttl(e, entry_key);
+    e.storage().persistent().set(&count_key, &next_count);
+    bump_persistent_ttl(e, count_key);
+}
+
+fn record_dispute_indexes(e: &Env, creator: &Address, resolver: &Address, id: u64) {
+    append_index_entry(
+        e,
+        DataKey::CreatorDisputeCount(creator.clone()),
+        |index| DataKey::CreatorDispute(creator.clone(), index),
+        id,
+    );
+    append_index_entry(
+        e,
+        DataKey::ResolverDisputeCount(resolver.clone()),
+        |index| DataKey::ResolverDispute(resolver.clone(), index),
+        id,
+    );
+}
+
+fn get_indexed_disputes_page(
+    e: &Env,
+    count_key: DataKey,
+    entry_key_fn: impl Fn(u32) -> DataKey,
+    cursor: u32,
+    limit: u32,
+) -> Result<(Vec<u64>, Option<u32>), DisputeError> {
+    bump_instance_ttl(e);
+    let dispute_count: u32 = if let Some(count) = e.storage().persistent().get(&count_key) {
+        bump_persistent_ttl(e, count_key);
+        count
+    } else {
+        0
+    };
+
+    if cursor >= dispute_count {
+        return Err(DisputeError::CursorOutOfRange);
+    }
+
+    let effective_limit = if limit == 0 {
+        DEFAULT_MAX_ITER
+    } else {
+        limit.min(MAX_ITER_HARD_CAP)
+    };
+    let end = cursor.saturating_add(effective_limit).min(dispute_count);
+    let mut page = Vec::new(e);
+    for index in cursor..end {
+        let key = entry_key_fn(index);
+        if let Some(dispute_id) = e.storage().persistent().get::<_, u64>(&key) {
+            bump_persistent_ttl(e, key);
+            page.push_back(dispute_id);
+        }
+    }
+
+    let next_cursor = if end >= dispute_count {
+        None
+    } else {
+        Some(end)
+    };
+    Ok((page, next_cursor))
 }
 
 /// Read a dispute's arbitration binding, refreshing its TTL when present.
@@ -84,7 +180,7 @@ fn get_binding(e: &Env, id: u64) -> Option<ArbitrationBinding> {
         .get::<DataKey, ArbitrationBinding>(&key)?;
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
     Some(binding)
 }
 
@@ -127,6 +223,14 @@ pub enum DataKey {
     /// bound `dispute_resolution` dispute id, preventing the same arbitration
     /// dispute from being bound more than once.
     ArbitrationBound(Address, u64),
+    /// Indexed dispute id for a creator at creation-order position `index`.
+    CreatorDispute(Address, u32),
+    /// Total number of disputes indexed for a creator.
+    CreatorDisputeCount(Address),
+    /// Indexed dispute id for a resolver at creation-order position `index`.
+    ResolverDispute(Address, u32),
+    /// Total number of disputes indexed for a resolver.
+    ResolverDisputeCount(Address),
 }
 
 #[contract]
@@ -195,6 +299,28 @@ impl DisputeResolutionContract {
         pausable::execute_pause_proposal(&env, proposal_id)
     }
 
+    /// Shared helper: bump the dispute counter, check for overflow/collision,
+    /// and return the new dispute's ID.
+    ///
+    /// Returns `DisputeError::IdOverflow` if the counter would wrap past
+    /// `u64::MAX`, and `DisputeError::IdCollision` if the generated ID already
+    /// has a dispute stored under `DataKey::Dispute(id)`.
+    fn allocate_dispute_id(env: &Env) -> Result<u64, DisputeError> {
+        let counter_key = DataKey::DisputeCounter;
+        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
+        let next_id = id.checked_add(1).ok_or(DisputeError::IdOverflow)?;
+
+        // Defensive: ensure we never overwrite an existing dispute.
+        let dispute_key = DataKey::Dispute(next_id);
+        if env.storage().persistent().has(&dispute_key) {
+            return Err(DisputeError::IdCollision);
+        }
+
+        env.storage().instance().set(&counter_key, &next_id);
+
+        Ok(next_id)
+    }
+
     /// Create a new dispute and return its unique `u64` ID.
     ///
     /// The `creator` must authorize the call. The `resolver` is the only
@@ -209,19 +335,12 @@ impl DisputeResolutionContract {
         pausable::require_not_paused(&env);
         creator.require_auth();
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match Self::allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
-
         let dispute = Dispute {
             id,
             creator: creator.clone(),
@@ -232,6 +351,7 @@ impl DisputeResolutionContract {
         // Store in persistent storage with TTL extension.
         env.storage().persistent().set(&dispute_key, &dispute);
         bump_persistent_ttl(&env, dispute_key);
+        record_dispute_indexes(&env, &creator, &resolver, id);
 
         env.events()
             .publish((symbol_short!("created"), id), (creator, resolver));
@@ -294,18 +414,12 @@ impl DisputeResolutionContract {
             env.panic_with_error(DisputeError::ArbitrationAlreadyBound);
         }
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match Self::allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
 
         let dispute = Dispute {
             id,
@@ -326,6 +440,7 @@ impl DisputeResolutionContract {
 
         env.storage().persistent().set(&bound_key, &id);
         bump_persistent_ttl(&env, bound_key);
+        record_dispute_indexes(&env, &creator, &arbitration_contract, id);
 
         env.events().publish(
             (symbol_short!("created"), id),
@@ -505,6 +620,54 @@ impl DisputeResolutionContract {
             .ok_or(DisputeError::DisputeNotFound)?;
         bump_persistent_ttl(&env, key);
         Ok(dispute)
+    }
+
+    /// Get a paginated list of dispute IDs created by an address.
+    ///
+    /// The cursor is a 0-based index in creation order. Each page reads at most
+    /// 200 indexed entries; a zero limit uses the default of 50.
+    ///
+    /// # Errors
+    /// - `CursorOutOfRange` – `cursor` is greater than or equal to the
+    ///                        creator's indexed dispute count.
+    pub fn get_disputes_by_creator(
+        env: Env,
+        creator: Address,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<(Vec<u64>, Option<u32>), DisputeError> {
+        get_indexed_disputes_page(
+            &env,
+            DataKey::CreatorDisputeCount(creator.clone()),
+            |index| DataKey::CreatorDispute(creator.clone(), index),
+            cursor,
+            limit,
+        )
+    }
+
+    /// Get a paginated list of dispute IDs assigned to a resolver address.
+    ///
+    /// The cursor is a 0-based index in creation order. Each page reads at most
+    /// 200 indexed entries; a zero limit uses the default of 50.
+    /// Arbitration-backed disputes are indexed under their arbitration contract
+    /// address as the resolver.
+    ///
+    /// # Errors
+    /// - `CursorOutOfRange` – `cursor` is greater than or equal to the
+    ///                        resolver's indexed dispute count.
+    pub fn get_disputes_by_resolver(
+        env: Env,
+        resolver: Address,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<(Vec<u64>, Option<u32>), DisputeError> {
+        get_indexed_disputes_page(
+            &env,
+            DataKey::ResolverDisputeCount(resolver.clone()),
+            |index| DataKey::ResolverDispute(resolver.clone(), index),
+            cursor,
+            limit,
+        )
     }
 }
 

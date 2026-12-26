@@ -26,6 +26,9 @@ pub trait SorobanRpc {
     /// Submit a signed transaction to the RPC endpoint.
     fn send_transaction(&self, tx: Transaction) -> Result<SubmitResult>;
 
+    /// Get the status of a submitted transaction by hash.
+    fn get_transaction(&self, hash: &str) -> Result<SubmitResult>;
+
     /// Simulate a transaction without signing or submitting, returning the decoded `ScVal`.
     fn simulate_transaction(&self, tx: &Transaction) -> Result<ScVal>;
 }
@@ -78,6 +81,22 @@ impl SorobanRpc for LiveRpc {
                 .send_transaction(tx)
                 .await
                 .map_err(|e| anyhow!("send_transaction failed: {e:?}"))?;
+            #[allow(clippy::disallowed_macros)]
+            let status = format!("{:?}", resp.status);
+            Ok(SubmitResult {
+                status,
+                hash: resp.hash,
+            })
+        })
+    }
+
+    fn get_transaction(&self, hash: &str) -> Result<SubmitResult> {
+        self.runtime.block_on(async {
+            let resp = self
+                .server
+                .get_transaction(hash)
+                .await
+                .map_err(|e| anyhow!("get_transaction failed: {e:?}"))?;
             #[allow(clippy::disallowed_macros)]
             let status = format!("{:?}", resp.status);
             Ok(SubmitResult {

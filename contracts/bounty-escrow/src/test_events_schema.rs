@@ -238,3 +238,37 @@ fn rejected_calls_emit_no_events() {
     );
     assert_no_contract_events(&f.env, &f.contract_id);
 }
+
+#[test]
+fn escrow_disputed_event_schema_matches() {
+    let f = setup();
+    let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+    let arb_contract = Address::generate(&f.env);
+    f.client.set_arbitration_contract(&arb_contract);
+
+    f.client.open_dispute(&f.depositor, &id, &1);
+
+    let (topics, data) = only_contract_event(&f.env, &f.contract_id);
+    assert_eq!(topics.len(), 2, "escrow_disputed must have 2 topics");
+    assert_eq!(
+        decode::<Symbol>(&f.env, topics.get(0).unwrap(), "topic[0]"),
+        Symbol::new(&f.env, "escrow_disputed")
+    );
+    assert_eq!(
+        decode::<u64>(&f.env, topics.get(1).unwrap(), "topic[1]"),
+        id
+    );
+    let (dispute_id, arbitration_dispute_id): (u64, u64) =
+        decode(&f.env, data, "escrow_disputed data (u64, u64)");
+    assert_eq!(dispute_id, id);
+    assert_eq!(arbitration_dispute_id, 1);
+}
+
+#[test]
+fn escrow_dispute_settled_event_schema_matches_beneficiary_win() {
+    let f = setup();
+    let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
+    let arb_contract = Address::generate(&f.env);
+    f.client.set_arbitration_contract(&arb_contract);
+    f.client.open_dispute(&f.depositor, &id, &1);
+}
