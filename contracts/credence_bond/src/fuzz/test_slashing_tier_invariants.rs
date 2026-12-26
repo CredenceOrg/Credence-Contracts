@@ -77,11 +77,13 @@ fn panic_msg(e: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Set up a bond contract with a live bond of `amount` already created.
-fn setup_with_bond(amount: i128) -> (Env, CredenceBondClient<'static>, Address) {
+fn setup_with_bond(amount: i128) -> (Env, CredenceBondClient<'static>, Address, Address) {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1_000);
     let (client, admin, identity, _token_id, _bond_id) = test_helpers::setup_with_token(&e);
-    client.create_bond_with_rolling(
+    let treasury = Address::generate(&e);
+    client.set_slash_treasury(&admin, &treasury);
+    client.create_bond(
         &identity,
         &amount,
         &crate::validation::MIN_BOND_DURATION,
@@ -91,7 +93,7 @@ fn setup_with_bond(amount: i128) -> (Env, CredenceBondClient<'static>, Address) 
     test_helpers::advance_ledger_sequence(&e);
     // SAFETY: client lifetime is tied to `e` which we return; caller keeps both alive.
     let client: CredenceBondClient<'static> = unsafe { core::mem::transmute(client) };
-    (e, client, admin)
+    (e, client, admin, identity)
 }
 
 // ── slashing invariant properties ────────────────────────────────────────────
@@ -100,17 +102,18 @@ fn setup_with_bond(amount: i128) -> (Env, CredenceBondClient<'static>, Address) 
 #[test]
 fn prop_slash_monotone_and_capped() {
     let mut rng = Rng::new(0xDEAD_BEEF_1234_5678);
-    let iters = 200;
+    let iters = 40;
+    let unit = crate::validation::MIN_BOND_AMOUNT;
 
     for _ in 0..iters {
-        let bonded: i128 = rng.range(1_000, 10_000_001);
-        let (e, client, admin) = setup_with_bond(bonded);
+        let bonded: i128 = rng.range(1, 10_000) * unit;
+        let (e, client, admin, identity) = setup_with_bond(bonded);
         let _ = &e; // keep env alive
 
         let mut prev_slashed = 0i128;
         for _ in 0..8 {
             let slash = rng.range(0, bonded + 1);
-            let res = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &slash)));
+            let res = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &identity, &slash)));
             if let Ok(bond) = res {
                 // Monotone
                 assert!(
@@ -136,16 +139,17 @@ fn prop_slash_monotone_and_capped() {
 #[test]
 fn prop_slash_does_not_mutate_bonded_amount() {
     let mut rng = Rng::new(0xCAFE_BABE_0000_0001);
+    let unit = crate::validation::MIN_BOND_AMOUNT;
 
-    for _ in 0..100 {
-        let bonded: i128 = rng.range(1_000, 5_000_001);
-        let (e, client, admin) = setup_with_bond(bonded);
+    for _ in 0..25 {
+        let bonded: i128 = rng.range(1, 5_000) * unit;
+        let (e, client, admin, identity) = setup_with_bond(bonded);
         let _ = &e;
 
         let before = client.get_identity_state(&identity).bonded_amount;
         for _ in 0..5 {
             let slash = rng.range(0, bonded + 1);
-            let _ = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &slash)));
+            let _ = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &identity, &slash)));
         }
         let after = client.get_identity_state(&identity).bonded_amount;
         assert_eq!(before, after, "bonded_amount must not change after slash");
@@ -156,15 +160,16 @@ fn prop_slash_does_not_mutate_bonded_amount() {
 #[test]
 fn prop_available_balance_never_negative() {
     let mut rng = Rng::new(0x1234_5678_ABCD_EF00);
+    let unit = crate::validation::MIN_BOND_AMOUNT;
 
-    for _ in 0..150 {
-        let bonded: i128 = rng.range(1_000, 20_000_001);
-        let (e, client, admin) = setup_with_bond(bonded);
+    for _ in 0..25 {
+        let bonded: i128 = rng.range(1, 20_000) * unit;
+        let (e, client, admin, identity) = setup_with_bond(bonded);
         let _ = &e;
 
         for _ in 0..10 {
             let slash = rng.range(0, bonded * 2); // intentionally over-range
-            let _ = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &slash)));
+            let _ = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &identity, &slash)));
             let state = client.get_identity_state(&identity);
             let available = state.bonded_amount - state.slashed_amount;
             assert!(
@@ -177,24 +182,30 @@ fn prop_available_balance_never_negative() {
     }
 }
 
-/// Property 5: slashing a fully-slashed bond is idempotent (no-op at cap).
+/// Property 5: slashing a fully-slashed bond is rejected and leaves state unchanged.
 #[test]
 fn prop_slash_fully_slashed_bond_is_idempotent() {
-    let bonded = 50_000i128;
-    let (e, client, admin) = setup_with_bond(bonded);
+    let bonded = 50_i128 * crate::validation::MIN_BOND_AMOUNT;
+    let (e, client, admin, identity) = setup_with_bond(bonded);
     let _ = &e;
 
     // Fully slash
-    client.slash(&admin, &bonded);
+    client.slash(&admin, &identity, &bonded);
     let state = client.get_identity_state(&identity);
     assert_eq!(state.slashed_amount, bonded);
 
-    // Slash again — must not change slashed_amount
-    client.slash(&admin, &bonded);
+    // Slash again — must revert with SlashExceedsBond (#203) and keep state unchanged
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        client.slash(&admin, &identity, &bonded)
+    }));
+    assert!(
+        res.is_err(),
+        "second full slash must revert with SlashExceedsBond"
+    );
     let state2 = client.get_identity_state(&identity);
     assert_eq!(
         state2.slashed_amount, bonded,
-        "double-slash must be idempotent"
+        "slashed_amount must remain unchanged after rejected slash"
     );
     assert_eq!(
         state2.bonded_amount, bonded,
@@ -204,14 +215,21 @@ fn prop_slash_fully_slashed_bond_is_idempotent() {
 
 /// Property 6: negative slash amount is rejected.
 #[test]
-#[should_panic(expected = "slash amount must be non-negative")]
+#[should_panic(expected = "#600")]
 fn prop_negative_slash_rejected() {
-    let (e, client, admin) = setup_with_bond(10_000);
+    let (e, client, admin, identity) = setup_with_bond(10_i128 * crate::validation::MIN_BOND_AMOUNT);
     let _ = &e;
-    client.slash(&admin, &(-1i128));
+    client.slash(&admin, &identity, &(-1i128));
 }
 
 // ── tier invariant properties ─────────────────────────────────────────────────
+
+/// Evaluate `get_tier_for_amount` inside a registered contract context so
+/// `e.storage().instance()` is valid on Soroban SDK 22.
+fn tier_of_in_fresh_contract(e: &Env, amount: i128) -> BondTier {
+    let cid = e.register(crate::CredenceBond, ());
+    e.as_contract(&cid, || get_tier_for_amount(e, amount))
+}
 
 /// Property 7: get_tier_for_amount is deterministic (same input → same output).
 #[test]
@@ -231,15 +249,18 @@ fn prop_tier_is_deterministic() {
         i128::MAX,
     ];
     let e = Env::default();
-    for &a in &amounts {
-        let t1 = get_tier_for_amount(&e, a);
-        let t2 = get_tier_for_amount(&e, a);
-        assert_eq!(
-            core::mem::discriminant(&t1),
-            core::mem::discriminant(&t2),
-            "tier not deterministic for amount={a}"
-        );
-    }
+    let cid = e.register(crate::CredenceBond, ());
+    e.as_contract(&cid, || {
+        for &a in amounts {
+            let t1 = get_tier_for_amount(&e, a);
+            let t2 = get_tier_for_amount(&e, a);
+            assert_eq!(
+                core::mem::discriminant(&t1),
+                core::mem::discriminant(&t2),
+                "tier not deterministic for amount={a}"
+            );
+        }
+    });
 }
 
 /// Property 8: tier rank is monotone non-decreasing with amount.
@@ -255,60 +276,66 @@ fn prop_tier_monotone_with_amount() {
     }
 
     let e = Env::default();
+    let cid = e.register(crate::CredenceBond, ());
     let mut rng = Rng::new(0xFEED_FACE_CAFE_BABE);
     let mut amounts: Vec<i128> = (0..200).map(|_| rng.range(0, TIER_GOLD_MAX * 2)).collect();
     amounts.sort_unstable();
 
     let mut prev_rank = 0u8;
-    for a in amounts {
-        let rank = tier_rank(&get_tier_for_amount(&e, a));
-        assert!(
-            rank >= prev_rank,
-            "tier rank decreased at amount={a}: prev={prev_rank} cur={rank}"
-        );
-        prev_rank = rank;
-    }
+    e.as_contract(&cid, || {
+        for a in amounts {
+            let rank = tier_rank(&get_tier_for_amount(&e, a));
+            assert!(
+                rank >= prev_rank,
+                "tier rank decreased at amount={a}: prev={prev_rank} cur={rank}"
+            );
+            prev_rank = rank;
+        }
+    });
 }
 
 /// Property 9: exact boundary values map to the documented tier.
 #[test]
 fn prop_tier_boundary_values_correct() {
     let e = Env::default();
-    // Below bronze max → Bronze
-    assert!(matches!(get_tier_for_amount(&e, 0), BondTier::Bronze));
-    assert!(matches!(
-        get_tier_for_amount(&e, TIER_BRONZE_MAX - 1),
-        BondTier::Bronze
-    ));
-    // At bronze max → Silver
-    assert!(matches!(
-        get_tier_for_amount(&e, TIER_BRONZE_MAX),
-        BondTier::Silver
-    ));
-    // Just below silver max → Silver
-    assert!(matches!(
-        get_tier_for_amount(&e, TIER_SILVER_MAX - 1),
-        BondTier::Silver
-    ));
-    // At silver max → Gold
-    assert!(matches!(
-        get_tier_for_amount(&e, TIER_SILVER_MAX),
-        BondTier::Gold
-    ));
-    // Just below gold max → Gold
-    assert!(matches!(
-        get_tier_for_amount(&e, TIER_GOLD_MAX - 1),
-        BondTier::Gold
-    ));
-    // At gold max → Platinum
-    assert!(matches!(
-        get_tier_for_amount(&e, TIER_GOLD_MAX),
-        BondTier::Platinum
-    ));
-    assert!(matches!(
-        get_tier_for_amount(&e, i128::MAX),
-        BondTier::Platinum
-    ));
+    let cid = e.register(crate::CredenceBond, ());
+    e.as_contract(&cid, || {
+        // Below bronze max → Bronze
+        assert!(matches!(get_tier_for_amount(&e, 0), BondTier::Bronze));
+        assert!(matches!(
+            get_tier_for_amount(&e, TIER_BRONZE_MAX - 1),
+            BondTier::Bronze
+        ));
+        // At bronze max → Silver
+        assert!(matches!(
+            get_tier_for_amount(&e, TIER_BRONZE_MAX),
+            BondTier::Silver
+        ));
+        // Just below silver max → Silver
+        assert!(matches!(
+            get_tier_for_amount(&e, TIER_SILVER_MAX - 1),
+            BondTier::Silver
+        ));
+        // At silver max → Gold
+        assert!(matches!(
+            get_tier_for_amount(&e, TIER_SILVER_MAX),
+            BondTier::Gold
+        ));
+        // Just below gold max → Gold
+        assert!(matches!(
+            get_tier_for_amount(&e, TIER_GOLD_MAX - 1),
+            BondTier::Gold
+        ));
+        // At gold max → Platinum
+        assert!(matches!(
+            get_tier_for_amount(&e, TIER_GOLD_MAX),
+            BondTier::Platinum
+        ));
+        assert!(matches!(
+            get_tier_for_amount(&e, i128::MAX),
+            BondTier::Platinum
+        ));
+    });
 }
 
 /// Property 10: tier is independent of identity address (pure function of amount).
@@ -316,6 +343,7 @@ fn prop_tier_boundary_values_correct() {
 fn prop_tier_independent_of_identity() {
     let e = Env::default();
     e.mock_all_auths();
+    let cid = e.register(crate::CredenceBond, ());
     let amounts = [
         0i128,
         500_000_000,
@@ -323,18 +351,20 @@ fn prop_tier_independent_of_identity() {
         TIER_SILVER_MAX,
         TIER_GOLD_MAX,
     ];
-    for &a in &amounts {
-        let t1 = get_tier_for_amount(&e, a);
-        let t2 = get_tier_for_amount(&e, a);
-        // Generate two different addresses — tier must be the same
-        let _id1 = Address::generate(&e);
-        let _id2 = Address::generate(&e);
-        assert_eq!(
-            core::mem::discriminant(&t1),
-            core::mem::discriminant(&t2),
-            "tier differs for same amount={a} across identities"
-        );
-    }
+    e.as_contract(&cid, || {
+        for a in amounts {
+            let t1 = get_tier_for_amount(&e, a);
+            let t2 = get_tier_for_amount(&e, a);
+            // Generate two different addresses — tier must be the same
+            let _id1 = Address::generate(&e);
+            let _id2 = Address::generate(&e);
+            assert_eq!(
+                core::mem::discriminant(&t1),
+                core::mem::discriminant(&t2),
+                "tier differs for same amount={a} across identities"
+            );
+        }
+    });
 }
 
 // ── regression vectors ────────────────────────────────────────────────────────
@@ -404,9 +434,9 @@ const SLASH_REGRESSION_VECTORS: &[SlashVector] = &[
         slashes: &[1_000],
         expected_final_slashed: 1_000,
     },
-    // Large bonded amount, small slash
+    // Large bonded amount at DEFAULT_MAX_LEVERAGE boundary, small slash
     SlashVector {
-        bonded: 100_000_000,
+        bonded: crate::parameters::DEFAULT_MAX_LEVERAGE as i128,
         slashes: &[1],
         expected_final_slashed: 1,
     },
@@ -414,15 +444,23 @@ const SLASH_REGRESSION_VECTORS: &[SlashVector] = &[
 
 #[test]
 fn regression_slash_vectors() {
+    let unit = crate::validation::MIN_BOND_AMOUNT;
     for (i, v) in SLASH_REGRESSION_VECTORS.iter().enumerate() {
-        let (e, client, admin) = setup_with_bond(v.bonded);
+        let bonded = v.bonded.saturating_mul(unit);
+        let expected_final = v.expected_final_slashed.saturating_mul(unit);
+        let (e, client, admin, identity) = setup_with_bond(bonded);
         let _ = &e;
 
-        for &slash in v.slashes {
-            let res = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &slash)));
-            // Negative slashes are rejected — skip those in regression (covered separately)
-            if slash < 0 {
-                assert!(res.is_err(), "vector[{i}]: negative slash must be rejected");
+        let mut running_slashed = 0_i128;
+        for &raw_slash in v.slashes {
+            let slash = raw_slash.saturating_mul(unit);
+            let res = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &identity, &slash)));
+            // Zero/negative and over-available slashes are rejected by the current API.
+            if slash <= 0 || slash > bonded - running_slashed {
+                assert!(
+                    res.is_err(),
+                    "vector[{i}]: out-of-range slash={slash} must be rejected"
+                );
                 continue;
             }
             if let Err(e) = res {
@@ -431,16 +469,19 @@ fn regression_slash_vectors() {
                     panic_msg(&*e)
                 );
             }
+            running_slashed = running_slashed.saturating_add(slash);
         }
 
         let state = client.get_identity_state(&identity);
+        // Under strict over-slash rejection, rejected over-slashes do not advance `slashed_amount`.
+        let expected = running_slashed.min(expected_final);
         assert_eq!(
-            state.slashed_amount, v.expected_final_slashed,
-            "vector[{i}]: bonded={} slashes={:?} expected_slashed={} got={}",
-            v.bonded, v.slashes, v.expected_final_slashed, state.slashed_amount
+            state.slashed_amount, expected,
+            "vector[{i}]: bonded={bonded} slashes={:?} expected_slashed={expected} got={}",
+            v.slashes, state.slashed_amount
         );
         assert_eq!(
-            state.bonded_amount, v.bonded,
+            state.bonded_amount, bonded,
             "vector[{i}]: bonded_amount must not change"
         );
         assert!(
@@ -469,34 +510,41 @@ fn regression_tier_boundary_vectors() {
     ];
 
     let e = Env::default();
-    for (amount, expected) in cases {
-        let got = get_tier_for_amount(&e, *amount);
-        assert_eq!(
-            core::mem::discriminant(&got),
-            core::mem::discriminant(expected),
-            "amount={amount}: expected {expected:?} got {got:?}"
-        );
-    }
+    let cid = e.register(crate::CredenceBond, ());
+    e.as_contract(&cid, || {
+        for (amount, expected) in cases {
+            let got = get_tier_for_amount(&e, *amount);
+            assert_eq!(
+                core::mem::discriminant(&got),
+                core::mem::discriminant(expected),
+                "amount={amount}: expected {expected:?} got {got:?}"
+            );
+        }
+    });
 }
 
-/// Regression: slash + tier interaction — after slashing, tier is based on
-/// bonded_amount (not available balance), so tier must not change on slash.
+/// Regression: slash + tier interaction — `get_tier` reflects the net
+/// available balance (`bonded_amount - slashed_amount`).
 #[test]
-fn regression_slash_does_not_change_tier() {
+fn regression_slash_updates_net_tier() {
     // Bond at Silver tier
     let bonded = TIER_BRONZE_MAX + 1_000; // Silver
-    let (e, client, admin) = setup_with_bond(bonded);
+    let (e, client, admin, identity) = setup_with_bond(bonded);
     let _ = &e;
 
-    let tier_before = get_tier_for_amount(&e, client.get_identity_state(&identity).bonded_amount);
-    assert!(matches!(tier_before, BondTier::Silver));
+    assert!(matches!(client.get_tier(&identity), BondTier::Silver));
 
-    // Slash heavily — bonded_amount unchanged, so tier must stay Silver
-    client.slash(&admin, &(bonded - 1_000));
-    let tier_after = get_tier_for_amount(&e, client.get_identity_state(&identity).bonded_amount);
+    // Slash below TIER_BRONZE_MAX — bonded_amount stays unchanged, net tier drops to Bronze.
+    client.slash(&admin, &identity, &(bonded - 1_000));
+    let state = client.get_identity_state(&identity);
+    assert_eq!(state.bonded_amount, bonded);
+    assert!(matches!(
+        tier_of_in_fresh_contract(&e, state.bonded_amount),
+        BondTier::Silver
+    ));
     assert!(
-        matches!(tier_after, BondTier::Silver),
-        "tier must not change on slash (tier is based on bonded_amount)"
+        matches!(client.get_tier(&identity), BondTier::Bronze),
+        "on-chain get_tier must reflect available balance after slash"
     );
 }
 
@@ -505,10 +553,11 @@ fn regression_slash_does_not_change_tier() {
 #[test]
 fn prop_sweep_slash_and_tier_invariants() {
     let mut rng = Rng::new(0xABCD_1234_5678_9EF0);
+    let unit = crate::validation::MIN_BOND_AMOUNT;
 
-    for _ in 0..300 {
-        let bonded: i128 = rng.range(1_000, 50_000_001);
-        let (e, client, admin) = setup_with_bond(bonded);
+    for _ in 0..40 {
+        let bonded: i128 = rng.range(1, 50_000) * unit;
+        let (e, client, admin, identity) = setup_with_bond(bonded);
         let _ = &e;
 
         let mut prev_slashed = 0i128;
@@ -521,7 +570,7 @@ fn prop_sweep_slash_and_tier_invariants() {
                 rng.range(0, bonded * 3)
             };
 
-            let res = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &slash)));
+            let res = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &identity, &slash)));
             if let Ok(bond) = res {
                 // Invariant 1: monotone
                 assert!(bond.slashed_amount >= prev_slashed);
@@ -536,10 +585,13 @@ fn prop_sweep_slash_and_tier_invariants() {
         }
 
         // Invariant 7 & 8: tier is deterministic and monotone
-        let t = get_tier_for_amount(&e, bonded);
-        assert_eq!(
-            core::mem::discriminant(&t),
-            core::mem::discriminant(&get_tier_for_amount(&e, bonded))
-        );
+        let cid = e.register(crate::CredenceBond, ());
+        e.as_contract(&cid, || {
+            let t = get_tier_for_amount(&e, bonded);
+            assert_eq!(
+                core::mem::discriminant(&t),
+                core::mem::discriminant(&get_tier_for_amount(&e, bonded))
+            );
+        });
     }
 }

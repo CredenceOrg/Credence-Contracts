@@ -56,16 +56,12 @@ mod validation;
 pub mod verifier;
 mod weighted_attestation;
 
-// [pre-broken on main] #[path = "fuzz/test_weighted_attestation_rounding.rs"]
-// [pre-broken on main] mod test_weighted_attestation_rounding;
-
-// [pre-broken on main] #[path = "fuzz/test_slashing_tier_invariants.rs"]
-// [pre-broken on main] mod test_slashing_tier_invariants;
-
-// [pre-broken on main] mod test_weighted_attestation;
-
-// [pre-broken on main] #[path = "fuzz/test_normalization_invariant.rs"]
-// [pre-broken on main] mod test_normalization_invariant;
+#[cfg(test)]
+mod fuzz;
+#[cfg(test)]
+mod test_tier_boundary_fuzz;
+#[cfg(test)]
+mod test_weighted_attestation;
 
 #[path = "types/mod.rs"]
 pub mod types;
@@ -498,22 +494,30 @@ pub enum DataKey {
     /// Mark that a hash has been used. Value: `bool`.
     HashExists(String),
     // --- Governance slash approval namespace (appended) ---
+    /// Governance slash-approval namespace, sub-keyed by [`GovernanceKey`].
+    Governance(GovernanceKey),
+}
+
+/// Sub-key namespace for governance slash-approval storage entries.
+#[contracttype]
+#[derive(Clone)]
+pub enum GovernanceKey {
     /// Slash proposal by id. Value: [`governance_approval::SlashProposal`].
-    GovernanceProposal(u64),
+    Proposal(u64),
     /// Vote cast on a slash proposal. Value: `bool`.
-    GovernanceVote(u64, Address),
+    Vote(u64, Address),
     /// Configured governor addresses. Value: `Vec<Address>`.
-    GovernanceGovernors,
+    Governors,
     /// Quorum threshold in basis points. Value: `u32`.
-    GovernanceQuorumBps,
+    QuorumBps,
     /// Minimum number of governors that must vote. Value: `u32`.
-    GovernanceMinGovernors,
+    MinGovernors,
     /// Delegated voter for a governor. Value: `Address`.
-    GovernanceDelegate(Address),
+    Delegate(Address),
     /// Monotonic slash proposal id counter. Value: `u64`.
-    GovernanceNextProposalId,
+    NextProposalId,
     /// Whether direct admin slashing requires an approved proposal. Value: `bool`.
-    GovernanceRequiredForSlash,
+    RequiredForSlash,
 }
 
 /// Sub-key namespace for upgrade-authorization storage entries.
@@ -3794,18 +3798,16 @@ impl CredenceBond {
 
         let mut page = soroban_sdk::Vec::new(&e);
 
-        if start >= evidence_ids.len() as u32 {
+        if start >= evidence_ids.len() {
             return page;
         }
 
-        let end_idx = if (start as usize) + (effective_limit as usize) > evidence_ids.len() {
-            evidence_ids.len()
-        } else {
-            (start as usize) + (effective_limit as usize)
-        };
+        let end_idx = start
+            .saturating_add(effective_limit)
+            .min(evidence_ids.len());
 
-        for i in start as usize..end_idx {
-            if let Some(id) = evidence_ids.get(i as u32) {
+        for i in start..end_idx {
+            if let Some(id) = evidence_ids.get(i) {
                 let ev = evidence::get_evidence(&e, id);
                 page.push_back(ev);
             }
