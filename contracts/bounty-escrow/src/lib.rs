@@ -81,6 +81,12 @@ fn bump_persistent<K: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(env: &Env, ke
         .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
+fn bump_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
 pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u32) -> Vec<u64> {
     let index: Vec<u64> = env
         .storage()
@@ -247,6 +253,7 @@ pub struct BountyEscrow;
 #[contractimpl]
 impl BountyEscrow {
     pub fn initialize(env: Env, admin: Address, token: Address) {
+        bump_instance_ttl(&env);
         admin.require_auth();
         if env.storage().instance().has(&DataKey::Admin) {
             panic_with_error!(&env, ContractError::AlreadyInitialized);
@@ -273,6 +280,7 @@ impl BountyEscrow {
         amount: i128,
         expires_at: u64,
     ) -> u64 {
+        bump_instance_ttl(&env);
         pausable::require_not_paused(&env);
         depositor.require_auth();
         if amount <= 0 {
@@ -334,6 +342,7 @@ impl BountyEscrow {
     /// Pays the full remaining balance to the beneficiary. `caller` must be the
     /// escrow's depositor or the contract admin and must authorize the call.
     pub fn release(env: Env, caller: Address, id: u64) {
+        bump_instance_ttl(&env);
         pausable::require_not_paused(&env);
         caller.require_auth();
         let key = DataKey::Escrow(id);
@@ -371,6 +380,7 @@ impl BountyEscrow {
     /// Returns `amount` to the depositor once the escrow has expired. Leaves the
     /// escrow `PartiallyRefunded` until the remaining balance reaches zero.
     pub fn refund(env: Env, id: u64, amount: i128) {
+        bump_instance_ttl(&env);
         // Refund stays available during pauses so depositors can recover expired funds.
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
@@ -410,6 +420,7 @@ impl BountyEscrow {
     }
 
     pub fn get_escrow(env: Env, id: u64) -> Option<Escrow> {
+        bump_instance_ttl(&env);
         let key = DataKey::Escrow(id);
         let escrow: Option<Escrow> = env.storage().persistent().get(&key);
         // Refresh the TTL on read so monitoring/indexer polling keeps live
@@ -423,6 +434,7 @@ impl BountyEscrow {
     /// Returns up to `limit` matching bounty IDs, with `limit` capped at
     /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u32) -> Vec<u64> {
+        bump_instance_ttl(&env);
         get_high_value_bounties(env, min_amount, start, limit)
     }
 
@@ -434,6 +446,7 @@ impl BountyEscrow {
         start: u32,
         limit: u32,
     ) -> Vec<u64> {
+        bump_instance_ttl(&env);
         query_expiring_bounties(env, window_seconds, start, limit)
     }
 
@@ -445,16 +458,19 @@ impl BountyEscrow {
         start: u32,
         limit: u32,
     ) -> DepositorStats {
+        bump_instance_ttl(&env);
         get_depositor_stats(env, depositor, start, limit)
     }
 
     /// Aggregates stats over up to `limit` index entries, with `limit` capped
     /// at `MAX_SCAN_LIMIT` (200).
     pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> AggregateStats {
+        bump_instance_ttl(&env);
         get_aggregate_stats_full_scan(env, start, limit)
     }
 
     pub fn get_admin(env: Env) -> Address {
+        bump_instance_ttl(&env);
         env.storage()
             .instance()
             .get(&DataKey::Admin)
@@ -462,35 +478,45 @@ impl BountyEscrow {
     }
 
     pub fn pause(e: Env, caller: Address) -> Option<u32> {
+        bump_instance_ttl(&e);
         pausable::pause(&e, &caller)
     }
     pub fn unpause(e: Env, caller: Address) -> Option<u32> {
+        bump_instance_ttl(&e);
         pausable::unpause(&e, &caller)
     }
     pub fn is_paused(e: Env) -> bool {
+        bump_instance_ttl(&e);
         pausable::is_paused(&e)
     }
     pub fn get_pause_state(e: Env) -> pausable::PauseState {
+        bump_instance_ttl(&e);
         pausable::get_pause_state(&e)
     }
     pub fn set_pause_signer(e: Env, admin: Address, signer: Address, enabled: bool) {
+        bump_instance_ttl(&e);
         pausable::set_pause_signer(&e, &admin, &signer, enabled)
     }
     pub fn set_pause_threshold(e: Env, admin: Address, threshold: u32) {
+        bump_instance_ttl(&e);
         pausable::set_pause_threshold(&e, &admin, threshold)
     }
     pub fn approve_pause_proposal(e: Env, signer: Address, proposal_id: u32) {
+        bump_instance_ttl(&e);
         pausable::approve_pause_proposal(&e, &signer, proposal_id)
     }
     pub fn execute_pause_proposal(e: Env, proposal_id: u32) {
+        bump_instance_ttl(&e);
         pausable::execute_pause_proposal(&e, proposal_id)
     }
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
+        bump_instance_ttl(&env);
         env.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     pub fn propose_admin(env: Env, new_admin: Address) {
+        bump_instance_ttl(&env);
         let current_admin = Self::get_admin(env.clone());
         current_admin.require_auth();
 
@@ -512,6 +538,7 @@ impl BountyEscrow {
     }
 
     pub fn accept_admin(env: Env) {
+        bump_instance_ttl(&env);
         let pending: Address = env
             .storage()
             .instance()
@@ -531,6 +558,7 @@ impl BountyEscrow {
     }
 
     pub fn cancel_admin_proposal(env: Env) {
+        bump_instance_ttl(&env);
         let current_admin = Self::get_admin(env.clone());
         current_admin.require_auth();
 
