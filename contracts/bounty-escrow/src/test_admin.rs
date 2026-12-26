@@ -52,6 +52,7 @@ fn test_admin_transfer_flow() {
 #[test]
 fn test_wrong_acceptor_rejected() {
     let env = Env::default();
+    env.mock_all_auths();
     let admin = Address::generate(&env);
     let token_contract = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let token_addr = token_contract.address();
@@ -124,6 +125,7 @@ fn test_cancel_admin_proposal() {
 #[test]
 fn test_unauthorized_cancel_rejected() {
     let env = Env::default();
+    env.mock_all_auths();
     let admin = Address::generate(&env);
     let token_contract = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let token_addr = token_contract.address();
