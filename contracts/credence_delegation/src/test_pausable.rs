@@ -434,7 +434,8 @@ fn test_cleanup_expired_paused() {
         &0_u64,
     );
 
-    env.ledger().with_mut(|li| li.timestamp += 200);
+    env.ledger()
+        .with_mut(|li| li.timestamp += 100 + DEFAULT_REVOCATION_GRACE_PERIOD + 1);
 
     client.pause(&admin);
     assert!(client

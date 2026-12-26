@@ -135,6 +135,12 @@ A specific helper function to revoke permissions specifically of the `Attestatio
 * **Parameters**: `attester` (the owner), `subject` (the delegate), `nonce`.
 * **Authorization**: `attester.require_auth()`.
 
+### `cleanup_expired(...)`
+Permissionlessly removes an expired delegation record from storage to reclaim rent.
+* **Parameters**: `owner`, `delegate`, `delegation_type`.
+* **Authorization**: None (permissionless).
+* **Grace Window Protection**: When `revocation_grace_period > 0` (default `300` seconds), unrevoked delegations cannot be cleaned while `now <= expires_at + revocation_grace_period` (`InGrace`). Cleanup rejects with `ContractError::DelegationNotExpired` until `now > expires_at + revocation_grace_period`, preserving `InGrace` status views and the owner's late-revocation window. When `revocation_grace_period == 0`, or when the delegation is already revoked, cleanup succeeds as soon as `now >= expires_at`.
+
 ---
 
 ## Validation & View Functions

@@ -735,9 +735,20 @@ impl CredenceDelegation {
     /// lets the contract remain lean without placing the operational/gas burden solely
     /// on the owner.
     ///
+    /// # Revocation Grace Window
+    /// Unrevoked delegations cannot be cleaned while within the post-expiry revocation
+    /// grace window (`InGrace`, i.e., `now <= expires_at + revocation_grace_period` when
+    /// `revocation_grace_period > 0`). This preserves `InGrace` status views and allows
+    /// the owner to record an explicit late revocation before the record is deleted.
+    /// When `revocation_grace_period == 0`, or when the delegation has already been
+    /// revoked, cleanup is permitted as soon as `now >= expires_at`.
+    ///
     /// # Errors
     /// - `ContractError::DelegationNotFound` if the delegation entry does not exist.
-    /// - `ContractError::DelegationNotExpired` if the delegation has not yet expired (now < expires_at).
+    /// - `ContractError::DelegationNotExpired` if the delegation has not yet expired
+    ///   (`now < expires_at`), or if an unrevoked delegation is still within the
+    ///   revocation grace window (`now <= expires_at + revocation_grace_period` when
+    ///   `revocation_grace_period > 0`).
     pub fn cleanup_expired(
         e: Env,
         owner: Address,
@@ -754,6 +765,15 @@ impl CredenceDelegation {
         let now = e.ledger().timestamp();
         if now < d.expires_at {
             panic_with_error!(&e, ContractError::DelegationNotExpired);
+        }
+        if !d.revoked {
+            let grace = Self::revocation_grace_period(&e);
+            if grace > 0 {
+                let grace_end = d.expires_at.saturating_add(grace);
+                if now <= grace_end {
+                    panic_with_error!(&e, ContractError::DelegationNotExpired);
+                }
+            }
         }
 
         e.storage().persistent().remove(&key);
