@@ -1,4 +1,5 @@
 use super::*;
+use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger};
 use soroban_sdk::{Env, TryFromVal};
 
@@ -29,7 +30,9 @@ fn advance_time(e: &Env, secs: u64) {
 
 fn record_is_stored(e: &Env, contract_id: &Address, owner: &Address) -> bool {
     e.as_contract(contract_id, || {
-        e.storage().instance().has(&DataKey::Record(owner.clone()))
+        e.storage()
+            .persistent()
+            .has(&DataKey::Record(owner.clone()))
     })
 }
 // ---------------------------------------------------------------------------
@@ -762,6 +765,191 @@ fn test_has_record_after_explicit_remove() {
     client.remove_record(&owner);
     assert!(!client.has_record(&owner));
     assert!(!client.is_expired(&owner));
+}
+
+// ---------------------------------------------------------------------------
+// Storage location and TTL extension
+// ---------------------------------------------------------------------------
+
+fn advance_ledger_sequence(e: &Env, ledgers: u32) {
+    e.ledger().with_mut(|li| {
+        li.sequence_number += ledgers;
+        li.max_entry_ttl = PERSISTENT_TTL_EXTEND_TO.max(INSTANCE_TTL_EXTEND_TO) + 1_000;
+    });
+}
+
+#[test]
+fn test_record_stored_in_persistent_not_instance() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let (_, contract_id, client) = setup(&e);
+
+    let owner = Address::generate(&e);
+    client.set_record(&owner, &42, &0);
+
+    let record_key = DataKey::Record(owner.clone());
+    e.as_contract(&contract_id, || {
+        assert!(e.storage().instance().has(&DataKey::Admin));
+        assert!(!e.storage().persistent().has(&DataKey::Admin));
+        assert!(e.storage().persistent().has(&record_key));
+        assert!(!e.storage().instance().has(&record_key));
+    });
+
+    client.remove_record(&owner);
+    e.as_contract(&contract_id, || {
+        assert!(!e.storage().persistent().has(&record_key));
+        assert!(!e.storage().instance().has(&record_key));
+    });
+}
+
+#[test]
+fn test_persistent_ttl_extended_on_write_and_live_reads() {
+    let e = Env::default();
+    e.mock_all_auths();
+    e.ledger().with_mut(|li| {
+        li.max_entry_ttl = PERSISTENT_TTL_EXTEND_TO + 1_000;
+    });
+    let (_, contract_id, client) = setup(&e);
+
+    let owner = Address::generate(&e);
+    let key = DataKey::Record(owner.clone());
+
+    // Write extends persistent TTL to PERSISTENT_TTL_EXTEND_TO.
+    client.set_record(&owner, &7, &0);
+    let ttl_after_write = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert_eq!(ttl_after_write, PERSISTENT_TTL_EXTEND_TO);
+
+    // Advance sequence so remaining TTL falls below threshold, then read via get_record.
+    advance_ledger_sequence(&e, PERSISTENT_TTL_EXTEND_TO - PERSISTENT_TTL_THRESHOLD + 10);
+    let ttl_before_get = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert!(ttl_before_get < PERSISTENT_TTL_THRESHOLD);
+
+    assert_eq!(client.get_record(&owner).value, 7);
+    let ttl_after_get = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert_eq!(ttl_after_get, PERSISTENT_TTL_EXTEND_TO);
+
+    // Advance below threshold again, then read via has_record.
+    advance_ledger_sequence(&e, PERSISTENT_TTL_EXTEND_TO - PERSISTENT_TTL_THRESHOLD + 10);
+    assert!(client.has_record(&owner));
+    let ttl_after_has = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert_eq!(ttl_after_has, PERSISTENT_TTL_EXTEND_TO);
+
+    // Advance below threshold again, then read via is_expired on a live record.
+    advance_ledger_sequence(&e, PERSISTENT_TTL_EXTEND_TO - PERSISTENT_TTL_THRESHOLD + 10);
+    assert!(!client.is_expired(&owner));
+    let ttl_after_is_expired =
+        e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert_eq!(ttl_after_is_expired, PERSISTENT_TTL_EXTEND_TO);
+}
+
+#[test]
+fn test_expired_record_reads_do_not_extend_persistent_ttl() {
+    let e = Env::default();
+    e.mock_all_auths();
+    e.ledger().with_mut(|li| {
+        li.max_entry_ttl = PERSISTENT_TTL_EXTEND_TO + 1_000;
+    });
+    let (_, contract_id, client) = setup(&e);
+
+    let owner = Address::generate(&e);
+    let key = DataKey::Record(owner.clone());
+    let now = e.ledger().timestamp();
+    client.set_record(&owner, &10, &(now + 100));
+
+    // Expire the record and drop its remaining TTL below the threshold.
+    e.ledger().with_mut(|li| {
+        li.timestamp += 100;
+        li.sequence_number += PERSISTENT_TTL_EXTEND_TO - PERSISTENT_TTL_THRESHOLD + 10;
+    });
+    let ttl_before = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert!(ttl_before < PERSISTENT_TTL_THRESHOLD);
+
+    assert!(!client.has_record(&owner));
+    assert!(client.is_expired(&owner));
+
+    let ttl_after = e.as_contract(&contract_id, || e.storage().persistent().get_ttl(&key));
+    assert_eq!(ttl_after, ttl_before);
+}
+
+#[test]
+fn test_instance_ttl_extended_on_every_entrypoint() {
+    let e = Env::default();
+    e.mock_all_auths();
+    e.ledger().with_mut(|li| {
+        li.max_entry_ttl = INSTANCE_TTL_EXTEND_TO + 1_000;
+    });
+
+    let (_, contract_id, client) = setup(&e);
+    let instance_ttl =
+        |env: &Env| env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+
+    // initialize
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    let owner = Address::generate(&e);
+    let expiring_owner = Address::generate(&e);
+    let drop_step = INSTANCE_TTL_EXTEND_TO - INSTANCE_TTL_THRESHOLD + 10;
+
+    // set_record
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    client.set_record(&owner, &1, &0);
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // get_record
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    let _ = client.get_record(&owner);
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // has_record
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    assert!(client.has_record(&owner));
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // is_expired
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    assert!(!client.is_expired(&owner));
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // remove_record (run while owner's persistent record is still live)
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    client.remove_record(&owner);
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // get_admin
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    let _ = client.get_admin();
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // purge_expired
+    let now = e.ledger().timestamp();
+    client.set_record(&expiring_owner, &2, &(now + 50));
+    e.ledger().with_mut(|li| {
+        li.timestamp += 50;
+        li.sequence_number += drop_step;
+    });
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    client.purge_expired(&expiring_owner);
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // transfer_admin
+    let next_admin = Address::generate(&e);
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    client.transfer_admin(&next_admin);
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
+
+    // set_admin
+    let final_admin = Address::generate(&e);
+    advance_ledger_sequence(&e, drop_step);
+    assert!(instance_ttl(&e) < INSTANCE_TTL_THRESHOLD);
+    client.set_admin(&final_admin);
+    assert_eq!(instance_ttl(&e), INSTANCE_TTL_EXTEND_TO);
 }
 
 // Keep this file's test list self-contained.
