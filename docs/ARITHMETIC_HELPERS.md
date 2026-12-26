@@ -112,24 +112,38 @@ transaction.
 
 ## Basis-Point Helpers
 
-| Helper | Rounding | Panics on overflow | Uses wide intermediate |
-|--------|----------|-------------------|----------------------|
-| `bps` | Down (truncate) | Yes (via inner `mul_i128`/`div_i128`) | No — `amount * bps` must fit in `i128` |
-| `bps_round_up` | Up | Yes (via `mul_div_i128`) | Yes |
-| `bps_u64` | Down (truncate) | Yes (via `mul_u64`) | No — `amount * bps` must fit in `u64` |
-| `split_bps` | Down (truncate) | Yes (via `bps` + `sub_i128`) | No |
+| Helper | Rounding | Overflow / invalid bps behaviour | Uses wide intermediate |
+|--------|----------|----------------------------------|----------------------|
+| `bps` | Down (truncate) | Lossy — saturates on `value * bps` overflow | No — uses `saturating_mul` |
+| `checked_bps` | Down (truncate) | Returns `Err(ContractError::InvalidFeeBps)` if `bps > 10_000`, `Err(ContractError::Overflow)` on overflow | Yes (via `checked_mul_div_i128`) |
+| `bps_round_up` | Up | Panics (via `mul_div_i128`) | Yes |
+| `bps_u64` | Down (truncate) | Panics (via `mul_u64`) | No — `amount * bps` must fit in `u64` |
+| `split_bps` | Down (truncate) | Lossy — saturates on overflow/underflow | No — uses `saturating_mul`/`saturating_sub` |
+| `checked_split_bps` | Down (truncate) | Returns `Err(ContractError::InvalidFeeBps)` if `bps > 10_000`, `Err(ContractError::Overflow)` on overflow; guarantees `fee + net == value` | Yes (via `checked_bps`) |
 | `sat_mul_bps` | Down (truncate) | No — saturates | Yes |
 
 ### `bps`
 
 ```rust
-pub fn bps(amount: i128, bps: u32, mul_msg: &'static str, div_msg: &'static str) -> i128
+pub fn bps(value: i128, bps: u32) -> i128
 ```
 
-Computes `amount * bps / 10_000`. The multiply and divide are separate
-checked steps — the intermediate `amount * bps` must not exceed `i128`.
-For amounts that could overflow, use `mul_div_i128` with `Rounding::Down`
-or `sat_mul_bps` instead.
+Computes `value.saturating_mul(bps as i128) / 10_000`. **Lossy:** saturates on
+multiplication overflow instead of panicking, so callers cannot detect overflow.
+For accounting paths with wide 256-bit intermediate precision and typed error
+reporting, use `checked_bps`.
+
+### `checked_bps`
+
+```rust
+pub fn checked_bps(value: i128, bps: u32) -> Result<i128, ContractError>
+```
+
+Computes `(value * bps) / 10_000` (truncated toward zero) using
+`checked_mul_div_i128` with a 256-bit intermediate so values near `i128::MAX` /
+`i128::MIN` succeed without intermediate overflow. Returns
+`Err(ContractError::InvalidFeeBps)` when `bps > 10_000` and
+`Err(ContractError::Overflow)` on overflow.
 
 ### `bps_round_up`
 
@@ -143,17 +157,24 @@ Rounds away from zero when the division leaves a remainder. Uses
 ### `split_bps`
 
 ```rust
-pub fn split_bps(
-    amount: i128,
-    bps_value: u32,
-    mul_msg: &'static str,
-    div_msg: &'static str,
-    sub_msg: &'static str,
-) -> (i128, i128)
+pub fn split_bps(value: i128, bps: u32) -> (i128, i128)
 ```
 
-Returns `(fee, net)` where `fee = bps(amount, bps_value, ...)` and
-`net = amount - fee`. Panics if `fee > amount`.
+Returns `(fee, net)` where `fee = bps(value, bps)` and
+`net = value.saturating_sub(fee)`. **Lossy:** saturates on overflow/underflow
+instead of panicking. For accounting paths that require `fee + net == value`
+and overflow detection, use `checked_split_bps`.
+
+### `checked_split_bps`
+
+```rust
+pub fn checked_split_bps(value: i128, bps: u32) -> Result<(i128, i128), ContractError>
+```
+
+Returns `Ok((fee, net))` where `fee = checked_bps(value, bps)?` and
+`net = checked_sub_i128(value, fee)?`, guaranteeing `fee + net == value` on
+every successful call. Returns `Err(ContractError::InvalidFeeBps)` when
+`bps > 10_000` and `Err(ContractError::Overflow)` on overflow.
 
 ## Rate Helpers
 
@@ -281,9 +302,11 @@ Returns the number of chunks produced.
 | Divide two `i128` values, return a typed error on zero denom | `div_checked_i128` |
 | Compute `ceil(a / b)` with panic | `ceil_div_i128` |
 | Compute `ceil(a / b)` with typed error | `ceil_div_checked_i128` |
-| Compute `a * bps / 10_000` | `bps` (or `mul_div_i128` for wide intermediate) |
+| Compute `a * bps / 10_000` (lossy/saturating) | `bps` |
+| Compute `a * bps / 10_000` with validation and 256-bit intermediate | `checked_bps` |
 | Compute `a * bps / 10_000`, round up | `bps_round_up` |
-| Split amount into `(fee, net)` by bps | `split_bps` |
+| Split amount into `(fee, net)` by bps (lossy/saturating) | `split_bps` |
+| Split amount into `(fee, net)` by bps, guaranteeing `fee + net == value` | `checked_split_bps` |
 | Compute `a * b / denom` safely | `mul_div_i128` |
 | Compute `a * b / denom`, never panic | `sat_mul_div_i128` |
 | Check if `actual` is within bps tolerance of `requested` | `slippage_bps_check` |

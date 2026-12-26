@@ -29,8 +29,14 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
             fp(DataKey::PauseApproval(0, address.clone())),
         ),
         ("PauseApprovalCount", fp(DataKey::PauseApprovalCount(0))),
-        ("IdentityToBond", fp(DataKey::IdentityToBond(address.clone()))),
-        ("BondToIdentity", fp(DataKey::BondToIdentity(address.clone()))),
+        (
+            "IdentityToBond",
+            fp(DataKey::IdentityToBond(address.clone())),
+        ),
+        (
+            "BondToIdentity",
+            fp(DataKey::BondToIdentity(address.clone())),
+        ),
         ("RegisteredIdentities", fp(DataKey::RegisteredIdentities)),
         (
             "AllowNonInterface",
@@ -40,6 +46,7 @@ fn data_key_fingerprints(env: &Env) -> Vec<(&'static str, String)> {
         ("IdentityCount", fp(DataKey::IdentityCount)),
         ("IdentityAt", fp(DataKey::IdentityAt(0))),
         ("IdentityIndex", fp(DataKey::IdentityIndex(address))),
+        ("PendingAdmin", fp(DataKey::PendingAdmin)),
     ]
 }
 
@@ -72,6 +79,7 @@ BondCodeHash = 0000001000000001000000010000000f0000000c426f6e64436f646548617368
 IdentityCount = 0000001000000001000000010000000f0000000d4964656e74697479436f756e74000000
 IdentityAt = 0000001000000001000000020000000f0000000a4964656e74697479417400000000000300000000
 IdentityIndex = 0000001000000001000000020000000f0000000d4964656e74697479496e64657800000000000012000000010000000000000000000000000000000000000000000000000000000000000001
+PendingAdmin = 0000001000000001000000010000000f0000000c50656e64696e6741646d696e
 ";
 
 #[test]

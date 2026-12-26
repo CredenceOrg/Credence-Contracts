@@ -1,7 +1,9 @@
 #![no_std]
 use credence_errors::ContractError;
-use interfaces::arbitration::{ArbitrationClient, ArbitrationStatus};
-use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
+use interfaces::arbitration::{ArbitrationClient, ArbitrationDispute, ArbitrationStatus};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, symbol_short, vec, Address, Env, IntoVal, Symbol, Vec,
+};
 mod error;
 pub use error::DisputeError;
 pub mod pausable;
@@ -11,6 +13,9 @@ mod test_dispute_error;
 
 #[cfg(test)]
 mod test_lifecycle;
+
+#[cfg(test)]
+mod test_indexes;
 
 /// Lifecycle state of a dispute.
 ///
@@ -45,9 +50,10 @@ pub struct Dispute {
 ///
 /// Stored in persistent storage keyed by `DataKey::ArbitrationBinding(u64)` and
 /// written once when an arbitration-backed dispute is created. When present it
-/// makes the bound `arbitration_contract` the sole authority allowed to move the
-/// dispute to `Resolved`, and it forces `resolve` to verify the arbitration
-/// dispute's final ruling before accepting it.
+/// forces `resolve` to verify the arbitration dispute's final ruling before
+/// accepting it. Resolution of a bound dispute is permissionless: the ruling
+/// comes from the bound arbitration contract, not from the caller, so any
+/// address may finalize it once the ruling is final.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ArbitrationBinding {
@@ -58,18 +64,111 @@ pub struct ArbitrationBinding {
     pub arbitration_dispute_id: u64,
 }
 
-const STORAGE_TTL_EXTEND_TO: u32 = 3600;
+// ─── Storage TTL ─────────────────────────────────────────────────────────────
+//
+// Disputes must outlive the arbitration ruling they may depend on, which can
+// take days, so the persistent window matches `arbitration` and
+// `credence_registry` (~180 days at a 5 s ledger cadence).
+
+/// Persistent-storage TTL: the Soroban network cap (~180 days at 5 s/ledger).
+const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
+/// Extend persistent entries once their remaining TTL drops to half of
+/// [`PERSISTENT_TTL_EXTEND_TO`].
+const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
+
+/// Instance-storage TTL: one year of ledgers at a 5 s ledger cadence.
+const INSTANCE_TTL_EXTEND_TO: u32 = 31_536_000;
+/// Extend the instance entry once its remaining TTL drops to half of
+/// [`INSTANCE_TTL_EXTEND_TO`].
+const INSTANCE_TTL_THRESHOLD: u32 = INSTANCE_TTL_EXTEND_TO / 2;
 
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
-        .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
 }
 
 fn bump_persistent_ttl(e: &Env, key: DataKey) {
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+const MAX_ITER_HARD_CAP: u32 = 200;
+const DEFAULT_MAX_ITER: u32 = 50;
+
+fn append_index_entry(
+    e: &Env,
+    count_key: DataKey,
+    entry_key_fn: impl FnOnce(u32) -> DataKey,
+    id: u64,
+) {
+    let index: u32 = e.storage().persistent().get(&count_key).unwrap_or(0);
+    let next_count = index
+        .checked_add(1)
+        .unwrap_or_else(|| e.panic_with_error(ContractError::Overflow));
+    let entry_key = entry_key_fn(index);
+    e.storage().persistent().set(&entry_key, &id);
+    bump_persistent_ttl(e, entry_key);
+    e.storage().persistent().set(&count_key, &next_count);
+    bump_persistent_ttl(e, count_key);
+}
+
+fn record_dispute_indexes(e: &Env, creator: &Address, resolver: &Address, id: u64) {
+    append_index_entry(
+        e,
+        DataKey::CreatorDisputeCount(creator.clone()),
+        |index| DataKey::CreatorDispute(creator.clone(), index),
+        id,
+    );
+    append_index_entry(
+        e,
+        DataKey::ResolverDisputeCount(resolver.clone()),
+        |index| DataKey::ResolverDispute(resolver.clone(), index),
+        id,
+    );
+}
+
+fn get_indexed_disputes_page(
+    e: &Env,
+    count_key: DataKey,
+    entry_key_fn: impl Fn(u32) -> DataKey,
+    cursor: u32,
+    limit: u32,
+) -> Result<(Vec<u64>, Option<u32>), DisputeError> {
+    bump_instance_ttl(e);
+    let dispute_count: u32 = if let Some(count) = e.storage().persistent().get(&count_key) {
+        bump_persistent_ttl(e, count_key);
+        count
+    } else {
+        0
+    };
+
+    if cursor >= dispute_count {
+        return Err(DisputeError::CursorOutOfRange);
+    }
+
+    let effective_limit = if limit == 0 {
+        DEFAULT_MAX_ITER
+    } else {
+        limit.min(MAX_ITER_HARD_CAP)
+    };
+    let end = cursor.saturating_add(effective_limit).min(dispute_count);
+    let mut page = Vec::new(e);
+    for index in cursor..end {
+        let key = entry_key_fn(index);
+        if let Some(dispute_id) = e.storage().persistent().get::<_, u64>(&key) {
+            bump_persistent_ttl(e, key);
+            page.push_back(dispute_id);
+        }
+    }
+
+    let next_cursor = if end >= dispute_count {
+        None
+    } else {
+        Some(end)
+    };
+    Ok((page, next_cursor))
 }
 
 /// Read a dispute's arbitration binding, refreshing its TTL when present.
@@ -81,7 +180,7 @@ fn get_binding(e: &Env, id: u64) -> Option<ArbitrationBinding> {
         .get::<DataKey, ArbitrationBinding>(&key)?;
     e.storage()
         .persistent()
-        .extend_ttl(&key, STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
     Some(binding)
 }
 
@@ -120,6 +219,18 @@ pub enum DataKey {
     PauseApprovalCount(u64),
     /// Arbitration binding for a dispute, if any (`DataKey::ArbitrationBinding(id)`).
     ArbitrationBinding(u64),
+    /// Reverse index from `(arbitration_contract, arbitration_dispute_id)` to the
+    /// bound `dispute_resolution` dispute id, preventing the same arbitration
+    /// dispute from being bound more than once.
+    ArbitrationBound(Address, u64),
+    /// Indexed dispute id for a creator at creation-order position `index`.
+    CreatorDispute(Address, u32),
+    /// Total number of disputes indexed for a creator.
+    CreatorDisputeCount(Address),
+    /// Indexed dispute id for a resolver at creation-order position `index`.
+    ResolverDispute(Address, u32),
+    /// Total number of disputes indexed for a resolver.
+    ResolverDisputeCount(Address),
 }
 
 #[contract]
@@ -137,6 +248,8 @@ impl DisputeResolutionContract {
         if env.storage().instance().has(&DataKey::Admin) {
             env.panic_with_error(ContractError::AlreadyInitialized);
         }
+
+        admin.require_auth();
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Paused, &false);
@@ -186,6 +299,28 @@ impl DisputeResolutionContract {
         pausable::execute_pause_proposal(&env, proposal_id)
     }
 
+    /// Shared helper: bump the dispute counter, check for overflow/collision,
+    /// and return the new dispute's ID.
+    ///
+    /// Returns `DisputeError::IdOverflow` if the counter would wrap past
+    /// `u64::MAX`, and `DisputeError::IdCollision` if the generated ID already
+    /// has a dispute stored under `DataKey::Dispute(id)`.
+    fn allocate_dispute_id(env: &Env) -> Result<u64, DisputeError> {
+        let counter_key = DataKey::DisputeCounter;
+        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
+        let next_id = id.checked_add(1).ok_or(DisputeError::IdOverflow)?;
+
+        // Defensive: ensure we never overwrite an existing dispute.
+        let dispute_key = DataKey::Dispute(next_id);
+        if env.storage().persistent().has(&dispute_key) {
+            return Err(DisputeError::IdCollision);
+        }
+
+        env.storage().instance().set(&counter_key, &next_id);
+
+        Ok(next_id)
+    }
+
     /// Create a new dispute and return its unique `u64` ID.
     ///
     /// The `creator` must authorize the call. The `resolver` is the only
@@ -200,19 +335,12 @@ impl DisputeResolutionContract {
         pausable::require_not_paused(&env);
         creator.require_auth();
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
+        let id = match Self::allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
 
-        // Defensive: ensure we never overwrite an existing dispute.
         let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
-        }
-
         let dispute = Dispute {
             id,
             creator: creator.clone(),
@@ -223,6 +351,7 @@ impl DisputeResolutionContract {
         // Store in persistent storage with TTL extension.
         env.storage().persistent().set(&dispute_key, &dispute);
         bump_persistent_ttl(&env, dispute_key);
+        record_dispute_indexes(&env, &creator, &resolver, id);
 
         env.events()
             .publish((symbol_short!("created"), id), (creator, resolver));
@@ -232,11 +361,26 @@ impl DisputeResolutionContract {
 
     /// Create a new dispute whose resolver is an arbitration contract.
     ///
-    /// The `creator` must authorize the call. The dispute's `resolver` is set to
-    /// `arbitration_contract`, and a binding record ties the dispute to
-    /// `arbitration_dispute_id` inside that contract. Only the bound arbitration
-    /// contract may then call `resolve()`, which verifies the arbitration ruling
-    /// before accepting it.
+    /// The `creator` must authorize the call and must be the creator of the
+    /// arbitration dispute being bound. The arbitration dispute is read through
+    /// the binding contract before anything is written, so binding a nonexistent
+    /// dispute or someone else's dispute is rejected. Each
+    /// `(arbitration_contract, arbitration_dispute_id)` pair can be bound only
+    /// once.
+    ///
+    /// The dispute's `resolver` is set to `arbitration_contract`, and a binding
+    /// record ties the dispute to `arbitration_dispute_id` inside that contract.
+    /// Once the arbitration dispute reaches a final ruling, `resolve()` may be
+    /// called by any address (see [`Self::resolve`]).
+    ///
+    /// # Errors (panics)
+    /// - `ArbitrationDisputeNotFound` – the arbitration dispute does not exist in
+    ///                                   the given contract.
+    /// - `ArbitrationCreatorMismatch` – `creator` is not the arbitration
+    ///                                   dispute's creator.
+    /// - `ArbitrationAlreadyBound` – the `(arbitration_contract,
+    ///                                   arbitration_dispute_id)` pair is already
+    ///                                   bound to another dispute.
     ///
     /// # Events
     /// Publishes `("created", id)` → `(creator, arbitration_contract)` and
@@ -250,18 +394,32 @@ impl DisputeResolutionContract {
         bump_instance_ttl(&env);
         creator.require_auth();
 
-        let counter_key = DataKey::DisputeCounter;
-        let id: u64 = env.storage().instance().get(&counter_key).unwrap_or(0);
-        let next_id = id
-            .checked_add(1)
-            .unwrap_or_else(|| env.panic_with_error(DisputeError::DisputeNotFound));
-        env.storage().instance().set(&counter_key, &next_id);
-
-        // Defensive: ensure we never overwrite an existing dispute.
-        let dispute_key = DataKey::Dispute(id);
-        if env.storage().persistent().has(&dispute_key) {
-            env.panic_with_error(DisputeError::DisputeNotFound);
+        // Validate the arbitration dispute on-chain before writing anything.
+        // `try_invoke_contract` keeps a missing dispute / contract from trapping
+        // the whole invocation so callers get a typed error.
+        let arbitration_dispute = match env.try_invoke_contract::<ArbitrationDispute, soroban_sdk::Error>(
+            &arbitration_contract,
+            &Symbol::new(&env, "get_dispute"),
+            vec![&env, arbitration_dispute_id.into_val(&env)],
+        ) {
+            Ok(Ok(dispute)) => dispute,
+            _ => env.panic_with_error(DisputeError::ArbitrationDisputeNotFound),
+        };
+        if arbitration_dispute.creator != creator {
+            env.panic_with_error(DisputeError::ArbitrationCreatorMismatch);
         }
+
+        let bound_key = DataKey::ArbitrationBound(arbitration_contract.clone(), arbitration_dispute_id);
+        if env.storage().persistent().has(&bound_key) {
+            env.panic_with_error(DisputeError::ArbitrationAlreadyBound);
+        }
+
+        let id = match Self::allocate_dispute_id(&env) {
+            Ok(i) => i,
+            Err(e) => env.panic_with_error(e),
+        };
+
+        let dispute_key = DataKey::Dispute(id);
 
         let dispute = Dispute {
             id,
@@ -280,6 +438,10 @@ impl DisputeResolutionContract {
         env.storage().persistent().set(&binding_key, &binding);
         bump_persistent_ttl(&env, binding_key);
 
+        env.storage().persistent().set(&bound_key, &id);
+        bump_persistent_ttl(&env, bound_key);
+        record_dispute_indexes(&env, &creator, &arbitration_contract, id);
+
         env.events().publish(
             (symbol_short!("created"), id),
             (creator, arbitration_contract.clone()),
@@ -294,14 +456,23 @@ impl DisputeResolutionContract {
 
     /// Mark an `Open` dispute as `Resolved`.
     ///
-    /// Only the named `resolver` may call this. A dispute that is already
-    /// `Resolved` or `Closed` cannot be re-resolved.
+    /// Authorization differs by dispute kind:
+    /// - **Plain disputes** (no arbitration binding): only the named `resolver`
+    ///   may call this, and `caller` must authorize the call.
+    /// - **Arbitration-backed disputes**: resolution is **permissionless**. Any
+    ///   address may finalize the dispute once the bound arbitration contract
+    ///   reports a final `Resolved` ruling, because the outcome is derived from
+    ///   the arbitration record via `verify_ruling`, never from `caller`. No
+    ///   signature from the arbitration contract is required (it never calls
+    ///   back into this contract).
+    ///
+    /// A dispute that is already `Resolved` or `Closed` cannot be re-resolved.
     ///
     /// # Errors
     /// - `DisputeNotFound`  – no dispute exists with the given `id`.
     /// - `AlreadyClosed`    – the dispute is already in a terminal state
     ///                        (`Resolved` or `Closed`).
-    /// - `Unauthorized`     – `caller` is not the dispute's resolver.
+    /// - `Unauthorized`     – plain dispute and `caller` is not its resolver.
     /// - `ArbitrationNotResolved` – the bound arbitration dispute has no final
     ///                        `Resolved` ruling.
     /// - `ArbitrationTied`  – the bound arbitration dispute ended in a tie.
@@ -314,15 +485,20 @@ impl DisputeResolutionContract {
     pub fn resolve(env: Env, caller: Address, id: u64) -> Result<(), DisputeError> {
         bump_instance_ttl(&env);
         pausable::require_not_paused(&env);
-        caller.require_auth();
 
         let key = DataKey::Dispute(id);
         let mut dispute = Self::get_dispute(env.clone(), id)?;
+        let binding = get_binding(&env, id);
 
-        // Authorization check BEFORE status check: a non-resolver always gets
-        // Unauthorized, even on closed disputes.
-        if caller != dispute.resolver {
-            return Err(DisputeError::Unauthorized);
+        // Plain disputes: resolver-only and the caller must sign. This check
+        // runs before the status check so a non-resolver sees Unauthorized.
+        // Arbitration-backed disputes are permissionless, so their caller is
+        // neither authenticated nor restricted.
+        if binding.is_none() {
+            caller.require_auth();
+            if caller != dispute.resolver {
+                return Err(DisputeError::Unauthorized);
+            }
         }
 
         // Terminal-state guard: both Resolved and Closed are terminal for this
@@ -337,10 +513,7 @@ impl DisputeResolutionContract {
         // is read through the arbitration client; a tie, a no-quorum outcome, or
         // any non-final status leaves the dispute `Open` so it can be retried.
         let mut arbitration_outcome: Option<(u64, u32)> = None;
-        if let Some(binding) = get_binding(&env, id) {
-            if caller != binding.arbitration_contract {
-                return Err(DisputeError::Unauthorized);
-            }
+        if let Some(binding) = binding {
             let ruling = ArbitrationClient::new(&env, &binding.arbitration_contract)
                 .get_dispute(&binding.arbitration_dispute_id);
             verify_ruling(ruling.status, ruling.outcome)?;
@@ -414,6 +587,25 @@ impl DisputeResolutionContract {
     // Read entry points
     // -----------------------------------------------------------------------
 
+    /// Return the arbitration binding for a dispute, or `None` for a plain or
+    /// unknown dispute. Refreshes the instance and any existing binding TTL.
+    /// No authorization is required and no dispute state is changed.
+    pub fn get_arbitration_binding(env: Env, id: u64) -> Option<ArbitrationBinding> {
+        bump_instance_ttl(&env);
+        get_binding(&env, id)
+    }
+
+    /// Return the number of disputes created through either creation path.
+    /// Returns zero before the first dispute; resolving or closing a dispute
+    /// does not reduce the count. Only the instance TTL is refreshed.
+    pub fn get_dispute_count(env: Env) -> u64 {
+        bump_instance_ttl(&env);
+        env.storage()
+            .instance()
+            .get(&DataKey::DisputeCounter)
+            .unwrap_or(0)
+    }
+
     /// Fetch a dispute by ID.
     ///
     /// # Errors
@@ -429,4 +621,53 @@ impl DisputeResolutionContract {
         bump_persistent_ttl(&env, key);
         Ok(dispute)
     }
+
+    /// Get a paginated list of dispute IDs created by an address.
+    ///
+    /// The cursor is a 0-based index in creation order. Each page reads at most
+    /// 200 indexed entries; a zero limit uses the default of 50.
+    ///
+    /// # Errors
+    /// - `CursorOutOfRange` – `cursor` is greater than or equal to the
+    ///                        creator's indexed dispute count.
+    pub fn get_disputes_by_creator(
+        env: Env,
+        creator: Address,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<(Vec<u64>, Option<u32>), DisputeError> {
+        get_indexed_disputes_page(
+            &env,
+            DataKey::CreatorDisputeCount(creator.clone()),
+            |index| DataKey::CreatorDispute(creator.clone(), index),
+            cursor,
+            limit,
+        )
+    }
+
+    /// Get a paginated list of dispute IDs assigned to a resolver address.
+    ///
+    /// The cursor is a 0-based index in creation order. Each page reads at most
+    /// 200 indexed entries; a zero limit uses the default of 50.
+    /// Arbitration-backed disputes are indexed under their arbitration contract
+    /// address as the resolver.
+    ///
+    /// # Errors
+    /// - `CursorOutOfRange` – `cursor` is greater than or equal to the
+    ///                        resolver's indexed dispute count.
+    pub fn get_disputes_by_resolver(
+        env: Env,
+        resolver: Address,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<(Vec<u64>, Option<u32>), DisputeError> {
+        get_indexed_disputes_page(
+            &env,
+            DataKey::ResolverDisputeCount(resolver.clone()),
+            |index| DataKey::ResolverDispute(resolver.clone(), index),
+            cursor,
+            limit,
+        )
+    }
 }
+

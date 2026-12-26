@@ -1,31 +1,3 @@
-# CI
-
-## Checks
-
-`.github/workflows/ci.yml` runs the contract lints and tests, plus the
-bare-`panic!` ratchet:
-
-```sh
-python3 scripts/check_no_panic.py
-```
-
-### `scripts/check_no_panic.py`
-
-Fails the build if a bare `panic!(...)` macro call appears in contract
-release code (compiled, non-`#[cfg(test)]` source). Soroban contracts
-should use `panic_with_error!(env, Error::Variant)` instead — see
-`contracts/credence_errors/src/lib.rs` for the error catalogue.
-
-Pre-existing debt is grandfathered in `scripts/panic_baseline.txt`, whose
-entries are `<path>::<panic!(...) snippet>TAB<occurrence count>`. The count
-is the number of times that exact message may appear in that file, so two
-identical `panic!("not admin")` calls in one file are allowed but a third
-fails the check. Counts may shrink freely (fixing panics is always
-welcome); they may never grow.
-
-- Regenerate after an intentional, reviewed change:
-  `python3 scripts/check_no_panic.py --update-baseline`
-- Unit tests: `python3 -m unittest discover -s scripts/tests -v`
 # CI Guide for Contract Contributors
 
 > Maintainer-expected commands before a contract PR is reviewed.
@@ -51,18 +23,24 @@ for every PR and push to `main`/`master`:
 
 ### Gated packages (scripts/ci-gated-packages.txt)
 
-The currently enabled packages are:
-This file is the single source of truth for the gated package list. The current
-gated packages are:
+`scripts/ci-gated-packages.txt` is the single source of truth for the gated
+package list. The currently enabled packages are:
 
 ```
 dispute_resolution
 testutils
 ```
 
-`credence_arbitration` and `timelock` are currently commented out in the
-authoritative list with their existing test/Clippy blockers. Read that file for
-the current gate; this validator does not enable or disable packages.
+`credence_arbitration` and `timelock` are temporarily excluded. Their entries
+remain commented out in the list with TODO notes describing the current
+compilation and lint failures. Re-enable either crate after its tests compile
+and pass, its clippy checks pass (including dependency crates), and, for
+contract crates, its WASM build and size check pass. Add the package name back
+to `scripts/ci-gated-packages.txt` when those checks are met.
+
+`credence_delegation` is being brought up to the gate bar (see
+[Gate-readiness: `credence_delegation`](#gate-readiness-credence_delegation)
+below) and will be added to this list by maintainers once it passes.
 
 ### Validate the gated package list
 
@@ -101,16 +79,6 @@ ERROR: scripts/ci-gated-packages.txt:2: unknown workspace package arbitration; u
 
 This is a local preflight check. Existing CI workflows are unchanged; passing it
 does not replace the Rust test, Clippy or Wasm build/size checks below.
-`credence_arbitration` and `timelock` are temporarily excluded. Their entries
-remain commented out in the list with TODO notes describing the current
-compilation and lint failures. Re-enable either crate after its tests compile
-and pass, its clippy checks pass (including dependency crates), and, for
-contract crates, its WASM build and size check pass. Add the package name back
-to `scripts/ci-gated-packages.txt` when those checks are met.
-`credence_delegation` is being brought up to the gate bar (see
-[Gate-readiness: `credence_delegation`](#gate-readiness-credence_delegation)
-below) and will be added to this list by maintainers once it passes.
-=======
 
 ### How to add a crate to the gate
 
@@ -170,8 +138,8 @@ being worked around in this crate.
 
 ## Quick Reference — Run All Checks Locally
 
-A `Makefile` at the repo root mirrors the five CI jobs. Run everything in one
-command:
+A `Makefile` at the repo root mirrors the CI jobs and adds the repository's
+script checks. Run everything in one command:
 
 ```bash
 make ci-local
@@ -186,6 +154,7 @@ Individual targets:
 | `make clippy` | `clippy` — `cargo clippy -p <pkg> --all-targets --locked -- -D warnings` per gated package |
 | `make wasm` | `wasm` — wasm32v1-none build + `scripts/check_wasm_size.sh` |
 | `make panic-check` | `no-bare-panic` — `python3 scripts/check_no_panic.py` |
+| `make scripts-check` | repository script checks — gated packages, SDK pin, and script tests |
 | `make fmt-fix` | *(not in CI)* — auto-fix formatting |
 
 Both `make ci-local` and the workflow read package names exclusively from
@@ -196,17 +165,17 @@ Both `make ci-local` and the workflow read package names exclusively from
 ### Manual commands (reference)
 
 ```bash
-# 1. Formatting
+ # 1. Formatting
 cargo fmt --all -- --check
 
-# 2. Per-package clippy (gated packages)
+ # 2. Per-package clippy (gated packages)
 for pkg in dispute_resolution testutils; do
   cargo clippy -p "$pkg" --all-targets --locked -- -D warnings
 done
-# 2b. Gate-readiness check for credence_delegation (not yet gated)
+ # 2b. Gate-readiness check for credence_delegation (not yet gated)
 cargo clippy -p credence_delegation --all-targets --locked -- -D warnings
 
-# 3. Security-focused clippy (security.yml; run on whole workspace)
+ # 3. Security-focused clippy (security.yml; run on whole workspace)
 cargo clippy --all-targets -- \
   -W clippy::arithmetic_side_effects \
   -W clippy::unwrap_used \
@@ -219,37 +188,37 @@ cargo clippy --all-targets -- \
   -W clippy::cast_sign_loss \
   -D warnings
 
-# 4. Per-package tests (gated packages)
+ # 4. Per-package tests (gated packages)
 for pkg in dispute_resolution testutils; do
   cargo test -p "$pkg" --locked
 done
-# 4b. Gate-readiness check for credence_delegation (not yet gated)
+ # 4b. Gate-readiness check for credence_delegation (not yet gated)
 cargo test -p credence_delegation --locked
 
-# 5. Coverage (per-crate, ≥ 95%) — see section 5 below
+ # 5. Coverage (per-crate, ≥ 95%) — see section 5 below
 cargo llvm-cov --package credence_bond --fail-under-lines 95
 cargo llvm-cov --package credence_delegation --fail-under-lines 95
 cargo llvm-cov --package timelock --fail-under-lines 95
 
-# 6. Error code wire stability
+ # 6. Error code wire stability
 cargo test -p credence_errors error_codes_wire
 
-# 7. Dependency audit
+ # 7. Dependency audit
 cargo audit
 
-# 8. Unsafe code detection
+ # 8. Unsafe code detection
 cargo geiger
 
-# 9. WASM build + size check (gated contract crates)
+ # 9. WASM build + size check (gated contract crates)
 rustup target add wasm32v1-none
 for pkg in dispute_resolution; do
   cargo build -p "$pkg" --target wasm32v1-none --release --locked
 done
-# Gate-readiness check for credence_delegation (not yet gated)
+ # Gate-readiness check for credence_delegation (not yet gated)
 cargo build -p credence_delegation --target wasm32v1-none --release --locked
 WASM_DIR=target/wasm32v1-none/release bash scripts/check_wasm_size.sh
 
-# 10. No bare panic!()
+ # 10. No bare panic!()
 python3 scripts/check_no_panic.py
 ```
 
@@ -425,6 +394,35 @@ cargo geiger
 The Credence project has a zero-unsafe policy.
 
 **CI job:** `security.yml` (`cargo-geiger` job)
+
+---
+
+## 10. No bare panic
+
+`.github/workflows/ci.yml` runs the contract lints and tests, plus the
+bare-`panic!` ratchet:
+
+```sh
+python3 scripts/check_no_panic.py
+```
+
+### `scripts/check_no_panic.py`
+
+Fails the build if a bare `panic!(...)` macro call appears in contract
+release code (compiled, non-`#[cfg(test)]` source). Soroban contracts
+should use `panic_with_error!(env, Error::Variant)` instead — see
+`contracts/credence_errors/src/lib.rs` for the error catalogue.
+
+Pre-existing debt is grandfathered in `scripts/panic_baseline.txt`, whose
+entries are `<path>::<panic!(...) snippet>TAB<occurrence count>`. The count
+is the number of times that exact message may appear in that file, so two
+identical `panic!("not admin")` calls in one file are allowed but a third
+fails the check. Counts may shrink freely (fixing panics is always
+welcome); they may never grow.
+
+- Regenerate after an intentional, reviewed change:
+  `python3 scripts/check_no_panic.py --update-baseline`
+- Unit tests: `python3 -m unittest discover -s scripts/tests -v`
 
 ---
 

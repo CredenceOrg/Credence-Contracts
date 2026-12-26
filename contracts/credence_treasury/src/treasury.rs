@@ -7,15 +7,23 @@ use credence_errors::ContractError;
 use ethnum::U256;
 use soroban_sdk::String;
 use soroban_sdk::{
-    contract, contractimpl, contracttype, panic_with_error, Address, Env, Symbol, U256 as SdkU256,
+    contract, contractimpl, contracttype, panic_with_error, Address, Bytes, Env, Symbol,
+    U256 as SdkU256,
 };
 
 use crate::pausable;
+use crate::receiver::FlashLoanReceiverClient;
 
 const CUMULATIVE_SEGMENT: u128 = (i128::MAX as u128) + 1;
 
+/// Basis-point denominator used for flash loan fee computation.
+const BPS_DENOMINATOR: i128 = 10_000;
+
 /// Default proposal time-to-live in ledger seconds (7 days).
 const DEFAULT_PROPOSAL_TTL: u64 = 7 * 24 * 60 * 60;
+
+/// Maximum proposal time-to-live in ledger seconds (90 days).
+const MAX_PROPOSAL_TTL: u64 = 90 * 24 * 60 * 60;
 
 /// Fund source for accounting and reporting.
 #[contracttype]
@@ -92,6 +100,8 @@ pub enum DataKey {
     Approval(u64, Address),
     /// Approval count per proposal (cached for execution check).
     ApprovalCount(u64),
+    /// Approvers tracked per proposal.
+    ProposalApprovers(u64),
     /// Minimum liquidity that must remain in the treasury after a withdrawal.
     MinLiquidity,
     /// The token address managed by the treasury.
@@ -103,6 +113,13 @@ pub enum DataKey {
     Corridor(Address),
     /// Reentrancy guard shared by all outbound token-transfer paths.
     WithdrawalLock,
+    /// Flash loan fee in basis points, charged on the principal and retained by
+    /// the treasury on successful repayment.
+    FlashLoanFeeBps,
+    /// Pending admin address proposed via `propose_admin`. Cleared on accept or cancel.
+    PendingAdmin,
+    /// True if a withdrawal proposal has been cancelled.
+    ProposalCancelled(u64),
 }
 
 #[contract]
@@ -273,6 +290,9 @@ impl CredenceTreasury {
         e.storage()
             .instance()
             .set(&DataKey::ProposalTtl, &DEFAULT_PROPOSAL_TTL);
+        e.storage()
+            .instance()
+            .set(&DataKey::FlashLoanFeeBps, &0_u32);
         e.events()
             .publish((Symbol::new(&e, "treasury_initialized"),), admin);
     }
@@ -633,6 +653,14 @@ impl CredenceTreasury {
         if proposal.executed {
             panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
         }
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
         if credence_errors::is_expired(&e, proposal.expires_at) {
             e.events().publish(
                 (Symbol::new(&e, "treasury_proposal_expired"), proposal_id),
@@ -668,11 +696,104 @@ impl CredenceTreasury {
         );
     }
 
+    /// Revoke the caller's approval of a withdrawal proposal. Only signers can
+    /// revoke their own approval.
+    ///
+    /// Fails with `AlreadyRevoked` if the caller has not approved the proposal.
+    pub fn revoke_approval(e: Env, signer: Address, proposal_id: u64) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        signer.require_auth();
+        let is_signer = e
+            .storage()
+            .instance()
+            .get(&DataKey::Signer(signer.clone()))
+            .unwrap_or(false);
+        if !is_signer {
+            panic_with_error!(&e, ContractError::NotSigner);
+        }
+        let proposal: WithdrawalProposal = e
+            .storage()
+            .instance()
+            .get(&DataKey::Proposal(proposal_id))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        if proposal.executed {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled || credence_errors::is_expired(&e, proposal.expires_at) {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
+        let has_approval: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::Approval(proposal_id, signer.clone()))
+            .unwrap_or(false);
+        if !has_approval {
+            panic_with_error!(&e, ContractError::AlreadyRevoked);
+        }
+        e.storage()
+            .instance()
+            .remove(&DataKey::Approval(proposal_id, signer.clone()));
+        let count: u32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::ApprovalCount(proposal_id))
+            .unwrap_or(0);
+        let new_count = count
+            .checked_sub(1)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::Underflow));
+        e.storage()
+            .instance()
+            .set(&DataKey::ApprovalCount(proposal_id), &new_count);
+        e.events().publish(
+            (Symbol::new(&e, "treasury_approval_revoked"), proposal_id),
+            (signer,),
+        );
+    }
+
+    /// Cancel a withdrawal proposal. The proposer or admin may cancel it.
+    pub fn cancel_withdrawal(e: Env, caller: Address, proposal_id: u64) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let proposal: WithdrawalProposal = e
+            .storage()
+            .instance()
+            .get(&DataKey::Proposal(proposal_id))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        let admin = Self::get_admin(e.clone());
+        if caller != proposal.proposer && caller != admin {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+        caller.require_auth();
+        if proposal.executed {
+            panic_with_error!(&e, ContractError::ProposalAlreadyExecuted);
+        }
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
+        e.storage()
+            .instance()
+            .set(&DataKey::ProposalCancelled(proposal_id), &true);
+        e.events().publish(
+            (Symbol::new(&e, "treasury_withdrawal_cancelled"), proposal_id),
+            (caller,),
+        );
+    }
+
     /// Execute a withdrawal proposal. Callable by anyone once approval count >= threshold.
     ///
-    /// This function marks a proposal as executed and updates the internal balance tracking.
-    /// The actual token transfer is caller's responsibility (use the proposal details to arrange
-    /// transfer externally or via callback contract).
+    /// This function transfers the tokens to the recipient, marks the proposal as executed,
+    /// and updates the internal balance tracking.
     ///
     /// # Arguments
     /// * `proposal_id`   - ID of the approved withdrawal proposal.
@@ -703,6 +824,14 @@ impl CredenceTreasury {
             .instance()
             .get(&DataKey::Proposal(proposal_id))
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::ProposalNotFound));
+        let cancelled: bool = e
+            .storage()
+            .instance()
+            .get(&DataKey::ProposalCancelled(proposal_id))
+            .unwrap_or(false);
+        if cancelled {
+            panic_with_error!(&e, ContractError::ProposalExpired);
+        }
         if credence_errors::is_expired(&e, proposal.expires_at) {
             e.events().publish(
                 (Symbol::new(&e, "treasury_proposal_expired"), proposal_id),
@@ -821,7 +950,6 @@ impl CredenceTreasury {
         // observers can verify both the recipient settlement and the treasury
         // debit (which differ for fee-on-transfer tokens).
         release_withdrawal_lock(&e);
-        // Emit (recipient, min_amount_out, actual_amount) so observers can verify settlement.
         e.events().publish(
             (Symbol::new(&e, "treasury_withdrawal_executed"), proposal_id),
             (
@@ -1020,6 +1148,161 @@ impl CredenceTreasury {
         actual_amount
     }
 
+    /// Set the flash loan fee in basis points. Only admin can call.
+    ///
+    /// The fee is charged on the principal of every successful flash loan and
+    /// remains in the treasury as `ProtocolFee` revenue. Values above 10,000
+    /// basis points (100%) are rejected with `InvalidFeeBps`.
+    pub fn set_flash_loan_fee(e: Env, fee_bps: u32) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let admin = Self::get_admin(e.clone());
+        admin.require_auth();
+        if fee_bps > BPS_DENOMINATOR as u32 {
+            panic_with_error!(&e, ContractError::InvalidFeeBps);
+        }
+        let old_fee_bps: u32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::FlashLoanFeeBps)
+            .unwrap_or(0);
+        e.storage()
+            .instance()
+            .set(&DataKey::FlashLoanFeeBps, &fee_bps);
+        e.events().publish(
+            (Symbol::new(&e, "flash_loan_fee_updated"),),
+            (old_fee_bps, fee_bps),
+        );
+    }
+
+    /// Get the current flash loan fee in basis points.
+    pub fn get_flash_loan_fee(e: Env) -> u32 {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::FlashLoanFeeBps)
+            .unwrap_or(0)
+    }
+
+    /// Lend the configured token to `receiver` for the duration of a single
+    /// callback, then require repayment of principal plus fee.
+    ///
+    /// The receiver must implement [`crate::receiver::FlashLoanReceiver`] and
+    /// must return `FLASH_LOAN_SUCCESS` after repaying `amount + fee` to this
+    /// contract. Any other symbol, a short repayment, or a panic in the
+    /// callback reverts the entire invocation, including the initial transfer,
+    /// so the treasury balance after a successful loan is at least
+    /// `balance_before + fee` and never lower on failure.
+    ///
+    /// # Panics
+    /// * `AmountMustBePositive` if `amount` is negative.
+    /// * `Paused` while the treasury is paused.
+    /// * `ReentrancyDetected` if a callback re-enters a guarded transfer path.
+    /// * `InvalidFlashLoanCallback` if the receiver returns any symbol other
+    ///   than `FLASH_LOAN_SUCCESS`.
+    /// * `FlashLoanRepaymentFailed` if less than `amount + fee` is repaid.
+    pub fn flash_loan(e: Env, initiator: Address, receiver: Address, amount: i128, data: Bytes) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        if amount < 0 {
+            panic_with_error!(&e, ContractError::AmountMustBePositive);
+        }
+        acquire_withdrawal_lock(&e);
+        initiator.require_auth();
+
+        let token_addr = Self::get_token(e.clone());
+        let fee_bps: u32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::FlashLoanFeeBps)
+            .unwrap_or(0);
+        let fee = amount
+            .checked_mul(i128::from(fee_bps))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow))
+            / BPS_DENOMINATOR;
+        let repayment = crate::receiver::validation::total_repayment(amount, fee)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
+
+        let token_client = soroban_sdk::token::TokenClient::new(&e, &token_addr);
+        let contract_addr = e.current_contract_address();
+        let balance_before = token_client.balance(&contract_addr);
+        token_client.transfer(&contract_addr, &receiver, &amount);
+
+        let response = FlashLoanReceiverClient::new(&e, &receiver).on_flash_loan(
+            &initiator,
+            &token_addr,
+            &amount,
+            &fee,
+            &data,
+        );
+        if !crate::receiver::validation::is_success(&e, &response) {
+            panic_with_error!(&e, ContractError::InvalidFlashLoanCallback);
+        }
+
+        // The treasury-side snapshot is authoritative: it covers fee-on-transfer
+        // tokens and any overpayment without trusting the receiver's accounting.
+        let balance_after = token_client.balance(&contract_addr);
+        let required_balance = balance_before
+            .checked_sub(amount)
+            .and_then(|remaining| remaining.checked_add(repayment))
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::Underflow));
+        if balance_after < required_balance {
+            panic_with_error!(&e, ContractError::FlashLoanRepaymentFailed);
+        }
+
+        // Only the retained fee is booked as new protocol revenue. Any
+        // overpayment stays as excess token balance, reachable only via
+        // `rescue_native`, so the custody invariant is preserved.
+        let total: i128 = e
+            .storage()
+            .instance()
+            .get(&DataKey::TotalBalance)
+            .unwrap_or(0);
+        let protocol_balance: i128 = e
+            .storage()
+            .instance()
+            .get(&DataKey::BalanceBySource(FundSource::ProtocolFee))
+            .unwrap_or(0);
+        let cumulative_total: CumulativeAmount = e
+            .storage()
+            .instance()
+            .get(&DataKey::CumulativeReceived)
+            .unwrap_or_else(zero_cumulative_amount);
+        let cumulative_protocol: CumulativeAmount = e
+            .storage()
+            .instance()
+            .get(&DataKey::CumulativeReceivedBySource(
+                FundSource::ProtocolFee,
+            ))
+            .unwrap_or_else(zero_cumulative_amount);
+        e.storage().instance().set(
+            &DataKey::TotalBalance,
+            &total
+                .checked_add(fee)
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow)),
+        );
+        e.storage().instance().set(
+            &DataKey::BalanceBySource(FundSource::ProtocolFee),
+            &protocol_balance
+                .checked_add(fee)
+                .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow)),
+        );
+        e.storage().instance().set(
+            &DataKey::CumulativeReceived,
+            &add_to_cumulative(&e, &cumulative_total, fee),
+        );
+        e.storage().instance().set(
+            &DataKey::CumulativeReceivedBySource(FundSource::ProtocolFee),
+            &add_to_cumulative(&e, &cumulative_protocol, fee),
+        );
+
+        release_withdrawal_lock(&e);
+        e.events().publish(
+            (Symbol::new(&e, "flash_loan"), initiator),
+            (receiver, amount, fee),
+        );
+    }
+
     /// Returns the configured token address.
     pub fn get_token(e: Env) -> Address {
         bump_instance_ttl(&e);
@@ -1057,6 +1340,7 @@ impl CredenceTreasury {
     }
 
     /// Set the minimum liquidity floor. Only admin can call.
+    /// Rejects negative values with `ContractError::NegativeAmount`.
     pub fn set_min_liquidity(e: Env, admin: Address, min_liquidity: i128) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
@@ -1065,6 +1349,9 @@ impl CredenceTreasury {
             panic_with_error!(&e, ContractError::NotAdmin);
         }
         admin.require_auth();
+        if min_liquidity < 0 {
+            panic_with_error!(&e, ContractError::NegativeAmount);
+        }
 
         e.storage()
             .instance()
@@ -1077,6 +1364,8 @@ impl CredenceTreasury {
     /// Proposals expire `ttl` seconds after they are proposed, after which
     /// approvals and execution are rejected.
     /// Pass `0` for no expiry (legacy behaviour).
+    /// Rejects `ttl` above `MAX_PROPOSAL_TTL` (90 days) with
+    /// `ContractError::ParameterOutOfBounds`.
     pub fn set_proposal_ttl(e: Env, admin: Address, ttl: u64) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
@@ -1085,6 +1374,9 @@ impl CredenceTreasury {
             panic_with_error!(&e, ContractError::NotAdmin);
         }
         admin.require_auth();
+        if ttl > MAX_PROPOSAL_TTL {
+            panic_with_error!(&e, ContractError::ParameterOutOfBounds);
+        }
         e.storage().instance().set(&DataKey::ProposalTtl, &ttl);
         e.events()
             .publish((Symbol::new(&e, "proposal_ttl_updated"),), ttl);
@@ -1331,18 +1623,106 @@ impl CredenceTreasury {
             .publish((Symbol::new(&e, "native_rescued"),), (to, amount, admin));
     }
 
-    pub fn transfer_admin(e: Env, new_admin: Address) {
+    /// Initiate a two-step admin transfer by proposing a new admin.
+    ///
+    /// The current admin calls this to record `new_admin` as the pending admin.
+    /// Admin power is NOT transferred until `accept_admin` is called by `new_admin`.
+    ///
+    /// # Errors
+    /// * `NotAdmin` if caller is not the current admin.
+    /// * `AdminUnchanged` if `new_admin` equals the current admin.
+    /// * `InvalidAdminAddress` if `new_admin` is the contract's own address.
+    pub fn propose_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         let current_admin = Self::get_admin(e.clone());
         current_admin.require_auth();
 
+        if new_admin == current_admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+        if new_admin == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidAdminAddress);
+        }
+
+        e.storage().instance().set(&DataKey::PendingAdmin, &new_admin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposed"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    /// Accept a pending admin proposal. Must be called by the pending admin.
+    ///
+    /// Finalises the transfer: sets the caller as the new admin and clears the pending proposal.
+    ///
+    /// # Errors
+    /// * `NoPendingAdmin` if there is no pending admin proposal.
+    /// * `NotAdmin` if caller is not the pending admin.
+    pub fn accept_admin(e: Env, new_admin: Address) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        new_admin.require_auth();
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        if new_admin != pending {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        let old_admin = Self::get_admin(e.clone());
+
         e.storage().instance().set(&DataKey::Admin, &new_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
 
         e.events().publish(
             (Symbol::new(&e, "admin_transferred"),),
-            (current_admin, new_admin),
+            (old_admin, new_admin),
         );
+    }
+
+    /// Cancel a pending admin proposal. Only the current admin can cancel.
+    ///
+    /// # Errors
+    /// * `NoPendingAdmin` if there is no pending admin proposal.
+    /// * `NotAdmin` if caller is not the current admin.
+    pub fn cancel_admin_proposal(e: Env) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let current_admin = Self::get_admin(e.clone());
+        current_admin.require_auth();
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (current_admin, pending),
+        );
+    }
+
+    /// Return the pending admin address, if any.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Route `transfer_admin` through the two-step propose/accept pattern.
+    ///
+    /// Calling this is equivalent to calling `propose_admin`. The admin power
+    /// is NOT transferred until the new admin calls `accept_admin`.
+    pub fn transfer_admin(e: Env, new_admin: Address) {
+        Self::propose_admin(e, new_admin);
     }
 }
 

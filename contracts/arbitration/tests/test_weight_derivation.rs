@@ -52,7 +52,10 @@ fn test_mid_dispute_weight_increase_does_not_affect_open_dispute() {
     advance(&e, 3601);
     let winner = client.resolve_dispute(&dispute_id);
     assert_eq!(winner, 2);
-    assert_eq!(client.get_dispute(&dispute_id).status, DisputeStatus::Resolved);
+    assert_eq!(
+        client.get_dispute(&dispute_id).status,
+        DisputeStatus::Resolved
+    );
 }
 
 #[test]
@@ -77,7 +80,10 @@ fn test_mid_dispute_weight_change_does_not_affect_quorum() {
     advance(&e, 3601);
     let outcome = client.resolve_dispute(&dispute_id);
     assert_eq!(outcome, 0);
-    assert_eq!(client.get_dispute(&dispute_id).status, DisputeStatus::NoQuorum);
+    assert_eq!(
+        client.get_dispute(&dispute_id).status,
+        DisputeStatus::NoQuorum
+    );
 }
 
 #[test]
@@ -89,13 +95,17 @@ fn test_mid_dispute_unregister_preserves_snapshot() {
     let creator = Address::generate(&e);
 
     client.register_arbitrator(&arb1, &15);
-    let dispute_id = client.create_dispute(&creator, &String::from_str(&e, "Unregister test"), &3600);
+    let dispute_id =
+        client.create_dispute(&creator, &String::from_str(&e, "Unregister test"), &3600);
 
-    // Unregistering arb1 mid-dispute does not revoke their frozen weight for the open dispute.
-    client.unregister_arbitrator(&arb1);
-
+    // A vote cast before unregistration keeps its frozen weight.
     client.vote(&arb1, &dispute_id, &1);
+    client.unregister_arbitrator(&arb1);
     assert_eq!(client.get_tally(&dispute_id, &1), 15);
+
+    // The unregistered arbitrator cannot cast another vote on the open dispute.
+    let res = client.try_vote(&arb1, &dispute_id, &2);
+    assert_eq!(res, Err(Ok(ArbitrationError::NotArbitrator)));
 
     advance(&e, 3601);
     assert_eq!(client.resolve_dispute(&dispute_id), 1);
@@ -151,7 +161,8 @@ fn test_legacy_dispute_without_snapshot_falls_back_to_live_registry() {
     let creator = Address::generate(&e);
 
     client.register_arbitrator(&arb1, &12);
-    let dispute_id = client.create_dispute(&creator, &String::from_str(&e, "Legacy dispute"), &3600);
+    let dispute_id =
+        client.create_dispute(&creator, &String::from_str(&e, "Legacy dispute"), &3600);
 
     // Simulate a pre-upgrade dispute that has no persisted weight snapshot.
     e.as_contract(&contract_id, || {

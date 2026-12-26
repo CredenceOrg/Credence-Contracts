@@ -41,14 +41,17 @@ fn test_error_code_wire_stability() {
     assert_eq!(ContractError::LeaseSignerMismatch as u32, 126);
     assert_eq!(ContractError::RoleRequired as u32, 127);
     assert_eq!(ContractError::OperationExpired as u32, 128);
-    assert_eq!(ContractError::UpgradeAuthorizationAlreadyExists as u32, 128);
+    assert_eq!(ContractError::UpgradeAuthorizationAlreadyExists as u32, 133);
     assert_eq!(ContractError::UpgradeAuthorizationNotFound as u32, 129);
     assert_eq!(ContractError::UpgradeSelfRoleNotAllowed as u32, 130);
     assert_eq!(ContractError::LastUpgradeAdmin as u32, 131);
     assert_eq!(ContractError::NotPendingUpgradeAdmin as u32, 132);
-    assert_eq!(ContractError::GovernanceApproverMismatch as u32, 128);
-    assert_eq!(ContractError::GovernanceApprovalExpired as u32, 129);
-    assert_eq!(ContractError::GovernanceApprovalCategoryMismatch as u32, 130);
+    assert_eq!(ContractError::GovernanceApproverMismatch as u32, 134);
+    assert_eq!(ContractError::GovernanceApprovalExpired as u32, 135);
+    assert_eq!(
+        ContractError::GovernanceApprovalCategoryMismatch as u32,
+        136
+    );
 
     // Bond (200-299)
     assert_eq!(ContractError::BondNotFound as u32, 200);
@@ -94,41 +97,44 @@ fn test_error_code_wire_stability() {
     assert_eq!(ContractError::NegativeAmount as u32, 240);
     assert_eq!(ContractError::InsufficientTokenAllowance as u32, 241);
     assert_eq!(ContractError::UnsupportedStellarNetwork as u32, 242);
-    assert_eq!(ContractError::ClaimAlreadyProcessed as u32, 240);
-    assert_eq!(ContractError::ClaimExpired as u32, 241);
-    assert_eq!(ContractError::ClaimNotFound as u32, 242);
+    assert_eq!(ContractError::ClaimAlreadyProcessed as u32, 250);
+    assert_eq!(ContractError::ClaimExpired as u32, 251);
+    assert_eq!(ContractError::ClaimNotFound as u32, 252);
     assert_eq!(ContractError::NoPendingClaims as u32, 243);
     assert_eq!(ContractError::NoValidClaimsToProcess as u32, 244);
-    assert_eq!(ContractError::BondAmountBelowMinimum as u32, 240);
-    assert_eq!(ContractError::BondAmountExceedsMaximum as u32, 241);
-    assert_eq!(ContractError::BondDurationTooShort as u32, 242);
-    assert_eq!(ContractError::BondDurationTooLong as u32, 243);
-    assert_eq!(ContractError::InvalidRecipient as u32, 244);
-    assert_eq!(ContractError::UpgradeNotAuthorized as u32, 240);
-    assert_eq!(ContractError::UpgradeAuthNotActive as u32, 241);
-    assert_eq!(ContractError::UpgradeAuthExpired as u32, 242);
-    assert_eq!(ContractError::UpgradeProposalNotPending as u32, 243);
-    assert_eq!(ContractError::UpgradeProposalAlreadyApproved as u32, 244);
+    assert_eq!(ContractError::BondAmountBelowMinimum as u32, 257);
+    assert_eq!(ContractError::BondAmountExceedsMaximum as u32, 258);
+    assert_eq!(ContractError::BondDurationTooShort as u32, 259);
+    assert_eq!(ContractError::BondDurationTooLong as u32, 260);
+    assert_eq!(ContractError::InvalidRecipient as u32, 261);
+    assert_eq!(ContractError::UpgradeNotAuthorized as u32, 262);
+    assert_eq!(ContractError::UpgradeAuthNotActive as u32, 263);
+    assert_eq!(ContractError::UpgradeAuthExpired as u32, 264);
+    assert_eq!(ContractError::UpgradeProposalNotPending as u32, 265);
+    assert_eq!(ContractError::UpgradeProposalAlreadyApproved as u32, 266);
     assert_eq!(ContractError::UpgradeProposalNotApproved as u32, 245);
     assert_eq!(ContractError::UpgradeImplementationMismatch as u32, 246);
     assert_eq!(ContractError::ImplementationNotSet as u32, 247);
     assert_eq!(ContractError::SameImplementation as u32, 248);
-    assert_eq!(ContractError::ParameterOutOfBounds as u32, 240);
-    assert_eq!(ContractError::InvalidTokenAmount as u32, 240);
+    assert_eq!(ContractError::ParameterOutOfBounds as u32, 267);
+    assert_eq!(ContractError::InvalidTokenAmount as u32, 249);
     assert_eq!(ContractError::InsufficientTokenAllowance as u32, 241);
-    assert_eq!(ContractError::TokenTransferFailed as u32, 242);
-    assert_eq!(ContractError::TokenApproveFailed as u32, 243);
-    assert_eq!(ContractError::WithdrawalNotRequested as u32, 240);
-    assert_eq!(ContractError::BondNotEligibleForLiquidation as u32, 241);
-    assert_eq!(ContractError::SameLedgerCooldownBlocked as u32, 242);
-    assert_eq!(ContractError::SelfTransferNotAllowed as u32, 243);
-    assert_eq!(ContractError::NoFeesToCollect as u32, 240);
-    assert_eq!(ContractError::LockupAlreadyElapsed as u32, 241);
-    assert_eq!(ContractError::InvalidEmergencyFeeBps as u32, 240);
-    assert_eq!(ContractError::EmergencyConfigNotSet as u32, 241);
-    assert_eq!(ContractError::EmergencyRecordNotFound as u32, 242);
-    assert_eq!(ContractError::EmergencyTransitionNotFound as u32, 243);
-    assert_eq!(ContractError::DrainRecordNotFound as u32, 244);
+    assert_eq!(ContractError::TokenTransferFailed as u32, 268);
+    assert_eq!(ContractError::TokenApproveFailed as u32, 269);
+    assert_eq!(ContractError::WithdrawalNotRequested as u32, 270);
+    assert_eq!(ContractError::BondNotEligibleForLiquidation as u32, 271);
+    assert_eq!(ContractError::SelfTransferNotAllowed as u32, 272);
+    assert_eq!(ContractError::NoFeesToCollect as u32, 273);
+    assert_eq!(ContractError::LockupAlreadyElapsed as u32, 274);
+    assert_eq!(ContractError::InvalidEmergencyFeeBps as u32, 275);
+    assert_eq!(ContractError::EmergencyConfigNotSet as u32, 276);
+    assert_eq!(ContractError::EmergencyRecordNotFound as u32, 277);
+    assert_eq!(ContractError::EmergencyTransitionNotFound as u32, 278);
+    assert_eq!(ContractError::DrainRecordNotFound as u32, 279);
+    assert_eq!(ContractError::InvalidFeeBps as u32, 253);
+    assert_eq!(ContractError::SlashRecordNotFound as u32, 254);
+    assert_eq!(ContractError::SameLedgerSlashBlocked as u32, 255);
+    assert_eq!(ContractError::SameLedgerCooldownBlocked as u32, 256);
 
     // Attestation (300-399)
     assert_eq!(ContractError::DuplicateAttestation as u32, 300);
@@ -180,6 +186,7 @@ fn test_error_code_wire_stability() {
     assert_eq!(ContractError::TreasuryBeneficiaryMismatch as u32, 610);
     assert_eq!(ContractError::CorridorNotRegistered as u32, 611);
     assert_eq!(ContractError::TokenChangeWithBalance as u32, 612);
+    assert_eq!(ContractError::SignatureNotFound as u32, 613);
 
     // Arithmetic (700-799)
     assert_eq!(ContractError::Overflow as u32, 700);
@@ -187,4 +194,19 @@ fn test_error_code_wire_stability() {
     assert_eq!(ContractError::DivisionByZero as u32, 702);
     assert_eq!(ContractError::InvalidPercentSplit as u32, 703);
     assert_eq!(ContractError::InvalidPeriodCount as u32, 704);
+
+    // Escrow (800-899)
+    assert_eq!(ContractError::EscrowNotFound as u32, 800);
+    assert_eq!(ContractError::EscrowNotReleasable as u32, 801);
+    assert_eq!(ContractError::EscrowNotRefundable as u32, 802);
+    assert_eq!(ContractError::EscrowNotExpired as u32, 803);
+    assert_eq!(ContractError::RefundExceedsRemaining as u32, 804);
+    assert_eq!(ContractError::InvalidEscrowExpiry as u32, 805);
+    assert_eq!(ContractError::NotEscrowParty as u32, 806);
+    assert_eq!(ContractError::EscrowAlreadyDisputed as u32, 807);
+    assert_eq!(ContractError::EscrowNotDisputable as u32, 808);
+    assert_eq!(ContractError::EscrowNotDisputed as u32, 809);
+    assert_eq!(ContractError::ArbitrationNotResolved as u32, 810);
+    assert_eq!(ContractError::ArbitrationTied as u32, 811);
+    assert_eq!(ContractError::ArbitrationNoQuorum as u32, 812);
 }

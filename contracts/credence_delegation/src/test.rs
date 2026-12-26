@@ -1,6 +1,7 @@
 use super::*;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::Env;
+use soroban_sdk::{Env, String};
+use soroban_sdk::Symbol;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -17,7 +18,7 @@ fn setup() -> (Env, CredenceDelegationClient<'static>) {
 }
 
 fn delegate_payload(
-    _e: &Env,
+    e: &Env,
     domain: DomainTag,
     owner: &Address,
     target: &Address,
@@ -31,19 +32,20 @@ fn delegate_payload(
         contract_id: contract_id.clone(),
         nonce,
         scheme: 0, // Default to Ed25519 for backwards compatibility
-        ledger_number: 0,
+        ledger_number: e.ledger().sequence(),
+        signature_domain: String::from_str(e, domain::SIGNATURE_DOMAIN),
     }
 }
 
 #[allow(dead_code)]
 fn delegate_payload_with_scheme(
-    _e: &Env,
+    e: &Env,
     domain: DomainTag,
     owner: &Address,
     target: &Address,
     contract_id: &Address,
     nonce: u64,
-    scheme: u8,
+    scheme: u32,
 ) -> DelegatedActionPayload {
     DelegatedActionPayload {
         domain,
@@ -52,7 +54,8 @@ fn delegate_payload_with_scheme(
         contract_id: contract_id.clone(),
         nonce,
         scheme,
-        ledger_number: 0,
+        ledger_number: e.ledger().sequence(),
+        signature_domain: String::from_str(e, domain::SIGNATURE_DOMAIN),
     }
 }
 
@@ -353,6 +356,7 @@ fn test_execute_delegated_delegate_accepts_exact_max_expiry() {
         &DelegationType::Management,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     assert_eq!(d.expires_at, expires_at);
@@ -382,6 +386,7 @@ fn test_execute_delegated_delegate_rejects_over_max_without_consuming_nonce() {
             &DelegationType::Management,
             &expires_at,
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .is_err());
     assert_eq!(client.get_nonce(&owner), 0);

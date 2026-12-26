@@ -63,6 +63,12 @@ mod test_indexed_storage;
 #[cfg(test)]
 mod test_events_schema;
 
+#[cfg(test)]
+mod test_idempotency;
+
+#[cfg(test)]
+mod test_listing_lifecycle;
+
 #[contract]
 pub struct CredenceRegistry;
 
@@ -138,9 +144,7 @@ impl CredenceRegistry {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         pausable::require_admin_auth(&e, &admin);
 
-        // Validate that bond_contract is not a zero address
-        // Note: Address::from_array is not supported in this SDK version.
-        // In Soroban, address validation is handled by the host environment.
+        Self::require_valid_registration_addresses(&e, &identity, &bond_contract);
 
         // ERC165-equivalent interface check
         if !allow_non_interface {
@@ -432,19 +436,52 @@ impl CredenceRegistry {
     /// // Get second page
     /// let page2 = registry.get_identities_page(&env, 50, 50);
     /// ```
-    pub fn get_identities_page(e: Env, offset: u32, limit: u32) -> Vec<Address> {
-        bump_instance_ttl(&e);
-
+    fn page_range(e: &Env, offset: u32, limit: u32) -> Option<(u32, u32)> {
         let actual_limit = limit.min(MAX_IDENTITIES_PAGE_SIZE);
-        let total_count = Self::identity_count(&e);
+        let total_count = Self::identity_count(e);
 
-        // Handle offset past end
+        // Handle offset past end or zero limit
         if offset >= total_count || actual_limit == 0 {
-            return Vec::new(&e);
+            return None;
         }
 
         let start = offset;
         let end = start.saturating_add(actual_limit).min(total_count);
+        Some((start, end))
+    }
+
+    /// Get a paginated page of registered identities.
+    ///
+    /// # Arguments
+    /// * `offset` - Number of identities to skip (for pagination)
+    /// * `limit` - Maximum number of identities to return (capped at MAX_IDENTITIES_PAGE_SIZE)
+    ///
+    /// # Returns
+    /// A `Vec` of identity addresses for the requested page
+    ///
+    /// # Ordering
+    /// Identities are returned in insertion order (the order they were
+    /// registered). Removing an identity moves the tail entry into the freed
+    /// slot (swap-and-pop), so a page after a removal is still gapless and
+    /// deterministic, but the moved identity may appear earlier than it did
+    /// before. The cost is proportional to the page size, never to the number
+    /// of registered identities.
+    ///
+    /// # Examples
+    /// ```ignore
+    /// // Get first page of 50 identities
+    /// let page1 = registry.get_identities_page(&env, 0, 50);
+    ///
+    /// // Get second page
+    /// let page2 = registry.get_identities_page(&env, 50, 50);
+    /// ```
+    pub fn get_identities_page(e: Env, offset: u32, limit: u32) -> Vec<Address> {
+        bump_instance_ttl(&e);
+
+        let (start, end) = match Self::page_range(&e, offset, limit) {
+            Some(range) => range,
+            None => return Vec::new(&e),
+        };
 
         // Read only the requested slice: one persistent key per returned
         // identity, never the whole registry.
@@ -460,6 +497,38 @@ impl CredenceRegistry {
         result
     }
 
+    /// Get a paginated page of registered entries (identity, bond contract, registered_at, active).
+    ///
+    /// # Arguments
+    /// * `offset` - Number of entries to skip (for pagination)
+    /// * `limit` - Maximum number of entries to return (capped at MAX_IDENTITIES_PAGE_SIZE)
+    ///
+    /// # Returns
+    /// A `Vec` of `RegistryEntry` records for the requested page in insertion order.
+    pub fn get_entries_page(e: Env, offset: u32, limit: u32) -> Vec<RegistryEntry> {
+        bump_instance_ttl(&e);
+
+        let (start, end) = match Self::page_range(&e, offset, limit) {
+            Some(range) => range,
+            None => return Vec::new(&e),
+        };
+
+        let mut result = Vec::new(&e);
+        for i in start..end {
+            let at_key = DataKey::IdentityAt(i);
+            if let Some(identity) = e.storage().persistent().get::<_, Address>(&at_key) {
+                extend_persistent_ttl(&e, &at_key);
+                let entry_key = DataKey::IdentityToBond(identity);
+                if let Some(entry) = e.storage().persistent().get::<_, RegistryEntry>(&entry_key) {
+                    extend_persistent_ttl(&e, &entry_key);
+                    result.push_back(entry);
+                }
+            }
+        }
+
+        result
+    }
+
     /// Get the number of identities currently in the index.
     ///
     /// This is an O(1) instance read, independent of how many identities have
@@ -467,6 +536,14 @@ impl CredenceRegistry {
     pub fn get_identity_count(e: Env) -> u32 {
         bump_instance_ttl(&e);
         Self::identity_count(&e)
+    }
+
+    /// Reject self-referential and registry-address registrations.
+    fn require_valid_registration_addresses(e: &Env, identity: &Address, bond: &Address) {
+        let registry = e.current_contract_address();
+        if identity == bond || identity == &registry || bond == &registry {
+            panic_with_error!(e, ContractError::InvalidContractAddress);
+        }
     }
 
     /// Read the identity count from instance storage (defaults to `0`).
@@ -553,20 +630,27 @@ impl CredenceRegistry {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized))
     }
 
-    /// Transfer admin rights to a new address.
+    /// Propose a new admin address.
+    ///
+    /// Begins the two-step admin handover. The proposal stays pending until
+    /// the new address calls [`accept_admin`] or the current admin calls
+    /// [`cancel_admin_proposal`]. A second call to `propose_admin` overwrites
+    /// any in-flight proposal.
     ///
     /// # Arguments
-    /// * `new_admin` - The new admin address
+    /// * `new_admin` - The address being proposed as the next admin
     ///
     /// # Panics
-    /// * If caller is not current admin
+    /// * `ContractError::NotInitialized`     – contract not yet initialised
+    /// * `ContractError::AdminUnchanged`     – `new_admin` equals the current admin
+    /// * `ContractError::InvalidAdminAddress`– `new_admin` is the registry contract itself
+    /// * `ContractError::ContractPaused`     – contract is paused
     ///
     /// # Events
-    /// Emits `admin_transferred` with the new admin address
-    pub fn transfer_admin(e: Env, new_admin: Address) {
+    /// Emits `admin_proposed` with `(current_admin, new_admin)`
+    pub fn propose_admin(e: Env, new_admin: Address) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
-        // Verify current admin authorization
         let admin: Address = e
             .storage()
             .instance()
@@ -574,10 +658,116 @@ impl CredenceRegistry {
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         pausable::require_admin_auth(&e, &admin);
 
-        e.storage().instance().set(&DataKey::Admin, &new_admin);
+        if new_admin == admin {
+            panic_with_error!(&e, ContractError::AdminUnchanged);
+        }
+        if new_admin == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidAdminAddress);
+        }
+
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
 
         e.events()
-            .publish((Symbol::new(&e, "admin_transferred"),), new_admin);
+            .publish((Symbol::new(&e, "admin_proposed"),), (admin, new_admin));
+    }
+
+    /// Accept a pending admin proposal.
+    ///
+    /// Must be called by the address that was proposed via [`propose_admin`].
+    /// Finalises the handover by writing the new admin and clearing the
+    /// pending slot.
+    ///
+    /// # Panics
+    /// * `ContractError::NoPendingAdmin` – no proposal is in-flight
+    /// * `ContractError::ContractPaused` – contract is paused
+    ///
+    /// # Events
+    /// Emits `admin_transferred` with `(old_admin, new_admin)`
+    pub fn accept_admin(e: Env) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+        pending.require_auth();
+
+        let old_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+
+        e.storage().instance().set(&DataKey::Admin, &pending);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_transferred"),),
+            (old_admin, pending),
+        );
+    }
+
+    /// Cancel an in-flight admin proposal.
+    ///
+    /// Only the current admin may cancel. Removes the pending admin slot so
+    /// the previous proposal can no longer be accepted.
+    ///
+    /// # Panics
+    /// * `ContractError::NotInitialized` – contract not yet initialised
+    /// * `ContractError::NoPendingAdmin` – no proposal is in-flight
+    ///
+    /// # Events
+    /// Emits `admin_proposal_cancelled` with `(current_admin, cancelled_pending_admin)`
+    pub fn cancel_admin_proposal(e: Env) {
+        bump_instance_ttl(&e);
+        let admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        pausable::require_admin_auth(&e, &admin);
+
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_proposal_cancelled"),),
+            (admin, pending),
+        );
+    }
+
+    /// Return the pending admin address, if any.
+    ///
+    /// Returns `Some(address)` while a proposal is in-flight, `None` otherwise.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        bump_instance_ttl(&e);
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Transfer admin rights to a new address.
+    ///
+    /// This is a convenience wrapper around [`propose_admin`] that starts the
+    /// two-step handover. The new address still needs to call [`accept_admin`]
+    /// to complete the transfer.
+    ///
+    /// # Arguments
+    /// * `new_admin` - The address being proposed as the next admin
+    ///
+    /// # Panics
+    /// * If caller is not current admin
+    ///
+    /// # Events
+    /// Emits `admin_proposed` (see [`propose_admin`])
+    pub fn transfer_admin(e: Env, new_admin: Address) {
+        Self::propose_admin(e, new_admin);
     }
 
     /// Pause the registry contract.
@@ -676,13 +866,35 @@ impl CredenceRegistry {
     /// # Security
     /// - Admin-only operation (requires admin authorization)
     /// - Used by `register_trustless` to verify that a caller is a genuine bond contract
+    ///
+    /// # Panics
+    /// * `ContractError::NotInitialized` – contract has not been initialized
+    /// * `ContractError::ContractPaused` – registry is paused
+    /// * `ContractError::InvalidStringifiedBytes` – `code_hash` is shorter than 32 bytes
+    /// * `ContractError::BytesTooLarge` – `code_hash` is longer than 32 bytes
+    ///
+    /// # Storage
+    /// Extends the instance TTL.
     pub fn set_bond_code_hash(e: Env, code_hash: soroban_sdk::Bytes) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
         let admin: Address = e
             .storage()
             .instance()
             .get(&DataKey::Admin)
             .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
         pausable::require_admin_auth(&e, &admin);
+
+        // The pinned reference must be exactly 32 bytes (issue #1945). A
+        // wrong-length hash used to be stored unchecked and only surfaced
+        // later, when every `register_trustless` call failed verification.
+        let len = code_hash.len();
+        if len > 32 {
+            panic_with_error!(&e, ContractError::BytesTooLarge);
+        }
+        if len < 32 {
+            panic_with_error!(&e, ContractError::InvalidStringifiedBytes);
+        }
 
         e.storage()
             .instance()
@@ -698,7 +910,11 @@ impl CredenceRegistry {
     ///
     /// # Returns
     /// The stored bond code hash, or an empty Bytes if not set
+    ///
+    /// # Storage
+    /// Extends the instance TTL.
     pub fn get_bond_code_hash(e: Env) -> soroban_sdk::Bytes {
+        bump_instance_ttl(&e);
         e.storage()
             .instance()
             .get(&DataKey::BondCodeHash)
@@ -733,12 +949,22 @@ impl CredenceRegistry {
     /// - Code hash must match the admin-configured expected bond code hash
     /// - This removes the need for manual admin-controlled registration
     ///
+    /// # Storage
+    /// Extends the instance TTL and the persistent TTL of every entry it
+    /// reads or writes.
+    ///
     /// # Events
     /// Emits `bond_registered` with the `RegistryEntry` on successful registration
     pub fn register_trustless(e: Env, caller: Address, identity: Address) -> RegistryEntry {
+        bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
 
         caller.require_auth();
+
+        if identity == e.current_contract_address() {
+            panic_with_error!(&e, ContractError::InvalidContractAddress);
+        }
+
         let expected_hash = Self::get_bond_code_hash(e.clone());
 
         // Ensure admin has pinned a bond code hash
@@ -839,7 +1065,7 @@ impl interfaces::governable::Governable for CredenceRegistry {
     }
 
     fn set_admin(e: Env, new_admin: Address) {
-        Self::transfer_admin(e, new_admin);
+        Self::propose_admin(e, new_admin);
     }
 }
 

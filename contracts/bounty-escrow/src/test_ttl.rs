@@ -19,6 +19,7 @@
 //! transfer would fail before the escrow TTL assertion could run.
 
 use super::*;
+use soroban_sdk::testutils::storage::Persistent as _;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{contract, contractimpl, Address, Env, Symbol};
 
@@ -121,10 +122,7 @@ fn advance_ledger(f: &Fixture, secs: u64) {
 /// Remaining TTL (in ledgers) of an escrow record.
 fn escrow_ttl(f: &Fixture, id: u64) -> u32 {
     f.env.as_contract(&f.client.address, || {
-        f.env
-            .storage()
-            .persistent()
-            .get_ttl(&DataKey::Escrow(id))
+        f.env.storage().persistent().get_ttl(&DataKey::Escrow(id))
     })
 }
 
@@ -151,7 +149,9 @@ fn test_lock_bumps_escrow_ttl() {
     let f = setup();
     let expires_at = f.env.ledger().timestamp() + 60 * DAY_SECONDS;
 
-    let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
+    let id = f
+        .client
+        .lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
 
     let ttl = escrow_ttl(&f, id);
     assert!(
@@ -168,7 +168,9 @@ fn test_lock_bumps_escrow_ttl() {
 fn test_release_bumps_escrow_ttl() {
     let f = setup();
     let expires_at = f.env.ledger().timestamp() + 10 * DAY_SECONDS;
-    let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
+    let id = f
+        .client
+        .lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
 
     advance_ledger(&f, DECAY_SECONDS);
     let before = escrow_ttl(&f, id);
@@ -190,7 +192,9 @@ fn test_release_bumps_escrow_ttl() {
 fn test_refund_bumps_escrow_ttl() {
     let f = setup();
     let expires_at = f.env.ledger().timestamp() + 10 * DAY_SECONDS;
-    let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
+    let id = f
+        .client
+        .lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
 
     advance_ledger(&f, DECAY_SECONDS);
     let before = escrow_ttl(&f, id);
@@ -212,7 +216,9 @@ fn test_refund_bumps_escrow_ttl() {
 fn test_get_escrow_bumps_escrow_ttl() {
     let f = setup();
     let expires_at = f.env.ledger().timestamp() + 60 * DAY_SECONDS;
-    let id = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
+    let id = f
+        .client
+        .lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
 
     advance_ledger(&f, DECAY_SECONDS);
     let before = escrow_ttl(&f, id);

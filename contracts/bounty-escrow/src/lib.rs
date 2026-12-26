@@ -3,14 +3,21 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
 use credence_errors::ContractError;
+use interfaces::arbitration::{ArbitrationClient, ArbitrationDispute, ArbitrationStatus};
 use soroban_sdk::{
     contract, contractimpl, contracttype, panic_with_error, token, Address, Env, Symbol, Vec,
 };
+
+pub mod pausable;
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const PERSISTENT_TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
 const MAX_SCAN_LIMIT: u32 = 200;
+
+fn effective_limit(limit: u32) -> u32 {
+    limit.min(MAX_SCAN_LIMIT)
+}
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,6 +27,7 @@ pub enum EscrowStatus {
     PartiallyRefunded = 1,
     Released = 2,
     Refunded = 3,
+    Disputed = 4,
 }
 
 #[contracttype]
@@ -50,6 +58,9 @@ pub enum DataKey {
     PauseProposal(u32),
     PauseApproval(u32, Address),
     PauseApprovalCount(u32),
+    PendingAdmin,
+    ArbitrationContract,
+    EscrowDispute(u64),
 }
 
 #[contracttype]
@@ -82,9 +93,11 @@ pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u3
         .unwrap_or(Vec::new(&env));
     let mut results = Vec::new(&env);
     let mut count = 0u32;
+    let capped_limit = effective_limit(limit);
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
+    let mut i = start.min(len);
+    while i < scan_end && count < capped_limit {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -114,9 +127,11 @@ pub fn query_expiring_bounties(env: Env, window_seconds: u64, start: u32, limit:
     let deadline = now.saturating_add(window_seconds);
     let mut results = Vec::new(&env);
     let mut count = 0u32;
+    let capped_limit = effective_limit(limit);
     let len = index.len();
-    let mut i = start;
-    while i < len && count < limit {
+    let scan_end = start.saturating_add(MAX_SCAN_LIMIT).min(len);
+    let mut i = start.min(len);
+    while i < scan_end && count < capped_limit {
         let bounty_id = index.get(i).unwrap();
         if let Some(escrow) = env
             .storage()
@@ -147,7 +162,8 @@ pub fn get_depositor_stats(env: Env, depositor: Address, start: u32, limit: u32)
     let mut total_remaining: i128 = 0;
     let mut active_count: u32 = 0;
     let len = index.len();
-    let end = start.saturating_add(limit).min(len);
+    let capped_limit = effective_limit(limit);
+    let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
     while i < end {
         let bounty_id = index.get(i).unwrap();
@@ -183,7 +199,7 @@ pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> Aggreg
     let mut total_value_locked: i128 = 0;
     let mut total_original_amount: i128 = 0;
     let mut active_count: u32 = 0;
-    let capped_limit = limit.min(MAX_SCAN_LIMIT);
+    let capped_limit = effective_limit(limit);
     let len = index.len();
     let end = start.saturating_add(capped_limit).min(len);
     let mut i = start.min(len);
@@ -229,6 +245,10 @@ fn is_open(status: EscrowStatus) -> bool {
     status == EscrowStatus::Locked || status == EscrowStatus::PartiallyRefunded
 }
 
+fn is_disputed(status: EscrowStatus) -> bool {
+    status == EscrowStatus::Disputed
+}
+
 #[contract]
 pub struct BountyEscrow;
 
@@ -242,6 +262,16 @@ impl BountyEscrow {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::NextId, &1u64);
+        env.storage().instance().set(&DataKey::Paused, &false);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseSignerCount, &0_u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseThreshold, &0_u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PauseProposalCounter, &0_u32);
     }
 
     pub fn lock(
@@ -251,6 +281,7 @@ impl BountyEscrow {
         amount: i128,
         expires_at: u64,
     ) -> u64 {
+        pausable::require_not_paused(&env);
         depositor.require_auth();
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
@@ -311,6 +342,7 @@ impl BountyEscrow {
     /// Pays the full remaining balance to the beneficiary. `caller` must be the
     /// escrow's depositor or the contract admin and must authorize the call.
     pub fn release(env: Env, caller: Address, id: u64) {
+        pausable::require_not_paused(&env);
         caller.require_auth();
         let key = DataKey::Escrow(id);
         let mut escrow = load_escrow(&env, &key);
@@ -321,6 +353,9 @@ impl BountyEscrow {
             .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized));
         if caller != escrow.depositor && caller != admin {
             panic_with_error!(&env, ContractError::NotEscrowParty);
+        }
+        if is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotReleasable);
         }
         if !is_open(escrow.status) || escrow.remaining_amount <= 0 {
             panic_with_error!(&env, ContractError::EscrowNotReleasable);
@@ -347,12 +382,16 @@ impl BountyEscrow {
     /// Returns `amount` to the depositor once the escrow has expired. Leaves the
     /// escrow `PartiallyRefunded` until the remaining balance reaches zero.
     pub fn refund(env: Env, id: u64, amount: i128) {
+        // Refund stays available during pauses so depositors can recover expired funds.
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
         }
         let key = DataKey::Escrow(id);
         let mut escrow = load_escrow(&env, &key);
         escrow.depositor.require_auth();
+        if is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotRefundable);
+        }
         if !is_open(escrow.status) {
             panic_with_error!(&env, ContractError::EscrowNotRefundable);
         }
@@ -395,10 +434,14 @@ impl BountyEscrow {
         escrow
     }
 
+    /// Returns up to `limit` matching bounty IDs, with `limit` capped at
+    /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn get_high_value_bounties(env: Env, min_amount: i128, start: u32, limit: u32) -> Vec<u64> {
         get_high_value_bounties(env, min_amount, start, limit)
     }
 
+    /// Returns up to `limit` expiring bounty IDs, with `limit` capped at
+    /// `MAX_SCAN_LIMIT` (200) and at most `MAX_SCAN_LIMIT` index entries scanned.
     pub fn query_expiring_bounties(
         env: Env,
         window_seconds: u64,
@@ -408,6 +451,8 @@ impl BountyEscrow {
         query_expiring_bounties(env, window_seconds, start, limit)
     }
 
+    /// Aggregates depositor stats over up to `limit` index entries, with
+    /// `limit` capped at `MAX_SCAN_LIMIT` (200).
     pub fn get_depositor_stats(
         env: Env,
         depositor: Address,
@@ -417,13 +462,289 @@ impl BountyEscrow {
         get_depositor_stats(env, depositor, start, limit)
     }
 
+    /// Aggregates stats over up to `limit` index entries, with `limit` capped
+    /// at `MAX_SCAN_LIMIT` (200).
     pub fn get_aggregate_stats_full_scan(env: Env, start: u32, limit: u32) -> AggregateStats {
         get_aggregate_stats_full_scan(env, start, limit)
+    }
+
+    pub fn get_admin(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized))
+    }
+
+    pub fn pause(e: Env, caller: Address) -> Option<u32> {
+        pausable::pause(&e, &caller)
+    }
+    pub fn unpause(e: Env, caller: Address) -> Option<u32> {
+        pausable::unpause(&e, &caller)
+    }
+    pub fn is_paused(e: Env) -> bool {
+        pausable::is_paused(&e)
+    }
+    pub fn get_pause_state(e: Env) -> pausable::PauseState {
+        pausable::get_pause_state(&e)
+    }
+    pub fn set_pause_signer(e: Env, admin: Address, signer: Address, enabled: bool) {
+        pausable::set_pause_signer(&e, &admin, &signer, enabled)
+    }
+    pub fn set_pause_threshold(e: Env, admin: Address, threshold: u32) {
+        pausable::set_pause_threshold(&e, &admin, threshold)
+    }
+    pub fn approve_pause_proposal(e: Env, signer: Address, proposal_id: u32) {
+        pausable::approve_pause_proposal(&e, &signer, proposal_id)
+    }
+    pub fn execute_pause_proposal(e: Env, proposal_id: u32) {
+        pausable::execute_pause_proposal(&e, proposal_id)
+    }
+
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    pub fn propose_admin(env: Env, new_admin: Address) {
+        let current_admin = Self::get_admin(env.clone());
+        current_admin.require_auth();
+
+        if new_admin == current_admin {
+            panic_with_error!(&env, ContractError::AdminUnchanged);
+        }
+        if new_admin == env.current_contract_address() {
+            panic_with_error!(&env, ContractError::InvalidAdminAddress);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_proposed"),),
+            (current_admin, new_admin),
+        );
+    }
+
+    pub fn accept_admin(env: Env) {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NoPendingAdmin));
+        pending.require_auth();
+
+        let current_admin = Self::get_admin(env.clone());
+
+        env.storage().instance().set(&DataKey::Admin, &pending);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_transferred"),),
+            (current_admin, pending),
+        );
+    }
+
+    pub fn cancel_admin_proposal(env: Env) {
+        let current_admin = Self::get_admin(env.clone());
+        current_admin.require_auth();
+
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NoPendingAdmin));
+
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_proposal_cancelled"),),
+            (current_admin, pending),
+        );
+    }
+
+    /// Set the arbitration contract address that will be used to resolve disputes.
+    /// Only the admin may call this.
+    pub fn set_arbitration_contract(env: Env, contract: Address) {
+        let admin = Self::get_admin(env.clone());
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::ArbitrationContract, &contract);
+        env.events()
+            .publish((Symbol::new(&env, "arb_contract_set"),), (contract,));
+    }
+
+    /// Bind an open escrow to an arbitration dispute id.
+    ///
+    /// `caller` must be the depositor or beneficiary of the escrow.
+    /// The escrow must be in the `Locked` or `PartiallyRefunded` state (not
+    /// already `Released`, `Refunded`, or `Disputed`).
+    ///
+    /// Emits `("escrow_disputed", id)` → `(dispute_id, arbitration_dispute_id)`.
+    pub fn open_dispute(env: Env, caller: Address, id: u64, arbitration_dispute_id: u64) {
+        caller.require_auth();
+        let key = DataKey::Escrow(id);
+        let mut escrow = load_escrow(&env, &key);
+        if escrow.depositor != caller && escrow.beneficiary != caller {
+            panic_with_error!(&env, ContractError::NotEscrowParty);
+        }
+        if is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowAlreadyDisputed);
+        }
+        if !is_open(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotDisputable);
+        }
+
+        // The arbitration contract must be configured before a dispute can be bound.
+        if !env
+            .storage()
+            .instance()
+            .has(&DataKey::ArbitrationContract)
+        {
+            panic_with_error!(&env, ContractError::NotInitialized);
+        }
+
+        // Bind the escrow to the arbitration dispute by storing the dispute id.
+        env.storage()
+            .persistent()
+            .set(&DataKey::EscrowDispute(id), &arbitration_dispute_id);
+        bump_persistent(&env, &DataKey::EscrowDispute(id));
+
+        escrow.status = EscrowStatus::Disputed;
+        env.storage().persistent().set(&key, &escrow);
+        bump_persistent(&env, &key);
+
+        env.events().publish(
+            (Symbol::new(&env, "escrow_disputed"), id),
+            (id, arbitration_dispute_id),
+        );
+    }
+
+    /// Read the arbitration ruling for a disputed escrow and pay out according to
+    /// the outcome. Only final `Resolved` rulings with a recognised outcome are
+    /// accepted; ties and no-quorum leave the escrow disputed.
+    ///
+    /// # Errors
+    /// - `ContractError::EscrowNotDisputed` – the escrow is not currently disputed.
+    /// - `ContractError::ArbitrationNotResolved` – the arbitration dispute is not
+    ///   in a `Resolved` status, or the outcome is 0 (tie/no-quorum).
+    pub fn settle_dispute(env: Env, id: u64) {
+        let key = DataKey::Escrow(id);
+        let mut escrow = load_escrow(&env, &key);
+        if !is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotDisputed);
+        }
+
+        let arbitration_contract: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::ArbitrationContract)
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::NotInitialized));
+
+        // Read the arbitration dispute id stored when the escrow was bound to dispute.
+        let arbitration_dispute_id: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::EscrowDispute(id))
+            .unwrap_or_else(|| panic_with_error!(&env, ContractError::EscrowNotDisputed));
+
+        // Read the arbitration dispute ruling.
+        let ruling: ArbitrationDispute = ArbitrationClient::new(&env, &arbitration_contract)
+            .get_dispute(&arbitration_dispute_id);
+
+        // Verify the ruling using the same logic as verify_ruling in dispute_resolution.
+        match ruling.status {
+            ArbitrationStatus::Resolved => {
+                if ruling.outcome == 0 {
+                    panic_with_error!(&env, ContractError::ArbitrationNotResolved);
+                }
+                // Outcome 1 = beneficiary wins, outcome 2 = depositor wins
+                if ruling.outcome == 1 {
+                    // Beneficiary wins: pay full remaining amount to beneficiary
+                    let payout = escrow.remaining_amount;
+                    escrow.remaining_amount = 0;
+                    escrow.status = EscrowStatus::Released;
+                    env.storage().persistent().set(&key, &escrow);
+                    bump_persistent(&env, &key);
+
+                    token::Client::new(&env, &token_address(&env)).transfer(
+                        &env.current_contract_address(),
+                        &escrow.beneficiary,
+                        &payout,
+                    );
+
+                    env.events().publish(
+                        (Symbol::new(&env, "escrow_released"), id),
+                        (escrow.beneficiary, payout),
+                    );
+                } else if ruling.outcome == 2 {
+                    // Depositor wins: pay full remaining amount to depositor
+                    let payout = escrow.remaining_amount;
+                    escrow.remaining_amount = 0;
+                    escrow.status = EscrowStatus::Released;
+                    env.storage().persistent().set(&key, &escrow);
+                    bump_persistent(&env, &key);
+
+                    token::Client::new(&env, &token_address(&env)).transfer(
+                        &env.current_contract_address(),
+                        &escrow.depositor,
+                        &payout,
+                    );
+
+                    env.events().publish(
+                        (Symbol::new(&env, "escrow_released"), id),
+                        (escrow.depositor, payout),
+                    );
+                } else {
+                    panic_with_error!(&env, ContractError::ArbitrationNotResolved);
+                }
+            }
+            ArbitrationStatus::Tied => {
+                // Tie: leave escrow disputed, admin must clear it
+                panic_with_error!(&env, ContractError::ArbitrationTied);
+            }
+            ArbitrationStatus::NoQuorum => {
+                // No quorum: leave escrow disputed, admin must clear it
+                panic_with_error!(&env, ContractError::ArbitrationNoQuorum);
+            }
+            _ => panic_with_error!(&env, ContractError::ArbitrationNotResolved),
+        }
+    }
+
+    /// Clear a disputed escrow when the arbitration ruling is a tie or no-quorum,
+    /// or when the admin wants to reset the dispute. Only the admin may call this.
+    ///
+    /// Returns the escrow to the `Locked` state so funds can be released or refunded
+    /// normally. Emits `("escrow_dispute_cleared", id)`.
+    pub fn clear_dispute(env: Env, id: u64) {
+        let admin = Self::get_admin(env.clone());
+        admin.require_auth();
+        let key = DataKey::Escrow(id);
+        let mut escrow = load_escrow(&env, &key);
+        if !is_disputed(escrow.status) {
+            panic_with_error!(&env, ContractError::EscrowNotDisputed);
+        }
+        // Reset to Locked so release/refund can proceed.
+        escrow.status = EscrowStatus::Locked;
+        env.storage().persistent().set(&key, &escrow);
+        bump_persistent(&env, &key);
+
+        env.events()
+            .publish((Symbol::new(&env, "escrow_dispute_cleared"), id), (id,));
     }
 }
 
 #[cfg(test)]
+mod test_events_schema;
+
+#[cfg(test)]
 mod test_ttl;
+
+#[cfg(test)]
+mod test_admin;
+
+#[cfg(test)]
+mod test_pausable;
 
 #[cfg(test)]
 mod tests {
@@ -752,6 +1073,74 @@ mod tests {
     }
 
     #[test]
+    fn pagination_u32_max_capped_on_all_views() {
+        let f = setup();
+        for _ in 0..250 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &2_000);
+        }
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&0, &0, &u32::MAX).len(),
+            200
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &0, &u32::MAX)
+                .len(),
+            200
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        let stats = f.client.get_depositor_stats(&f.depositor, &0, &u32::MAX);
+        assert_eq!(stats.active_count, 200);
+        assert_eq!(stats.total_deposited, 20_000);
+        assert_eq!(stats.total_remaining, 20_000);
+    }
+
+    #[test]
+    fn pagination_sparse_filters_stop_after_max_scan() {
+        let f = setup();
+        for _ in 0..200 {
+            f.client.lock(&f.depositor, &f.beneficiary, &100, &9_000);
+        }
+        for _ in 0..50 {
+            f.client.lock(&f.depositor, &f.beneficiary, &1_000, &3_000);
+        }
+
+        // Matching entries exist only after the first MAX_SCAN_LIMIT slots.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.get_high_value_bounties(&1_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client.query_expiring_bounties(&5_000, &0, &u32::MAX),
+            vec![&f.env]
+        );
+
+        // The same data is still reachable by starting at the next slot.
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .get_high_value_bounties(&1_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
+        f.env.cost_estimate().budget().reset_default();
+        assert_eq!(
+            f.client
+                .query_expiring_bounties(&5_000, &200, &u32::MAX)
+                .len(),
+            50
+        );
+    }
+
+    #[test]
     fn pagination_exact_multiple_page_sizes() {
         let f = setup();
         let id1 = f.client.lock(&f.depositor, &f.beneficiary, &1_000, &2_000);
@@ -814,7 +1203,9 @@ mod tests {
         // Escrow 4: Depositor, 4000, Refunded (inactive)
         let id4 = f.client.lock(&f.depositor, &f.beneficiary, &4_000, &2_000);
         // Escrow 5: Other depositor, 5000, Locked
-        let _id5 = f.client.lock(&other_depositor, &f.beneficiary, &5_000, &2_000);
+        let _id5 = f
+            .client
+            .lock(&other_depositor, &f.beneficiary, &5_000, &2_000);
         // Escrow 6: Depositor, 6000, Locked
         let _id6 = f.client.lock(&f.depositor, &f.beneficiary, &6_000, &2_000);
 

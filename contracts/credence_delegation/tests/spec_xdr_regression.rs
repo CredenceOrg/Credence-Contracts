@@ -11,11 +11,13 @@
 //! without an explicit [`credence_delegation::CONTRACT_SPEC_VERSION`] bump.
 //!
 //! Refresh workflow (intentional ABI change only):
-//! 1. `cargo build -p credence_delegation --target wasm32v1-none --release`
+//! 1. `cargo build -p credence_delegation --target wasm32v1-none --release --locked`
 //! 2. Copy the new hex from test failure output (or `tests/spec_xdr/`) into
-//!    `tests/spec_xdr/credence_delegation.v1.hex`.
+//!    `tests/spec_xdr/credence_delegation.v3.hex` (named after the new
+//!    `CONTRACT_SPEC_VERSION`).
 //! 3. Increment `CONTRACT_SPEC_VERSION` in `src/lib.rs`.
-//! 4. Update `EXPECTED_VERSIONED_MANIFEST` below.
+//! 4. Update `EXPECTED_SPEC_XDR_HEX` and `EXPECTED_VERSIONED_MANIFEST` below
+//!    to match the new version and snapshot file.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -24,19 +26,35 @@ use soroban_spec::read::{raw_from_wasm, FromWasmError};
 
 /// CI wasm target for contract crates (see `docs/CI.md`).
 const WASM_TARGET: &str = "wasm32v1-none";
-const WASM_REL: &str = "target/wasm32v1-none/release/credence_delegation.wasm";
-const EXPECTED_SPEC_XDR_HEX: &str = include_str!("spec_xdr/credence_delegation.v1.hex");
+const WASM_FILE_REL: &str = "wasm32v1-none/release/credence_delegation.wasm";
+const EXPECTED_SPEC_XDR_HEX: &str = include_str!("spec_xdr/credence_delegation.v3.hex");
 
 /// `{CONTRACT_SPEC_VERSION}:{spec_xdr_hex}` — ties the snapshot to an explicit bump.
 const EXPECTED_VERSIONED_MANIFEST: &str =
-    concat!("1:", include_str!("spec_xdr/credence_delegation.v1.hex"));
+    concat!("2:", include_str!("spec_xdr/credence_delegation.v2.hex"));
+    concat!("3:", include_str!("spec_xdr/credence_delegation.v1.hex"));
+    concat!("3:", include_str!("spec_xdr/credence_delegation.v3.hex"));
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+fn target_dir() -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => workspace_root().join("target"),
+    }
+}
+
 fn wasm_path() -> PathBuf {
-    workspace_root().join(WASM_REL)
+    target_dir().join(WASM_FILE_REL)
+}
+
+fn assert_snapshot_non_empty() {
+    assert!(
+        !EXPECTED_SPEC_XDR_HEX.trim().is_empty(),
+        "pinned spec snapshot tests/spec_xdr/credence_delegation.v3.hex is empty"
+    );
 }
 
 /// Build the release wasm if it is missing. Returns `false` when the target is
@@ -108,17 +126,19 @@ fn versioned_manifest(spec_hex: &str) -> String {
 
 #[test]
 fn contract_spec_xdr_is_pinned() {
+    assert_snapshot_non_empty();
     let actual = spec_hex_or_skip!();
     assert_eq!(
         actual, EXPECTED_SPEC_XDR_HEX,
         "contractspecv0 XDR changed. If this ABI change is intentional, refresh \
-         tests/spec_xdr/credence_delegation.v1.hex and bump \
+         tests/spec_xdr/credence_delegation.v3.hex and bump \
          credence_delegation::CONTRACT_SPEC_VERSION. See tests/spec_xdr_regression.rs."
     );
 }
 
 #[test]
 fn contract_spec_version_matches_pinned_manifest() {
+    assert_snapshot_non_empty();
     let actual = versioned_manifest(&spec_hex_or_skip!());
     assert_eq!(
         actual, EXPECTED_VERSIONED_MANIFEST,
@@ -129,6 +149,7 @@ fn contract_spec_version_matches_pinned_manifest() {
 
 #[test]
 fn spec_change_without_version_bump_is_rejected() {
+    assert_snapshot_non_empty();
     let spec_hex = spec_hex_or_skip!();
     let stale_version = credence_delegation::CONTRACT_SPEC_VERSION.saturating_sub(1);
     let stale_manifest = format!("{stale_version}:{spec_hex}");
@@ -140,6 +161,7 @@ fn spec_change_without_version_bump_is_rejected() {
 
 #[test]
 fn contract_spec_xdr_detects_single_byte_drift() {
+    assert_snapshot_non_empty();
     let actual = spec_hex_or_skip!();
     let mut drifted = actual.into_bytes();
     let idx = drifted.len() / 2;

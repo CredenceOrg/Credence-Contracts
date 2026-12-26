@@ -35,10 +35,27 @@ const SIGNATURE_DOMAIN: &str = "CredenceArbitration";
 pub mod pausable;
 pub mod status;
 
+use interfaces::governable::Governable;
+use status::ArbitrationError;
 use status::ArbitrationError as Error;
 use status::{require_transition, DisputeStatus};
 
 const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
+
+/// Minimum voting window accepted for new, appealed, and reopened disputes.
+/// Kept at 100 seconds so existing short-window integration fixtures remain
+/// meaningful while still rejecting zero-length windows.
+pub const MIN_VOTING_DURATION: u64 = 100;
+/// Maximum voting window accepted by the arbitration lifecycle.
+pub const MAX_VOTING_DURATION: u64 = 30 * 24 * 60 * 60;
+
+fn require_valid_duration(duration: u64) -> Result<(), ArbitrationError> {
+    if (MIN_VOTING_DURATION..=MAX_VOTING_DURATION).contains(&duration) {
+        Ok(())
+    } else {
+        Err(ArbitrationError::InvalidDuration)
+    }
+}
 
 fn bump_instance_ttl(e: &Env) {
     e.storage()
@@ -102,15 +119,8 @@ pub enum DataKey {
     RoundOneVoter(u64, Address),
 }
 
-const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
 const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
-
-fn bump_instance_ttl(e: &Env) {
-    e.storage()
-        .instance()
-        .extend_ttl(STORAGE_TTL_EXTEND_TO / 2, STORAGE_TTL_EXTEND_TO);
-}
 
 fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), ArbitrationError> {
     // Prevent a creator from re-entering the dispute lifecycle while an
@@ -135,7 +145,10 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
 
     if matches!(
         dispute.status,
-        DisputeStatus::Open | DisputeStatus::Voting | DisputeStatus::Resolving
+        DisputeStatus::Open
+            | DisputeStatus::Voting
+            | DisputeStatus::Resolving
+            | DisputeStatus::Appealed
     ) {
         return Err(ArbitrationError::OngoingDispute);
     }
@@ -176,11 +189,9 @@ fn snapshot_arbitrator_weights(e: &Env, dispute_id: u64) {
 
     let key = DataKey::DisputeWeightSnapshot(dispute_id);
     e.storage().persistent().set(&key, &snapshot);
-    e.storage().persistent().extend_ttl(
-        &key,
-        PERSISTENT_TTL_THRESHOLD,
-        PERSISTENT_TTL_EXTEND_TO,
-    );
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
 }
 
 /// Resolve the effective voting weight of `voter` for `dispute_id`.
@@ -195,6 +206,16 @@ fn get_effective_voter_weight(
     dispute_id: u64,
     voter: &Address,
 ) -> Result<i128, ArbitrationError> {
+    // Unregistered arbitrators cannot cast new votes, even if they still appear
+    // in the dispute's frozen weight snapshot from before they were removed.
+    if !e
+        .storage()
+        .instance()
+        .has(&DataKey::Arbitrator(voter.clone()))
+    {
+        return Err(ArbitrationError::NotArbitrator);
+    }
+
     let snapshot_key = DataKey::DisputeWeightSnapshot(dispute_id);
     if let Some(snapshot) = e
         .storage()
@@ -335,7 +356,8 @@ impl CredenceArbitration {
     }
 
     /// Create a new dispute. Status starts as Open, then immediately transitions
-    /// to Voting (voting period begins at creation).
+    /// to Voting (voting period begins at creation). `duration` must be between
+    /// [`MIN_VOTING_DURATION`] and [`MAX_VOTING_DURATION`], inclusive.
     pub fn create_dispute(
         e: Env,
         creator: Address,
@@ -345,6 +367,7 @@ impl CredenceArbitration {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         creator.require_auth();
+        require_valid_duration(duration)?;
 
         require_no_ongoing_dispute(&e, &creator)?;
 
@@ -456,7 +479,7 @@ impl CredenceArbitration {
             return Err(ArbitrationError::NotAuthorized);
         };
 
-        let from = dispute.status.clone();
+        let from = dispute.status;
         require_transition(from, DisputeStatus::Cancelled)?;
 
         // Creator may only cancel before any votes are cast and within the voting window.
@@ -523,8 +546,6 @@ impl CredenceArbitration {
             return Err(ArbitrationError::ConflictOfInterest);
         }
 
-        // Must be in Voting status
-        if dispute.status != DisputeStatus::Voting {
         // Must be in Voting or Appealed status
         if dispute.status != DisputeStatus::Voting && dispute.status != DisputeStatus::Appealed {
             return Err(ArbitrationError::VotingInactive);
@@ -607,8 +628,6 @@ impl CredenceArbitration {
             .get(&DataKey::Dispute(dispute_id))
             .ok_or(ArbitrationError::DisputeNotFound)?;
 
-        // Must be Voting to start resolution
-        require_transition(dispute.status, DisputeStatus::Resolving)?;
         // Must be Voting or Appealed to trigger resolution
         match dispute.status {
             DisputeStatus::Voting | DisputeStatus::Appealed => {}
@@ -626,13 +645,6 @@ impl CredenceArbitration {
             return Err(ArbitrationError::VotingNotEnded);
         }
 
-        // --- Quorum check ---
-        let min_total_weight: i128 = e
-            .storage()
-            .instance()
-            .get(&DataKey::MinTotalWeight)
-            .unwrap_or(0);
-        let min_voters: u32 = e.storage().instance().get(&DataKey::MinVoters).unwrap_or(0);
         let is_appeal_round = dispute.status == DisputeStatus::Appealed;
 
         // --- Quorum check (use appeal quorum when in Appealed round) ---
@@ -682,36 +694,6 @@ impl CredenceArbitration {
             let voters_met = voter_count >= min_voters;
 
             if !weight_met || !voters_met {
-                require_transition(DisputeStatus::Voting, DisputeStatus::Resolving)?;
-                dispute.status = DisputeStatus::Resolving;
-                e.events().publish(
-                    (Symbol::new(&e, "status_transition"), dispute_id),
-                    (
-                        DisputeStatus::Voting as u32,
-                        DisputeStatus::Resolving as u32,
-                    ),
-                );
-
-                require_transition(DisputeStatus::Resolving, DisputeStatus::NoQuorum)?;
-                dispute.status = DisputeStatus::NoQuorum;
-                dispute.outcome = 0;
-                e.storage()
-                    .instance()
-                    .set(&DataKey::Dispute(dispute_id), &dispute);
-                clear_active_dispute(&e, &dispute.creator);
-
-                e.events().publish(
-                    (Symbol::new(&e, "status_transition"), dispute_id),
-                    (
-                        DisputeStatus::Resolving as u32,
-                        DisputeStatus::NoQuorum as u32,
-                    ),
-                );
-                e.events().publish(
-                    (Symbol::new(&e, "quorum_not_met"), dispute_id),
-                    (total_weight, min_total_weight, voter_count, min_voters),
-                );
-                return Ok(0);
                 // In an appeal round, quorum failure is a final NoQuorum outcome.
                 if is_appeal_round {
                     let from = dispute.status;
@@ -729,25 +711,57 @@ impl CredenceArbitration {
                         (Symbol::new(&e, "status_transition"), dispute_id),
                         (from as u32, DisputeStatus::NoQuorum as u32),
                     );
-                    e.events().publish(
-                        (Symbol::new(&e, "dispute_no_quorum"), dispute_id),
-                        (),
-                    );
+                    e.events()
+                        .publish((Symbol::new(&e, "dispute_no_quorum"), dispute_id), ());
                     return Ok(0);
                 }
-                return Err(ArbitrationError::QuorumNotMet);
+                // Round one: quorum failure finalizes the dispute as NoQuorum.
+                require_transition(DisputeStatus::Voting, DisputeStatus::Resolving)?;
+                dispute.status = DisputeStatus::Resolving;
+                e.events().publish(
+                    (Symbol::new(&e, "status_transition"), dispute_id),
+                    (
+                        DisputeStatus::Voting as u32,
+                        DisputeStatus::Resolving as u32,
+                    ),
+                );
+
+                require_transition(DisputeStatus::Resolving, DisputeStatus::NoQuorum)?;
+                dispute.status = DisputeStatus::NoQuorum;
+                dispute.outcome = 0;
+                e.storage()
+                    .instance()
+                    .set(&DataKey::Dispute(dispute_id), &dispute);
+                clear_active_dispute(&e, &dispute.creator);
+                e.storage()
+                    .instance()
+                    .set(&DataKey::ResolvedAt(dispute_id), &now);
+
+                e.events().publish(
+                    (Symbol::new(&e, "status_transition"), dispute_id),
+                    (
+                        DisputeStatus::Resolving as u32,
+                        DisputeStatus::NoQuorum as u32,
+                    ),
+                );
+                e.events().publish(
+                    (Symbol::new(&e, "quorum_not_met"), dispute_id),
+                    (total_weight, min_total_weight, voter_count, min_voters),
+                );
+                return Ok(0);
             }
         }
         // --- End quorum check ---
-
-        let prev_status = dispute.status;
 
         // For round-one, emit the Voting → Resolving intermediate step.
         if !is_appeal_round {
             dispute.status = DisputeStatus::Resolving;
             e.events().publish(
                 (Symbol::new(&e, "status_transition"), dispute_id),
-                (DisputeStatus::Voting as u32, DisputeStatus::Resolving as u32),
+                (
+                    DisputeStatus::Voting as u32,
+                    DisputeStatus::Resolving as u32,
+                ),
             );
         }
 
@@ -945,7 +959,11 @@ impl CredenceArbitration {
             .set(&DataKey::AppealMinVoters, &appeal_min_voters);
         e.events().publish(
             (Symbol::new(&e, "appeal_config_set"),),
-            (appeal_window_secs, appeal_min_total_weight, appeal_min_voters),
+            (
+                appeal_window_secs,
+                appeal_min_total_weight,
+                appeal_min_voters,
+            ),
         );
         Ok(())
     }
@@ -1052,14 +1070,13 @@ impl CredenceArbitration {
             (Symbol::new(&e, "status_transition"), dispute_id),
             (DisputeStatus::Voting as u32, DisputeStatus::NoQuorum as u32),
         );
-        e.events().publish(
-            (Symbol::new(&e, "dispute_no_quorum"), dispute_id),
-            (),
-        );
+        e.events()
+            .publish((Symbol::new(&e, "dispute_no_quorum"), dispute_id), ());
         Ok(())
     }
 
     /// Appeal a dispute. Allowed only by a party (the dispute creator).
+    /// The new voting duration must be within the inclusive configured bounds.
     ///
     /// Conditions:
     /// - Status must be Resolved, Tied, or NoQuorum.
@@ -1077,6 +1094,7 @@ impl CredenceArbitration {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         appellant.require_auth();
+        require_valid_duration(duration)?;
 
         let mut dispute: Dispute = e
             .storage()
@@ -1116,9 +1134,7 @@ impl CredenceArbitration {
             .instance()
             .get(&DataKey::AppealWindow)
             .unwrap_or(86_400);
-        let window_end = resolved_at
-            .checked_add(appeal_window)
-            .unwrap_or(u64::MAX);
+        let window_end = resolved_at.saturating_add(appeal_window);
         let now = e.ledger().timestamp();
         // Inclusive upper bound: allowed while now <= window_end.
         // The window closes one second after window_end.
@@ -1463,7 +1479,8 @@ impl CredenceArbitration {
     }
 
     /// Reopen an archived dispute, moving it back to Voting status.
-    /// Only callable by admin. Voting period must be set fresh via duration parameter.
+    /// Only callable by admin. The fresh voting period must use a duration
+    /// within the inclusive configured bounds.
     pub fn reopen_dispute(
         e: Env,
         admin: Address,
@@ -1478,6 +1495,7 @@ impl CredenceArbitration {
             .get(&DataKey::Admin)
             .ok_or(ArbitrationError::NotInitialized)?;
         admin.require_auth();
+        require_valid_duration(duration)?;
         if admin != stored_admin {
             return Err(ArbitrationError::NotAdmin);
         }
@@ -1527,13 +1545,11 @@ impl CredenceArbitration {
             .instance()
             .get(&voters_key)
             .unwrap_or_else(|| Vec::new(&e));
-        for addr in registry.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, addr.clone());
         for voter in voters.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, voter);
+            let voter_casted_key = DataKey::VoterCasted(dispute_id, voter.clone());
             e.storage().instance().remove(&voter_casted_key);
             // Also clear round-one voter markers so the reopened dispute starts clean.
-            let round_one_key = DataKey::RoundOneVoter(dispute_id, addr);
+            let round_one_key = DataKey::RoundOneVoter(dispute_id, voter);
             e.storage().instance().remove(&round_one_key);
         }
 
@@ -1625,6 +1641,31 @@ mod test_events_schema;
 mod test_creator_disputes;
 
 #[cfg(test)]
-mod test_dispute_count;
 mod test_appeal;
+#[cfg(test)]
+mod test_dispute_count;
+#[cfg(test)]
 mod test_unregister;
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+
+    #[test]
+    fn voting_duration_boundaries_are_inclusive() {
+        assert_eq!(
+            require_valid_duration(0),
+            Err(ArbitrationError::InvalidDuration)
+        );
+        assert_eq!(
+            require_valid_duration(MIN_VOTING_DURATION - 1),
+            Err(ArbitrationError::InvalidDuration)
+        );
+        assert!(require_valid_duration(MIN_VOTING_DURATION).is_ok());
+        assert!(require_valid_duration(MAX_VOTING_DURATION).is_ok());
+        assert_eq!(
+            require_valid_duration(MAX_VOTING_DURATION + 1),
+            Err(ArbitrationError::InvalidDuration)
+        );
+    }
+}

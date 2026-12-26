@@ -542,6 +542,7 @@ fn test_expiry_boundary_delegated_lower_reject_exact() {
         &DelegationType::Attestation,
         &now,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -562,6 +563,7 @@ fn test_expiry_boundary_delegated_lower_accept_plus_1() {
         &DelegationType::Attestation,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     assert_eq!(d.expires_at, expires_at);
@@ -585,6 +587,7 @@ fn test_expiry_boundary_delegated_nonce_not_consumed_on_expiry_rejection() {
         &DelegationType::Attestation,
         &now,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     assert!(result.is_err());
@@ -611,6 +614,7 @@ fn test_expiry_boundary_delegated_upper_reject_max_plus_1() {
         &DelegationType::Management,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -633,6 +637,7 @@ fn test_expiry_boundary_delegated_upper_delegated_nonce_not_consumed_on_over_max
         &DelegationType::Management,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     assert!(result.is_err());
@@ -659,6 +664,7 @@ fn test_expiry_boundary_delegated_monotonic_advance_valid_sequence() {
             &DelegationType::Attestation,
             &expires_at,
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         );
 
         assert_eq!(d.expires_at, expires_at);
@@ -849,8 +855,7 @@ fn test_expiry_boundary_saturation_at_u64_max_ledger_time() {
     let (e, client) = setup();
 
     // Set ledger to near u64::MAX
-    e.ledger()
-        .with_mut(|li| li.timestamp = u64::MAX - 1000);
+    e.ledger().with_mut(|li| li.timestamp = u64::MAX - 1000);
 
     let owner = Address::generate(&e);
     let delegate = Address::generate(&e);

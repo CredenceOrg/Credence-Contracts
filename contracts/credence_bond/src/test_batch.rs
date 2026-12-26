@@ -95,7 +95,7 @@ fn test_create_multiple_bonds_in_batch() {
     client.create_bond(
         &unaddressed,
         &4000,
-        credence_math::SECONDS_PER_DAY,
+        &credence_math::SECONDS_PER_DAY,
         &false,
         &0,
     );
@@ -145,7 +145,9 @@ fn test_create_multiple_bonds_in_batch() {
         .iter()
         .find(|ev| {
             ev.0 == contract_id
-                && ev.1.get(0)
+                && ev
+                    .1
+                    .get(0)
                     .and_then(|v| Symbol::try_from_val(&env, &v).ok())
                     .map(|topic| topic == expected_topic)
                     .unwrap_or(false)

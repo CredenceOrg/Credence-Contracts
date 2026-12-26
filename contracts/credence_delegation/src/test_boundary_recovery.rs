@@ -207,14 +207,14 @@ fn test_invalidate_nonce_range_recovery_old_payload_rejected() {
     assert_eq!(client.get_nonce(&owner), 50);
 
     // Payload with old nonce 0 must fail with InvalidNonce (#501)
-    let old_payload =
-        delegate_payload(&e, DomainTag::Delegate, &owner, &delegate, &contract_id, 0);
+    let old_payload = delegate_payload(&e, DomainTag::Delegate, &owner, &delegate, &contract_id, 0);
     client.execute_delegated_delegate(
         &owner,
         &delegate,
         &DelegationType::Attestation,
         &expires_at,
         &old_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -241,6 +241,7 @@ fn test_invalidate_nonce_range_recovery_new_payload_succeeds() {
         &DelegationType::Attestation,
         &expires_at,
         &valid_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(d.expires_at, expires_at);
     assert_eq!(client.get_nonce(&owner), 51);
@@ -280,6 +281,7 @@ fn test_delegated_payload_replay_rejects() {
         &DelegationType::Attestation,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     // Replay of same payload must fail with InvalidNonce (#501)
@@ -289,6 +291,7 @@ fn test_delegated_payload_replay_rejects() {
         &DelegationType::Attestation,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 }
 
@@ -313,7 +316,13 @@ fn test_delegated_revoke_domain_mismatch_rejects() {
     // Create payload with wrong DomainTag (Delegate instead of RevokeDelegation)
     let payload = delegate_payload(&e, DomainTag::Delegate, &owner, &delegate, &contract_id, 1);
 
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 #[test]
@@ -335,9 +344,21 @@ fn test_delegated_revoke_attest_domain_mismatch_rejects() {
     );
 
     // Wrong DomainTag (Delegate instead of RevokeAttestation)
-    let payload = delegate_payload(&e, DomainTag::Delegate, &attester, &subject, &contract_id, 1);
+    let payload = delegate_payload(
+        &e,
+        DomainTag::Delegate,
+        &attester,
+        &subject,
+        &contract_id,
+        1,
+    );
 
-    client.execute_delegated_revoke_attest(&attester, &subject, &payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 #[test]
@@ -358,14 +379,32 @@ fn test_delegated_revoke_replay_fails_at_nonce_consumption() {
         &0_u64,
     );
 
-    let payload =
-        delegate_payload(&e, DomainTag::RevokeDelegation, &owner, &delegate, &contract_id, 1);
+    let payload = delegate_payload(
+        &e,
+        DomainTag::RevokeDelegation,
+        &owner,
+        &delegate,
+        &contract_id,
+        1,
+    );
 
     // First revoke succeeds
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 
     // Replay of revoke payload fails at nonce check (#501), before state check
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
 }
 
 // ---------------------------------------------------------------------------

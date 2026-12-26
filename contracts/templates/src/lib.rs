@@ -26,33 +26,38 @@
 //! - `Symbol`-keyed event emission
 //! - Ledger-timestamp-based expiry check
 //!
-//! ## Storage layout and TTL management
-//! - **Instance storage** (`env.storage().instance()`) is loaded as a single
-//!   ledger entry on every contract call. Keep only small, fixed-size
-//!   contract-wide state here — such as `DataKey::Admin` and global config.
-//!   Never store unbounded maps or per-user records in instance storage, as
-//!   doing so inflates every call's read cost and risks hitting entry-size
-//!   limits. Every entry point extends the instance TTL via
-//!   `bump_instance_ttl` so the contract does not archive while active.
-//! - **Persistent storage** (`env.storage().persistent()`) stores unbounded,
-//!   per-owner or per-entity state — such as `DataKey::Record(Address)`. Each
-//!   entry is stored and loaded independently, keeping per-call footprint
-//!   constant as the number of owners grows. Every write and every read of a
-//!   live record extends its TTL via `extend_persistent_ttl`. Expired records
-//!   are intentionally not extended so they can be purged or archived.
-//! - **Read-only views** (`get_record`, `has_record`, `is_expired`,
-//!   `get_admin`) never mutate or delete stored values, but they do refresh
-//!   TTLs (instance TTL on every call, and persistent TTL when reading a live
-//!   record) as standard Soroban state-archival hygiene.
-//!
-//! Copy this crate, rename the package and struct, then extend.
+//! Use a contract-local error enum for domain-specific failures, with explicit
+//! stable discriminants. Use the shared `ContractError` catalogue only when a
+//! shared variant accurately describes the failure. Copy this crate, rename
+//! the package and struct, then extend.
 
 #![no_std]
 #![deny(clippy::float_arithmetic)]
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
 
-use credence_errors::ContractError;
-use soroban_sdk::{contract, contractimpl, contracttype, panic_with_error, Address, Env, Symbol};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, Symbol,
+};
+
+/// Errors specific to the contract template's record operations.
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TemplateError {
+    /// No record exists for the requested owner.
+    RecordNotFound = 1,
+    /// The requested record has expired.
+    RecordExpired = 2,
+    /// The requested record has not expired yet.
+    RecordNotExpired = 3,
+    /// Contract has not been initialized yet.
+    NotInitialized = 4,
+    /// Contract has already been initialized.
+    AlreadyInitialized = 5,
+    /// Caller is not authorized to perform the operation.
+    NotAuthorized = 6,
+    /// The supplied expiry timestamp is in the past.
+    ExpiryInPast = 7,
+}
 
 // ---------------------------------------------------------------------------
 // TTL constants (in ledgers; ~5s per ledger)
@@ -119,7 +124,7 @@ fn extend_persistent_ttl(e: &Env, key: &DataKey) {
 fn read_admin(e: &Env) -> Address {
     match e.storage().instance().get(&DataKey::Admin) {
         Some(admin) => admin,
-        None => panic_with_error!(e, ContractError::NotInitialized),
+        None => panic_with_error!(e, TemplateError::NotInitialized),
     }
 }
 
@@ -132,10 +137,9 @@ impl TemplateContract {
     /// Initialise the contract. Requires the proposed admin's authorization
     /// and returns `AlreadyInitialized` if called more than once.
     pub fn initialize(e: Env, admin: Address) {
-        credence_errors::require_contract_uninitialized(
-            &e,
-            e.storage().instance().has(&DataKey::Admin),
-        );
+        if e.storage().instance().has(&DataKey::Admin) {
+            panic_with_error!(e, TemplateError::AlreadyInitialized);
+        }
         admin.require_auth();
         e.storage().instance().set(&DataKey::Admin, &admin);
         bump_instance_ttl(&e);
@@ -154,7 +158,7 @@ impl TemplateContract {
         admin.require_auth();
 
         if expires_at != 0 && expires_at <= e.ledger().timestamp() {
-            panic_with_error!(&e, ContractError::ExpiryInPast);
+            panic_with_error!(&e, TemplateError::ExpiryInPast);
         }
 
         let record = Record {
@@ -198,11 +202,11 @@ impl TemplateContract {
         let key = DataKey::Record(owner);
         let record: Record = match e.storage().persistent().get(&key) {
             Some(record) => record,
-            None => panic_with_error!(&e, ContractError::BondNotFound),
+            None => panic_with_error!(&e, TemplateError::RecordNotFound),
         };
 
-        if credence_errors::is_expired(&e, record.expires_at) {
-            panic_with_error!(&e, ContractError::SignatureExpired);
+        if is_expired(&e, record.expires_at) {
+            panic_with_error!(&e, TemplateError::RecordExpired);
         }
 
         extend_persistent_ttl(&e, &key);
@@ -213,13 +217,12 @@ impl TemplateContract {
     /// This read-only view never modifies or purges records, but refreshes the
     /// instance TTL (and the record's persistent TTL when a live record is found).
     pub fn has_record(e: Env, owner: Address) -> bool {
-        bump_instance_ttl(&e);
-        let key = DataKey::Record(owner);
-        if let Some(record) = e.storage().persistent().get::<_, Record>(&key) {
-            if !credence_errors::is_expired(&e, record.expires_at) {
-                extend_persistent_ttl(&e, &key);
-                return true;
-            }
+        if let Some(record) = e
+            .storage()
+            .instance()
+            .get::<_, Record>(&DataKey::Record(owner))
+        {
+            return !is_expired(&e, record.expires_at);
         }
         false
     }
@@ -233,11 +236,11 @@ impl TemplateContract {
         let key = DataKey::Record(owner.clone());
         let record: Record = match e.storage().persistent().get(&key) {
             Some(record) => record,
-            None => panic_with_error!(&e, ContractError::BondNotFound),
+            None => panic_with_error!(&e, TemplateError::RecordNotFound),
         };
 
-        if !credence_errors::is_expired(&e, record.expires_at) {
-            panic_with_error!(&e, ContractError::LockupNotExpired);
+        if !is_expired(&e, record.expires_at) {
+            panic_with_error!(&e, TemplateError::RecordNotExpired);
         }
 
         e.storage().persistent().remove(&key);
@@ -249,14 +252,12 @@ impl TemplateContract {
     /// Read-only expiry view; it never modifies or removes the record, but
     /// refreshes the instance TTL (and the record's persistent TTL if live).
     pub fn is_expired(e: Env, owner: Address) -> bool {
-        bump_instance_ttl(&e);
-        let key = DataKey::Record(owner);
-        if let Some(record) = e.storage().persistent().get::<_, Record>(&key) {
-            let expired = credence_errors::is_expired(&e, record.expires_at);
-            if !expired {
-                extend_persistent_ttl(&e, &key);
-            }
-            return expired;
+        if let Some(record) = e
+            .storage()
+            .instance()
+            .get::<_, Record>(&DataKey::Record(owner))
+        {
+            return is_expired(&e, record.expires_at);
         }
         false
     }
@@ -294,6 +295,17 @@ impl interfaces::governable::Governable for TemplateContract {
     fn set_admin(e: Env, new_admin: Address) {
         Self::transfer_admin(e, new_admin);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Returns `true` when a TTL timestamp has been reached or passed.
+///
+/// A zero `expires_at` is treated as "never expires" and returns `false`.
+fn is_expired(e: &Env, expires_at: u64) -> bool {
+    expires_at != 0 && e.ledger().timestamp() >= expires_at
 }
 
 // ---------------------------------------------------------------------------

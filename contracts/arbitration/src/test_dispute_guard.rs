@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Adversarial regression coverage for the dispute-status guard surface in
 //! [`status`](super::status).
 //!
@@ -21,11 +19,10 @@ use super::status::{
     is_dispute_active, require_dispute_inactive, require_dispute_resolved, require_transition,
     ArbitrationError, DisputeStatus,
 };
-use soroban_sdk::{contract, Address, Env, Symbol, TryFromVal, Val};
+use soroban_sdk::{contract, Address, Env, IntoVal, Symbol, TryFromVal, Val};
 
 /// Every declared variant, in wire order. Adding a variant means adding it
 /// here, which is what forces the closed-world cases below to classify it too.
-const ALL_STATUSES: [DisputeStatus; 8] = [
 const ALL_STATUSES: [DisputeStatus; 9] = [
     DisputeStatus::Open,
     DisputeStatus::Voting,
@@ -65,7 +62,7 @@ fn key(env: &Env) -> Symbol {
 
 fn fixture() -> (Env, Address) {
     let env = Env::default();
-    let id = env.register_contract(None, GuardFixture);
+    let id = env.register(GuardFixture, ());
     (env, id)
 }
 
@@ -329,10 +326,6 @@ fn a_status_shares_the_ledger_encoding_of_its_discriminant() {
 fn an_out_of_range_status_code_does_not_deserialize_into_a_verdict() {
     // The guards are handed a `DisputeStatus`, never a raw code. A truncated,
     // stale, or hostile u32 has to fail conversion rather than collapse onto a
-    // variant. `NoQuorum` is the newest valid status, so only codes above 7 are
-    // invalid for this enum.
-    let (env, _id) = fixture();
-    for bogus in [8_u32, 42, u32::MAX] {
     // variant: silently mapping 9 to `Resolved` would admit lease work on a
     // dispute that is still being voted on.
     let (env, _id) = fixture();
@@ -594,8 +587,8 @@ fn no_quorum_is_appealable_and_archivable() {
 
 #[test]
 fn appeal_error_codes_are_wire_stable() {
-    assert_eq!(ArbitrationError::AppealWindowClosed as u32, 19);
-    assert_eq!(ArbitrationError::AlreadyAppealed as u32, 20);
+    assert_eq!(ArbitrationError::AppealWindowClosed as u32, 24);
+    assert_eq!(ArbitrationError::AlreadyAppealed as u32, 25);
     assert_eq!(ArbitrationError::NotAppealable as u32, 21);
     assert_eq!(ArbitrationError::NotAParty as u32, 22);
     assert_eq!(ArbitrationError::ArbitratorVotedInRoundOne as u32, 23);

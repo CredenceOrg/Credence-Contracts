@@ -24,9 +24,10 @@
 //! 5. **Pause freezes writes, never data.** While paused, mutations fail with
 //!    `ContractPaused` before touching storage, and reads keep working.
 //! 6. **Trustless self-registration fails closed.** Registration requires an
-//!    admin-pinned 32-byte code hash and an exact match; mismatches and
-//!    malformed hashes are rejected atomically and are retryable after the
-//!    reference is corrected.
+//!    admin-pinned code hash that `set_bond_code_hash` validates to be exactly
+//!    32 bytes at write time, and an exact match; mismatches and malformed
+//!    hashes are rejected atomically and are retryable after the reference is
+//!    corrected.
 //!
 //! All timestamps are set explicitly with `Ledger::set_timestamp` so the
 //! assertions are deterministic rather than dependent on the test host clock.
@@ -168,6 +169,117 @@ fn zero_limit_is_a_valid_empty_read() {
 
     // Loading still works after the empty reads.
     assert_eq!(client.get_identities_page(&0, &2).len(), 2);
+}
+
+/// Helper: register `n` entries and return their `RegistryEntry` structs in registration order.
+fn register_test_entries(
+    env: &Env,
+    client: &CredenceRegistryClient<'_>,
+    n: u32,
+) -> Vec<RegistryEntry> {
+    let mut entries = Vec::new(env);
+    for _ in 0..n {
+        let identity = Address::generate(env);
+        let bond = Address::generate(env);
+        let entry = client.register(&identity, &bond, &true);
+        entries.push_back(entry);
+    }
+    entries
+}
+
+/// An over-cap `limit` for `get_entries_page` is clamped to `MAX_IDENTITIES_PAGE_SIZE`,
+/// and the tail page resumes exactly where the clamped page stopped (no gap, no repeat).
+#[test]
+fn entries_page_limit_is_clamped_to_the_documented_cap() {
+    let env = Env::default();
+    let (client, _admin) = setup(&env);
+
+    let registered = register_test_entries(&env, &client, PAGE_CAP + 1);
+
+    let first = client.get_entries_page(&0, &(PAGE_CAP + 1));
+    assert_eq!(first.len(), PAGE_CAP, "limit must be clamped to the cap");
+    for i in 0..PAGE_CAP {
+        let entry = first.get(i).unwrap();
+        let expected = registered.get(i).unwrap();
+        assert_eq!(
+            entry.identity, expected.identity,
+            "page 1 identity ordering"
+        );
+        assert_eq!(
+            entry.bond_contract, expected.bond_contract,
+            "page 1 bond contract"
+        );
+        assert_eq!(entry.registered_at, expected.registered_at);
+        assert_eq!(entry.active, expected.active);
+    }
+
+    let tail = client.get_entries_page(&PAGE_CAP, &PAGE_CAP);
+    assert_eq!(tail.len(), 1, "the cap+1'th entry must land on page 2");
+    let tail_entry = tail.get(0).unwrap();
+    let expected_tail = registered.get(PAGE_CAP).unwrap();
+    assert_eq!(tail_entry.identity, expected_tail.identity);
+    assert_eq!(tail_entry.bond_contract, expected_tail.bond_contract);
+
+    // Boundary: `offset + limit` must not overflow when the caller passes `u32::MAX`
+    let clamped = client.get_entries_page(&PAGE_CAP, &u32::MAX);
+    assert_eq!(clamped.len(), 1);
+    assert_eq!(clamped.get(0).unwrap().identity, expected_tail.identity);
+}
+
+/// Offsets at or past the end for `get_entries_page` return an empty page instead of failing.
+#[test]
+fn entries_page_offsets_at_or_past_the_end_return_an_empty_page() {
+    let env = Env::default();
+    let (client, _admin) = setup(&env);
+    let registered = register_test_entries(&env, &client, 3);
+
+    assert_eq!(client.get_entries_page(&3, &10).len(), 0, "offset == total");
+    assert_eq!(client.get_entries_page(&4, &10).len(), 0, "offset > total");
+    assert_eq!(
+        client.get_entries_page(&u32::MAX, &u32::MAX).len(),
+        0,
+        "extreme offset must saturate, not overflow"
+    );
+    assert_eq!(client.get_entries_page(&0, &0).len(), 0, "limit == 0");
+
+    let full = client.get_entries_page(&0, &10);
+    assert_eq!(full.len(), 3);
+    for i in 0..3 {
+        assert_eq!(
+            full.get(i).unwrap().identity,
+            registered.get(i).unwrap().identity
+        );
+    }
+}
+
+/// `get_entries_page` accurately reflects active and deactivated entries in insertion order.
+#[test]
+fn entries_page_reflects_entry_state_and_lifecycle() {
+    let env = Env::default();
+    let (client, _admin) = setup(&env);
+
+    let id1 = Address::generate(&env);
+    let id2 = Address::generate(&env);
+    let bond1 = Address::generate(&env);
+    let bond2 = Address::generate(&env);
+
+    client.register(&id1, &bond1, &true);
+    client.register(&id2, &bond2, &true);
+
+    client.deactivate(&id1);
+
+    let entries = client.get_entries_page(&0, &10);
+    assert_eq!(entries.len(), 2);
+
+    let e0 = entries.get(0).unwrap();
+    assert_eq!(e0.identity, id1);
+    assert_eq!(e0.bond_contract, bond1);
+    assert!(!e0.active, "id1 was deactivated");
+
+    let e1 = entries.get(1).unwrap();
+    assert_eq!(e1.identity, id2);
+    assert_eq!(e1.bond_contract, bond2);
+    assert!(e1.active, "id2 is active");
 }
 
 /// An empty registry answers every read deterministically.
@@ -421,6 +533,10 @@ fn pause_blocks_all_mutations_without_losing_state() {
         client.try_register_trustless(&other_bond, &other_identity),
         ContractError::ContractPaused
     );
+    assert_registry_error!(
+        client.try_set_bond_code_hash(&Bytes::from_array(&env, &[8u8; 32])),
+        ContractError::ContractPaused
+    );
 
     // Reads stay available and nothing was mutated or lost.
     assert_eq!(client.get_admin(), admin);
@@ -471,6 +587,9 @@ fn unpause_restores_mutations_and_releases_retries() {
     assert!(client.is_registered(&identity));
     let new_admin = Address::generate(&env);
     client.transfer_admin(&new_admin);
+    // transfer_admin now starts the two-step proposal; admin rotates after accept.
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    client.accept_admin();
     assert_eq!(client.get_admin(), new_admin);
 }
 
@@ -754,8 +873,31 @@ fn trustless_registration_rejects_bad_hashes_atomically() {
         ContractError::ContractCodeVerificationFailed
     );
 
-    // Admin-pinned hash of the wrong length → also rejected.
-    client.set_bond_code_hash(&Bytes::from_array(&env, &[7u8; 16]));
+    // Pinned reference of the wrong length: the write itself is now rejected
+    // at the entrypoint (issue #1945) with the typed length errors …
+    assert_registry_error!(
+        client.try_set_bond_code_hash(&Bytes::from_array(&env, &[7u8; 16])),
+        ContractError::InvalidStringifiedBytes
+    );
+    assert_registry_error!(
+        client.try_set_bond_code_hash(&Bytes::from_array(&env, &[7u8; 33])),
+        ContractError::BytesTooLarge
+    );
+    assert_eq!(
+        client.get_bond_code_hash(),
+        expected,
+        "a rejected rotation must leave the pinned reference unchanged"
+    );
+
+    // … and `register_trustless` still carries the defensive length guard, so
+    // a legacy storage value of the wrong length fails verification instead of
+    // being compared byte-for-byte.
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(
+            &crate::storage::DataKey::BondCodeHash,
+            &Bytes::from_array(&env, &[7u8; 16]),
+        );
+    });
     let good = setup_mock_bond(&env, &expected);
     assert_registry_error!(
         client.try_register_trustless(&good, &identity),
@@ -836,12 +978,12 @@ fn trustless_registration_rejects_reused_slots_and_recovers() {
     assert_eq!(client.get_identities_page(&0, &10).len(), 1);
 }
 
-/// Boundary: `set_bond_code_hash` is deliberately *not* pause-gated (it is a
-/// reference-configuration write), so an admin can rotate the pinned hash while
-/// mutations are frozen. The pause gate is evaluated first, so the rotation is
-/// only *enforced* once the registry is unpaused again.
+/// Boundary: `set_bond_code_hash` is pause-gated like every other admin
+/// mutator (issue #1945). While paused, rotation fails with `ContractPaused`
+/// and leaves the pinned reference untouched; after unpause the rotation is
+/// accepted and immediately enforced against self-registration.
 #[test]
-fn code_hash_rotation_while_paused_applies_after_unpause() {
+fn code_hash_rotation_is_blocked_while_paused_and_enforced_after_unpause() {
     let env = Env::default();
     let (client, admin) = setup(&env);
     let identity = Address::generate(&env);
@@ -859,22 +1001,24 @@ fn code_hash_rotation_while_paused_applies_after_unpause() {
         ContractError::ContractPaused
     );
 
-    // Rotation while paused is accepted and observable …
+    // Rotation is equally frozen, and the rejected attempt writes nothing.
     let new_hash = Bytes::from_array(&env, &[8u8; 32]);
-    client.set_bond_code_hash(&new_hash);
-    assert_eq!(client.get_bond_code_hash(), new_hash);
-
-    // … but writes stay frozen: the pause gate is checked *before* the code
-    // hash is verified, so the stale hash still surfaces as `ContractPaused`.
     assert_registry_error!(
-        client.try_register_trustless(&stale_bond, &identity),
+        client.try_set_bond_code_hash(&new_hash),
         ContractError::ContractPaused
     );
+    assert_eq!(
+        client.get_bond_code_hash(),
+        old_hash,
+        "a rejected rotation must leave the pinned reference unchanged"
+    );
 
-    // Recovery: after unpause the rotation is enforced — the bond reporting the
-    // new hash registers …
+    // Recovery: after unpause the rotation is accepted and enforced — the
+    // bond reporting the new hash registers …
     client.unpause(&admin);
     assert!(!client.is_paused());
+    client.set_bond_code_hash(&new_hash);
+    assert_eq!(client.get_bond_code_hash(), new_hash);
     let updated_bond = setup_mock_bond(&env, &new_hash);
     let entry = client.register_trustless(&updated_bond, &identity);
     assert_eq!(entry.bond_contract, updated_bond);

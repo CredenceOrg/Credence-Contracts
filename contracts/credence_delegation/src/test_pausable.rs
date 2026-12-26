@@ -256,7 +256,8 @@ fn test_execute_delegated_delegate_paused() {
             &delegate,
             &DelegationType::Attestation,
             &credence_math::SECONDS_PER_DAY,
-            &payload
+            &payload,
+            &soroban_sdk::Bytes::new(&env)
         )
         .is_err());
 
@@ -267,6 +268,7 @@ fn test_execute_delegated_delegate_paused() {
         &DelegationType::Attestation,
         &credence_math::SECONDS_PER_DAY,
         &payload,
+        &soroban_sdk::Bytes::new(&env),
     );
 }
 
@@ -294,12 +296,23 @@ fn test_execute_delegated_revoke_paused() {
         signature_domain: String::from_str(&env, "CredenceDelegation"),
     };
     assert!(client
-        .try_execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload)
+        .try_execute_delegated_revoke(
+            &owner,
+            &delegate,
+            &DelegationType::Attestation,
+            &payload,
+            &soroban_sdk::Bytes::new(&env)
+        )
         .is_err());
 
     client.unpause(&admin);
-    let _ =
-        client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload);
+    let _ = client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &payload,
+        &soroban_sdk::Bytes::new(&env),
+    );
 }
 
 #[test]
@@ -326,11 +339,21 @@ fn test_execute_delegated_revoke_attest_paused() {
         signature_domain: String::from_str(&env, "CredenceDelegation"),
     };
     assert!(client
-        .try_execute_delegated_revoke_attest(&owner, &delegate, &payload)
+        .try_execute_delegated_revoke_attest(
+            &owner,
+            &delegate,
+            &payload,
+            &soroban_sdk::Bytes::new(&env)
+        )
         .is_err());
 
     client.unpause(&admin);
-    let _ = client.execute_delegated_revoke_attest(&owner, &delegate, &payload);
+    let _ = client.execute_delegated_revoke_attest(
+        &owner,
+        &delegate,
+        &payload,
+        &soroban_sdk::Bytes::new(&env),
+    );
 }
 
 #[test]
@@ -411,8 +434,7 @@ fn test_cleanup_expired_paused() {
         &0_u64,
     );
 
-    env.ledger()
-        .with_mut(|li| li.timestamp += 200);
+    env.ledger().with_mut(|li| li.timestamp += 200);
 
     client.pause(&admin);
     assert!(client
