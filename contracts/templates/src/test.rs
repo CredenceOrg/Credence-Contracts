@@ -66,7 +66,7 @@ fn test_initialize_requires_proposed_admin_auth() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2)")]
+#[should_panic(expected = "Error(Contract, #5)")]
 fn test_initialize_twice_panics() {
     let e = Env::default();
     e.mock_all_auths();
@@ -463,7 +463,7 @@ fn purge_expired_removes_record_and_emits_event() {
     let events = e.events().all();
     assert!(
         events.iter().any(|event| {
-            event.1.len() > 0
+            !event.1.is_empty()
                 && Symbol::try_from_val(&e, &event.1.get(0).unwrap())
                     .is_ok_and(|name| name == Symbol::new(&e, "record_purged"))
         }),
