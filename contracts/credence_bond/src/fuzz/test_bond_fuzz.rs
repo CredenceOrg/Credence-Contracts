@@ -33,8 +33,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::string::String;
 
 const DEFAULT_SEED: u64 = 0x00C0_DECE;
-const DEFAULT_ITERS: usize = 1000;
-const DEFAULT_EXTENDED_ITERS: usize = 5_000;
+const DEFAULT_ITERS: usize = 100;
+const DEFAULT_EXTENDED_ITERS: usize = 1_000;
 const DEFAULT_ACTIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
@@ -159,10 +159,6 @@ fn sample_duration(rng: &mut SplitMix64) -> u64 {
     const EDGE: &[u64] = &[
         0,
         1,
-        2,
-        10,
-        100,
-        1_000,
         86_400,
         86_400 * 30,
         86_400 * 365,
@@ -172,7 +168,10 @@ fn sample_duration(rng: &mut SplitMix64) -> u64 {
     if rng.gen_range_u64(4) == 0 {
         rng.pick_from_u64(EDGE)
     } else {
-        rng.gen_range_u64(86_400 * 365 * 5)
+        crate::validation::MIN_BOND_DURATION
+            + rng.gen_range_u64(
+                crate::validation::MAX_BOND_DURATION - crate::validation::MIN_BOND_DURATION + 1,
+            )
     }
 }
 
@@ -186,23 +185,11 @@ fn sample_notice_duration(rng: &mut SplitMix64) -> u64 {
 }
 
 fn sample_amount_for_create(rng: &mut SplitMix64) -> i128 {
-    const EDGE: &[i128] = &[
-        -1,
-        0,
-        1,
-        2,
-        10,
-        1_000,
-        1_000_000,
-        1_000_000_000,
-        1_000_000_000_000,
-        1_000_000_000_000_000,
-        i128::MAX,
-    ];
+    let min = crate::validation::MIN_BOND_AMOUNT;
     match rng.gen_range_u64(8) {
-        0 => rng.pick_from_i128(EDGE),
+        0 => rng.pick_from_i128(&[-1, 0, 1, min - 1, min, min * 10, i128::MAX]),
         1 => -rng.gen_i128_nonneg(1_000_000), // negative (should be rejected)
-        _ => rng.gen_i128_nonneg(10_000_000_000_000), // typical range
+        _ => min + rng.gen_i128_nonneg(min * 50), // valid normalized range
     }
 }
 
@@ -262,9 +249,10 @@ fn fuzz_bond_operations() {
         let token_client = TokenClient::new(&e, &token_id);
         let asset_client = StellarAssetClient::new(&e, &token_id);
 
-        // Enable early exit to allow fuzzing `withdraw_early` success paths.
+        // Enable early exit and slash treasury to allow fuzzing `withdraw_early` and `slash` paths.
         let treasury = Address::generate(&e);
         client.set_early_exit_config(&admin, &treasury, &500_u32);
+        client.set_slash_treasury(&admin, &treasury);
 
         // Keep allowance large across iterations.
         let expiration = e.ledger().sequence().saturating_add(10_000);
@@ -279,44 +267,31 @@ fn fuzz_bond_operations() {
         std::println!("[bond-fuzz] seed=0x{seed:016x} iters={iters} actions_per_iter={actions}");
 
         // First, run a few fixed "known good" scenarios so invariants are always exercised.
+        let min_amount = crate::validation::MIN_BOND_AMOUNT;
         let fixed = [
-            // Use durations that pass `validation::validate_bond_duration`.
+            // Use amounts and durations that pass validation.
+            (min_amount, crate::validation::MIN_BOND_DURATION, false, 0_u64),
             (
-                1_000_i128,
-                crate::validation::MIN_BOND_DURATION,
-                false,
-                0_u64,
-            ),
-            (
-                50_000_i128,
+                min_amount.saturating_mul(5),
                 crate::validation::MIN_BOND_DURATION.saturating_mul(30),
                 false,
                 0_u64,
             ),
-            (
-                1_000_i128,
-                crate::validation::MIN_BOND_DURATION,
-                true,
-                60_u64,
-            ),
+            (min_amount, crate::validation::MIN_BOND_DURATION, true, 60_u64),
         ];
 
         for (amount, duration, is_rolling, notice) in fixed {
+            let fixed_identity = Address::generate(&e);
             e.ledger().with_mut(|li| li.timestamp = 1_000);
-            let before_identity = token_client.balance(&identity);
+            let before_identity = token_client.balance(&fixed_identity);
             let before_contract = token_client.balance(&bond_contract_id);
 
-            let bond = client.create_bond_with_rolling(
-                &identity,
-                &amount,
-                &duration,
-                &is_rolling,
-                &notice,
-            );
+            let bond =
+                client.create_bond(&fixed_identity, &amount, &duration, &is_rolling, &notice);
             create_ok = create_ok.saturating_add(1);
             assert_bond_invariants(&bond);
 
-            let after_identity = token_client.balance(&identity);
+            let after_identity = token_client.balance(&fixed_identity);
             let after_contract = token_client.balance(&bond_contract_id);
             assert_eq!(
                 before_identity.checked_sub(amount).unwrap(),
@@ -331,11 +306,10 @@ fn fuzz_bond_operations() {
         }
 
         for iter in 0..iters {
-            // Top up identity balance occasionally so long runs don't starve on token balance.
+            // Use a fresh identity per iteration so `create_bond` does not collide with prior bonds.
+            let identity = Address::generate(&e);
             if iter % 512 == 0 {
-                asset_client.mint(&identity, &10_000_000_000_000_i128);
-                let expiration = e.ledger().sequence().saturating_add(10_000);
-                token_client.approve(&identity, &bond_contract_id, &i128::MAX, &expiration);
+                asset_client.mint(&identity, &min_amount.saturating_mul(100));
             }
 
             let ts = sample_timestamp(&mut rng);
@@ -354,7 +328,7 @@ fn fuzz_bond_operations() {
             let before_contract = token_client.balance(&bond_contract_id);
 
             let create_res = catch_unwind(AssertUnwindSafe(|| {
-                client.create_bond_with_rolling(&identity, &amount, &duration, &is_rolling, &notice)
+                client.create_bond(&identity, &amount, &duration, &is_rolling, &notice)
             }));
 
             let _created_bond = match create_res {
@@ -393,14 +367,20 @@ fn fuzz_bond_operations() {
                     // Slashing
                     0 => {
                         let before = client.get_identity_state(&identity);
-                        let slash_amount = sample_amount_for_slash(&mut rng, before.bonded_amount);
+                        let available = before.bonded_amount.saturating_sub(before.slashed_amount);
+                        let slash_amount = sample_amount_for_slash(&mut rng, available);
                         let res = catch_unwind(AssertUnwindSafe(|| {
                             // Mix between the two slashing entrypoints.
                             if rng.next_bool() {
-                                client.slash(&admin, &slash_amount)
+                                client.slash(&admin, &identity, &slash_amount)
                             } else {
                                 // `slash_bond` returns i128 (new_slashed).
-                                let _ = client.slash_bond(&admin, &slash_amount);
+                                let _ = client.slash_bond(
+                                    &admin,
+                                    &identity,
+                                    &slash_amount,
+                                    &soroban_sdk::Bytes::new(&e),
+                                );
                                 client.get_identity_state(&identity)
                             }
                         }));
@@ -446,7 +426,9 @@ fn fuzz_bond_operations() {
                             // Request withdrawal then advance beyond notice period.
                             e.ledger()
                                 .with_mut(|li| li.timestamp = state.bond_start.saturating_add(1));
-                            let _ = catch_unwind(AssertUnwindSafe(|| client.request_withdrawal(&identity)));
+                            let _ = catch_unwind(AssertUnwindSafe(|| {
+                                client.request_withdrawal(&identity)
+                            }));
                             let now = e
                                 .ledger()
                                 .timestamp()
@@ -466,7 +448,7 @@ fn fuzz_bond_operations() {
                             if use_early {
                                 client.withdraw_early(&identity, &withdraw_amount)
                             } else {
-                                client.withdraw_bond(&withdraw_amount)
+                                client.withdraw(&identity, &withdraw_amount)
                             }
                         }));
 

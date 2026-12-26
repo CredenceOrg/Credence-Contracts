@@ -56,16 +56,12 @@ mod validation;
 pub mod verifier;
 mod weighted_attestation;
 
-// [pre-broken on main] #[path = "fuzz/test_weighted_attestation_rounding.rs"]
-// [pre-broken on main] mod test_weighted_attestation_rounding;
-
-// [pre-broken on main] #[path = "fuzz/test_slashing_tier_invariants.rs"]
-// [pre-broken on main] mod test_slashing_tier_invariants;
-
-// [pre-broken on main] mod test_weighted_attestation;
-
-// [pre-broken on main] #[path = "fuzz/test_normalization_invariant.rs"]
-// [pre-broken on main] mod test_normalization_invariant;
+#[cfg(test)]
+mod fuzz;
+#[cfg(test)]
+mod test_tier_boundary_fuzz;
+#[cfg(test)]
+mod test_weighted_attestation;
 
 #[path = "types/mod.rs"]
 pub mod types;
