@@ -19,7 +19,7 @@
 //! transfer would fail before the escrow TTL assertion could run.
 
 use super::*;
-use soroban_sdk::testutils::storage::Persistent as _;
+use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{contract, contractimpl, Address, Env, Symbol};
 
@@ -126,6 +126,26 @@ fn escrow_ttl(f: &Fixture, id: u64) -> u32 {
     })
 }
 
+/// Remaining TTL (in ledgers) of the contract instance.
+fn instance_ttl(f: &Fixture) -> u32 {
+    f.env
+        .as_contract(&f.client.address, || f.env.storage().instance().get_ttl())
+}
+
+/// Assert the contract instance TTL decayed below the bump threshold and was
+/// refreshed by the call under test.
+fn assert_instance_bumped_from(f: &Fixture, before: u32) {
+    assert!(
+        before < PERSISTENT_TTL_THRESHOLD,
+        "fixture must decay instance TTL below {PERSISTENT_TTL_THRESHOLD}, got {before}"
+    );
+    let after = instance_ttl(f);
+    assert!(
+        after >= PERSISTENT_TTL_EXTEND_TO,
+        "instance TTL was not bumped: {after} < {PERSISTENT_TTL_EXTEND_TO}"
+    );
+}
+
 /// Assert the record's TTL was clamped by ledger advancement and then restored
 /// by the call under test.
 fn assert_bumped_from(f: &Fixture, id: u64, before: u32) {
@@ -228,4 +248,34 @@ fn test_get_escrow_bumps_escrow_ttl() {
     assert_eq!(escrow.amount, 1_000);
     assert_eq!(escrow.status, EscrowStatus::Locked);
     assert_bumped_from(&f, id, before);
+}
+
+// ---------------------------------------------------------------------------
+// instance TTL
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_view_bumps_instance_ttl() {
+    let f = setup();
+
+    advance_ledger(&f, DECAY_SECONDS);
+    let before = instance_ttl(&f);
+
+    let _ = f.client.get_admin();
+
+    assert_instance_bumped_from(&f, before);
+}
+
+#[test]
+fn test_lock_bumps_instance_ttl() {
+    let f = setup();
+    let expires_at = f.env.ledger().timestamp() + 60 * DAY_SECONDS;
+
+    advance_ledger(&f, DECAY_SECONDS);
+    let before = instance_ttl(&f);
+
+    f.client
+        .lock(&f.depositor, &f.beneficiary, &1_000, &expires_at);
+
+    assert_instance_bumped_from(&f, before);
 }
