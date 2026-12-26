@@ -10,12 +10,12 @@
 //!
 //! Coverage spans the input classes that matter for a privileged toggle:
 //!
-//! * **valid**     — a legitimate caller flips (or proposes) the state once;
-//! * **invalid**   — missing authority is rejected with a stable error and
-//!                   leaves no state, event, or epoch advance;
+//! * **valid** — a legitimate caller flips (or proposes) the state once;
+//! * **invalid** — missing authority is rejected with a stable error and
+//!   leaves no state, event, or epoch advance;
 //! * **duplicate** — a repeated/retried call is an idempotent no-op;
-//! * **boundary**  — already-unpaused toggles, stale-epoch proposals, and
-//!                   proposal lifecycle edges.
+//! * **boundary** — already-unpaused toggles, stale-epoch proposals, and
+//!   proposal lifecycle edges.
 //!
 //! Shared invariant (see the retry contract at the top of `lib.rs`): a rejected,
 //! stale, repeated, or no-op operation never advances
@@ -39,7 +39,7 @@ const ERR_INSUFFICIENT_APPROVALS: u32 = 605;
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -279,7 +279,7 @@ fn stale_epoch_unpause_proposal_cannot_execute() {
     let signers = configure_signers(&e, &client, &super_admin, 1, 1);
     let s1 = signers.get(0).unwrap();
 
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     e.ledger()
         .with_mut(|l| l.sequence_number = epoch_boundary - 1);
     let id = client.unpause(&s1).unwrap();

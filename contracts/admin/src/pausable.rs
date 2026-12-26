@@ -665,8 +665,6 @@ fn do_unpause(e: &Env, proposal_id: Option<u64>) -> bool {
 /// This function performs a consistency check but does not panic on invalid
 /// approvals - it returns the count of valid approvals for caller decision-making
 fn count_valid_approvals(e: &Env, proposal_id: u64, _required_count: u32) -> u32 {
-    let mut valid_approvals = 0u32;
-
     // Get current signer count for iteration bounds
     let signer_count: u32 = e
         .storage()
@@ -686,9 +684,7 @@ fn count_valid_approvals(e: &Env, proposal_id: u64, _required_count: u32) -> u32
         .unwrap_or(0);
 
     // Clamp approvals to not exceed possible signer count
-    valid_approvals = stored_approvals.min(signer_count);
-
-    valid_approvals
+    stored_approvals.min(signer_count)
 }
 
 /// Clean up approval records for a completed proposal.
@@ -738,41 +734,6 @@ fn cleanup_proposal_approvals(e: &Env, proposal_id: u64, max_signers: u32) {
         "pause_storage_cleanup_metrics",
         (proposal_id, e.ledger().sequence())
     );
-}
-
-/// Enhanced reentrancy and concurrent execution protection.
-///
-/// # Deterministic protection
-/// * Uses epoch-based state tracking to detect concurrent modifications
-/// * Provides early detection of state changes during execution
-/// * Ensures atomic operation boundaries are respected
-///
-/// # Arguments
-/// * `expected_epoch` - The epoch when execution began
-///
-/// # Returns
-/// * Current epoch if unchanged, panics if concurrent modification detected
-///
-/// # Panics
-/// * `StaleAdminEpoch` - Concurrent modification detected during execution
-fn require_no_concurrent_modification(e: &Env, expected_epoch: u64) -> u64 {
-    let current_epoch: u64 = e
-        .storage()
-        .instance()
-        .get(&DataKey::ConfigEpoch)
-        .unwrap_or(0);
-
-    if current_epoch != expected_epoch {
-        // Concurrent modification detected - another operation advanced the epoch
-        soroban_sdk::log!(
-            e,
-            "concurrent_modification_detected",
-            (expected_epoch, current_epoch)
-        );
-        panic_with_error!(e, ContractError::StaleAdminEpoch);
-    }
-
-    current_epoch
 }
 
 /// Enhanced validation for pause configuration state consistency.
@@ -831,38 +792,4 @@ fn require_coherent_pause_state(e: &Env, proposal_id: u64) {
     if threshold > 0 && signer_count == 0 {
         panic_with_error!(e, ContractError::ThresholdExceedsSigners);
     }
-}
-
-/// Validate proposal execution timing and detect stale retries.
-///
-/// # Deterministic timing validation
-/// * Ensures proposal hasn't been sitting in storage too long
-/// * Provides protection against replay of very old proposals
-/// * Uses deterministic ledger-based timing
-///
-/// # Arguments
-/// * `proposal_id` - The proposal ID to validate timing for
-/// * `action` - The pause action being executed
-///
-/// # Note
-/// This provides additional defense-in-depth against stale proposal execution.
-/// The main protection is still the epoch-based validation, but this adds
-/// an additional layer for proposals that might have been created in a previous
-/// epoch but somehow weren't cleaned up.
-fn validate_proposal_timing(e: &Env, proposal_id: u64, action: PauseAction) {
-    // Derive the expected proposal ID for the current epoch
-    let current_expected_id = derive_proposal_id(e, action);
-
-    // If the proposal ID matches current epoch, it's definitely valid
-    if proposal_id == current_expected_id {
-        return;
-    }
-
-    // For non-matching IDs, we've already validated via require_matching_admin_epoch
-    // This function provides additional context for monitoring and diagnostics
-    soroban_sdk::log!(
-        e,
-        "pause_epoch_mismatch_details",
-        (proposal_id, current_expected_id)
-    );
 }

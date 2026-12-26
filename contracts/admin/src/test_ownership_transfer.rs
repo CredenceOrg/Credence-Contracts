@@ -12,9 +12,9 @@ mod ownership_transfer_tests {
     }
 
     fn setup_contract(env: &Env) -> (Address, Address) {
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -25,10 +25,10 @@ mod ownership_transfer_tests {
     }
 
     fn setup_multiple_super_admins(env: &Env) -> (Address, Address, Address) {
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin_1 = Address::generate(env);
         let super_admin_2 = Address::generate(env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -195,11 +195,11 @@ mod ownership_transfer_tests {
     #[should_panic(expected = "Error(Contract, #100)")]
     fn test_accept_ownership_rejects_non_pending_owner() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin_1 = Address::generate(&env);
         let super_admin_2 = Address::generate(&env);
         let unauthorized_address = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -273,10 +273,10 @@ mod ownership_transfer_tests {
     #[should_panic(expected = "Error(Contract, #100)")]
     fn test_transfer_ownership_rejects_non_super_admin() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(&env);
         let regular_admin = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -350,11 +350,11 @@ mod ownership_transfer_tests {
     #[test]
     fn test_ownership_transfer_overwrite_behavior() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin_1 = Address::generate(&env);
         let super_admin_2 = Address::generate(&env);
         let super_admin_3 = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -431,11 +431,11 @@ mod ownership_transfer_tests {
     #[test]
     fn test_new_owner_can_initiate_next_transfer() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin_1 = Address::generate(&env);
         let super_admin_2 = Address::generate(&env);
         let super_admin_3 = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {

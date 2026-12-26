@@ -6,12 +6,12 @@
 //! `admin_initialized` event. Because it is one-shot, it must behave
 //! deterministically for every input class and must never leave partial state:
 //!
-//! * **valid**         - a first call with `1 <= min_admins <= max_admins` succeeds;
-//! * **invalid**       - `min_admins == 0` or `min_admins > max_admins` is rejected
-//!                       with `InvalidPauseAction` and writes nothing;
-//! * **duplicate**     - a second call is rejected with `AlreadyInitialized` and
-//!                       cannot overwrite the original configuration;
-//! * **boundary**      - `min == max`, and `max == u32::MAX`, are accepted;
+//! * **valid** - a first call with `1 <= min_admins <= max_admins` succeeds;
+//! * **invalid** - `min_admins == 0` or `min_admins > max_admins` is rejected
+//!   with `InvalidPauseAction` and writes nothing;
+//! * **duplicate** - a second call is rejected with `AlreadyInitialized` and
+//!   cannot overwrite the original configuration;
+//! * **boundary** - `min == max`, and `max == u32::MAX`, are accepted;
 //! * **authorization** - the bootstrap requires the super admin's signature.
 //!
 //! The shared invariant is atomicity: a rejected `initialize` rolls the whole
@@ -35,7 +35,7 @@ const ERR_INVALID_PAUSE_ACTION: u32 = 107;
 /// whether auth is mocked and whether `initialize` has run.
 fn setup() -> (Env, AdminContractClient<'static>) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     (e, client)
 }

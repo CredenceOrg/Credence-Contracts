@@ -10,13 +10,13 @@
 //!
 //! Both paths must behave deterministically for every input class:
 //!
-//! * **valid**     — a legitimate caller flips (or proposes) the state once;
-//! * **invalid**   — a caller without the required authority is rejected with a
-//!                   stable error and leaves no state, event, or epoch advance;
+//! * **valid** — a legitimate caller flips (or proposes) the state once;
+//! * **invalid** — a caller without the required authority is rejected with a
+//!   stable error and leaves no state, event, or epoch advance;
 //! * **duplicate** — a retried/duplicated call is an idempotent no-op that emits
-//!                   no event and does not move the config epoch;
-//! * **boundary**  — threshold == signer count, threshold clamping on signer
-//!                   removal, redundant execution, and stale-epoch proposals.
+//!   no event and does not move the config epoch;
+//! * **boundary** — threshold == signer count, threshold clamping on signer
+//!   removal, redundant execution, and stale-epoch proposals.
 //!
 //! The shared invariant is the retry contract documented at the top of
 //! `lib.rs`: a rejected, stale, repeated, or failed privileged operation never
@@ -40,7 +40,7 @@ const ERR_INSUFFICIENT_APPROVALS: u32 = 605;
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -307,7 +307,7 @@ fn stale_epoch_proposal_cannot_execute() {
     let signers = configure_signers(&e, &client, &super_admin, 1, 1);
     let s1 = signers.get(0).unwrap();
 
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     e.ledger()
         .with_mut(|l| l.sequence_number = epoch_boundary - 1);
     let id = client.pause(&s1).unwrap();
@@ -590,7 +590,7 @@ fn set_pause_threshold_emits_event_on_change_only() {
     let s1 = Address::generate(&e);
     client.set_pause_signer(&super_admin, &s1, &true);
 
-    let events_before = e.events().all().len();
+    let _events_before = e.events().all().len();
     let epoch_before = client.get_config_epoch();
 
     // Real change: 0 → 1. One event, one epoch bump.
@@ -600,7 +600,7 @@ fn set_pause_threshold_emits_event_on_change_only() {
 
     // No-op re-set: 1 → 1. No event, no epoch bump.
     let epoch_after = client.get_config_epoch();
-    let events_after = e.events().all().len();
+    let _events_after = e.events().all().len();
     client.set_pause_threshold(&super_admin, &1u32);
     assert!(e.events().all().is_empty());
     assert_eq!(client.get_config_epoch(), epoch_after);

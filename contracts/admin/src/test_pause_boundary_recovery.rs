@@ -45,7 +45,7 @@
 use crate::pausable::PROPOSAL_EPOCH_SIZE;
 use crate::*;
 use soroban_sdk::testutils::Events as _;
-use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::testutils::Ledger as _;
 use soroban_sdk::{Address, Env};
 use testutils::{admin as test_admin, generate_many, user};
 
@@ -56,11 +56,10 @@ const ERR_CONTRACT_PAUSED: u32 = 106;
 const ERR_INVALID_ADMIN_ADDRESS: u32 = 110;
 const ERR_STALE_ADMIN_EPOCH: u32 = 514;
 const ERR_PROPOSAL_NOT_FOUND: u32 = 603;
-const ERR_INSUFFICIENT_APPROVALS: u32 = 605;
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = test_admin(&e);
     e.mock_all_auths();
@@ -475,7 +474,7 @@ fn stale_epoch_unpause_proposal_cannot_execute() {
     let s1 = signers.get(0).unwrap();
 
     // Create the unpause proposal at the last sequence of epoch 0.
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     e.ledger()
         .with_mut(|l| l.sequence_number = epoch_boundary - 1);
     let unpause_id = client.unpause(&s1).unwrap();
