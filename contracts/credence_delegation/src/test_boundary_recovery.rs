@@ -71,7 +71,8 @@ fn test_cleanup_expired_rejects_before_expiry() {
 
 #[test]
 fn test_cleanup_expired_succeeds_at_exact_expiry() {
-    let (e, client, _admin) = setup();
+    let (e, client, admin) = setup();
+    client.set_revocation_grace_period(&admin, &0_u64);
     let owner = Address::generate(&e);
     let delegate = Address::generate(&e);
     let expires_at = 1000_u64;
@@ -85,7 +86,7 @@ fn test_cleanup_expired_succeeds_at_exact_expiry() {
         &0_u64,
     );
 
-    // Advance to exact expiry
+    // Advance to exact expiry (grace period is 0)
     e.ledger().with_mut(|li| li.timestamp = 1000);
     client.cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
 

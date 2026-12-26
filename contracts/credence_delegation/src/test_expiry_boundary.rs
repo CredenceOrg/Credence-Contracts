@@ -924,3 +924,136 @@ fn test_expiry_boundary_over_max_after_saturation() {
         &0_u64,
     );
 }
+
+// ============================================================================
+// BOUNDARY TESTS: cleanup_expired Revocation Grace Window
+// ============================================================================
+
+#[test]
+fn test_cleanup_expired_rejected_at_expires_at_with_default_grace() {
+    let (e, client) = setup();
+    let owner = Address::generate(&e);
+    let delegate = Address::generate(&e);
+    let expires_at = 1000_u64;
+
+    e.ledger().with_mut(|li| li.timestamp = 500);
+    client.delegate(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &expires_at,
+        &0_u64,
+    );
+    assert_eq!(
+        client.get_revocation_grace_period(),
+        DEFAULT_REVOCATION_GRACE_PERIOD
+    );
+
+    // At exact expires_at, delegation is InGrace and cannot be cleaned up.
+    e.ledger().with_mut(|li| li.timestamp = expires_at);
+    let res = client.try_cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(
+        res,
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::DelegationNotExpired as u32
+        )))
+    );
+    assert_eq!(
+        client
+            .get_delegation_summary(&owner, &delegate, &DelegationType::Attestation)
+            .status,
+        DelegationStatus::InGrace
+    );
+}
+
+#[test]
+fn test_cleanup_expired_rejected_at_grace_end_inclusive() {
+    let (e, client) = setup();
+    let owner = Address::generate(&e);
+    let delegate = Address::generate(&e);
+    let expires_at = 1000_u64;
+
+    e.ledger().with_mut(|li| li.timestamp = 500);
+    client.delegate(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &expires_at,
+        &0_u64,
+    );
+
+    // At expires_at + 300 (inclusive grace_end), delegation is still InGrace.
+    e.ledger()
+        .with_mut(|li| li.timestamp = expires_at + DEFAULT_REVOCATION_GRACE_PERIOD);
+    let res = client.try_cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(
+        res,
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            ContractError::DelegationNotExpired as u32
+        )))
+    );
+    assert_eq!(
+        client
+            .get_delegation_summary(&owner, &delegate, &DelegationType::Attestation)
+            .status,
+        DelegationStatus::InGrace
+    );
+}
+
+#[test]
+fn test_cleanup_expired_succeeds_after_grace_end() {
+    let (e, client) = setup();
+    let owner = Address::generate(&e);
+    let delegate = Address::generate(&e);
+    let expires_at = 1000_u64;
+
+    e.ledger().with_mut(|li| li.timestamp = 500);
+    client.delegate(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &expires_at,
+        &0_u64,
+    );
+
+    // At expires_at + 301 (one second past grace_end), cleanup succeeds.
+    e.ledger()
+        .with_mut(|li| li.timestamp = expires_at + DEFAULT_REVOCATION_GRACE_PERIOD + 1);
+    client.cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
+
+    assert!(client
+        .try_get_delegation(&owner, &delegate, &DelegationType::Attestation)
+        .is_err());
+}
+
+#[test]
+fn test_cleanup_expired_succeeds_at_expires_at_when_grace_is_zero() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let contract_id = e.register(CredenceDelegation, ());
+    let client = CredenceDelegationClient::new(&e, &contract_id);
+    let admin = Address::generate(&e);
+    client.initialize(&admin);
+    client.set_revocation_grace_period(&admin, &0_u64);
+
+    let owner = Address::generate(&e);
+    let delegate = Address::generate(&e);
+    let expires_at = 1000_u64;
+
+    e.ledger().with_mut(|li| li.timestamp = 500);
+    client.delegate(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &expires_at,
+        &0_u64,
+    );
+
+    // With grace == 0, cleanup succeeds immediately at expires_at.
+    e.ledger().with_mut(|li| li.timestamp = expires_at);
+    client.cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
+
+    assert!(client
+        .try_get_delegation(&owner, &delegate, &DelegationType::Attestation)
+        .is_err());
+}
