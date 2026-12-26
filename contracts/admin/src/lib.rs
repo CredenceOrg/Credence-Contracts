@@ -1,14 +1,5 @@
 #![no_std]
 #![deny(clippy::float_arithmetic)]
-#![allow(
-    deprecated,
-    unused_imports,
-    unused_variables,
-    dead_code,
-    unused_assignments,
-    unused_mut,
-    mismatched_lifetime_syntaxes
-)]
 // cargo build --release / WASM build is the only mode where this deny fires
 // (tests stay free to use format!/write! for diagnostics).
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
@@ -1907,7 +1898,7 @@ impl AdminContract {
         // ── Input Validation ─────────────────────────────────────────────────────
         // Reject invalid proposal IDs before any state operations to ensure
         // deterministic failure boundaries independent of storage state
-        match Self::validate_proposal_id_with_logging(&e, proposal_id) {
+        match Self::validate_proposal_id_with_logging(proposal_id) {
             Ok(()) => {
                 soroban_sdk::log!(&e, "pause_proposal_validation_passed", proposal_id);
             }
@@ -2030,7 +2021,7 @@ impl AdminContract {
     /// # Returns
     /// * `Ok(())` if validation passes
     /// * `Err(error_code)` with diagnostic error code if validation fails
-    fn validate_proposal_id_with_logging(e: &Env, proposal_id: u64) -> Result<(), u32> {
+    fn validate_proposal_id_with_logging(proposal_id: u64) -> Result<(), u32> {
         if proposal_id == 0 {
             return Err(1); // Error code 1: zero proposal ID
         }
@@ -2162,9 +2153,9 @@ mod test_admins_by_role_failure_boundaries;
 #[cfg(test)]
 mod test_is_paused_failure_boundary;
 
+mod test_add_admin_failure_boundaries;
 #[cfg(test)]
 mod test_pending_owner_failure_boundaries;
-mod test_add_admin_failure_boundaries;
 
 #[cfg(test)]
 mod test_initialize_failure_boundaries;

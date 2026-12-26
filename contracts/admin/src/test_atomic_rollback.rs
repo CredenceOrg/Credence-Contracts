@@ -13,7 +13,7 @@ use soroban_sdk::{
 
 fn setup() -> (Env, Address, AdminContractClient<'static>, Address, Address) {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let owner = Address::generate(&env);
     let candidate = Address::generate(&env);

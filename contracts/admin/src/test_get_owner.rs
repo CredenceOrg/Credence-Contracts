@@ -5,7 +5,7 @@ use soroban_sdk::{testutils::Address as _, Address, Env};
 
 fn setup_env() -> (Env, Address, Address) {
     let env = Env::default();
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
     let super_admin = Address::generate(&env);
 
     env.mock_all_auths();
@@ -20,7 +20,7 @@ fn setup_env() -> (Env, Address, Address) {
 #[should_panic(expected = "Error(Contract, #1)")]
 fn test_get_owner_uninitialized() {
     let env = Env::default();
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
 
     // This should panic with ContractError::NotInitialized (Error #1)
     env.as_contract(&contract_address, || {

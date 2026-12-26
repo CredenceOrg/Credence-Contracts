@@ -9,13 +9,13 @@
 //!
 //! The value is therefore a governance-critical boundary. Coverage spans:
 //!
-//! * **valid**     — every value in `0..=signer_count` is accepted;
-//! * **invalid**   — non-SuperAdmin callers (`NotAdmin`) and values above the
-//!                   signer count (`ThresholdExceedsSigners`) are rejected
-//!                   without touching state, events, or the config epoch;
+//! * **valid** — every value in `0..=signer_count` is accepted;
+//! * **invalid** — non-SuperAdmin callers (`NotAdmin`) and values above the
+//!   signer count (`ThresholdExceedsSigners`) are rejected
+//!   without touching state, events, or the config epoch;
 //! * **duplicate** — re-setting the current value is an event-free no-op;
-//! * **boundary**  — the inclusive upper boundary, the zero/direct boundary,
-//!                   and the automatic clamp when a signer is removed.
+//! * **boundary** — the inclusive upper boundary, the zero/direct boundary,
+//!   and the automatic clamp when a signer is removed.
 
 #![cfg(test)]
 
@@ -30,7 +30,7 @@ const ERR_THRESHOLD_EXCEEDS_SIGNERS: u32 = 601;
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();

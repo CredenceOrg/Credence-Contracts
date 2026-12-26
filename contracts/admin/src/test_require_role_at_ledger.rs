@@ -37,7 +37,7 @@ use soroban_sdk::{
 fn setup() -> (Env, Address, Address) {
     let env = Env::default();
     env.mock_all_auths();
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
     let super_admin = Address::generate(&env);
     env.as_contract(&contract_address, || {
         AdminContract::initialize(env.clone(), super_admin.clone(), 1, 10)

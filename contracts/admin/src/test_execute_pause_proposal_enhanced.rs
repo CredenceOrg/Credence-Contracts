@@ -28,10 +28,7 @@ use soroban_sdk::{Address, Env};
 
 // Wire-stable error discriminants from credence_errors::ContractError
 const ERR_NOT_INITIALIZED: u32 = 1;
-const ERR_NOT_ADMIN: u32 = 100;
-const ERR_NOT_SIGNER: u32 = 104;
 const ERR_INVALID_PAUSE_ACTION: u32 = 107;
-const ERR_INVALID_ADMIN_ADDRESS: u32 = 110;
 const ERR_STALE_ADMIN_EPOCH: u32 = 514;
 const ERR_THRESHOLD_EXCEEDS_SIGNERS: u32 = 601;
 const ERR_PROPOSAL_NOT_FOUND: u32 = 603;
@@ -40,7 +37,7 @@ const ERR_OVERFLOW: u32 = 700;
 
 fn setup_enhanced() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -106,7 +103,7 @@ fn test_execute_pause_proposal_success_single_signer() {
 
 #[test]
 fn test_execute_unpause_proposal_success() {
-    let (e, client, super_admin, signers) = setup_multisig(1, 1);
+    let (_e, client, super_admin, signers) = setup_multisig(1, 1);
     let s1 = signers.get(0).unwrap();
 
     // First pause the contract
@@ -138,7 +135,7 @@ fn test_execute_pause_proposal_multisig_success() {
     // Execute with sufficient approvals
     client.execute_pause_proposal(&proposal_id);
     let events = e.events().all();
-    let logs = e.logs().all();
+    let _logs = e.logs().all();
     assert!(client.is_paused());
 
     // Verify comprehensive observability events
@@ -224,7 +221,7 @@ fn test_execute_pause_proposal_stale_epoch() {
     let s1 = signers.get(0).unwrap();
 
     // Create proposal at end of epoch
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     e.ledger()
         .with_mut(|l| l.sequence_number = epoch_boundary - 1);
     let proposal_id = client.pause(&s1).unwrap();
@@ -249,7 +246,7 @@ fn test_execute_pause_proposal_stale_epoch() {
 #[test]
 fn test_execute_pause_proposal_uninitialized_contract() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     e.mock_all_auths();
 
@@ -269,7 +266,7 @@ fn test_execute_pause_proposal_uninitialized_contract() {
 
 #[test]
 fn test_execute_pause_proposal_threshold_boundary() {
-    let (e, client, _super_admin, signers) = setup_multisig(3, 3);
+    let (_e, client, _super_admin, signers) = setup_multisig(3, 3);
 
     // Get all signers to approve (exactly at threshold)
     let proposal_id = client.pause(&signers.get(0).unwrap()).unwrap();
@@ -311,7 +308,7 @@ fn test_execute_pause_proposal_threshold_exceeds_signers() {
 
 #[test]
 fn test_execute_pause_proposal_single_signer_boundary() {
-    let (e, client, _super_admin, signers) = setup_multisig(1, 1);
+    let (_e, client, _super_admin, signers) = setup_multisig(1, 1);
     let s1 = signers.get(0).unwrap();
 
     // Test minimum viable multisig (1 signer, threshold 1)
@@ -332,7 +329,7 @@ fn test_execute_pause_proposal_concurrent_modification_detection() {
 
     // Create proposal
     let proposal_id = client.pause(&s1).unwrap();
-    let initial_epoch = client.get_config_epoch();
+    let _initial_epoch = client.get_config_epoch();
 
     // Simulate concurrent modification by advancing epoch
     // (In real scenario this would be another admin operation)
@@ -345,7 +342,7 @@ fn test_execute_pause_proposal_concurrent_modification_detection() {
 
 #[test]
 fn test_execute_pause_proposal_concurrent_signer_changes() {
-    let (e, client, super_admin, signers) = setup_multisig(2, 1);
+    let (_e, client, super_admin, signers) = setup_multisig(2, 1);
     let s1 = signers.get(0).unwrap();
     let s2 = signers.get(1).unwrap();
 
@@ -382,7 +379,7 @@ fn test_execute_pause_proposal_idempotent_state() {
 
     // Execute pause proposal on already-paused contract (idempotent)
     client.execute_pause_proposal(&proposal_id);
-    let events = e.events().all();
+    let _events = e.events().all();
     let logs = e.logs().all();
 
     // Should remain paused and advance epoch (cleanup)
@@ -401,7 +398,7 @@ fn test_execute_pause_proposal_idempotent_state() {
 
 #[test]
 fn test_execute_pause_proposal_retry_after_failure() {
-    let (e, client, _super_admin, signers) = setup_multisig(2, 2);
+    let (_e, client, _super_admin, signers) = setup_multisig(2, 2);
     let s1 = signers.get(0).unwrap();
     let s2 = signers.get(1).unwrap();
 
@@ -422,7 +419,7 @@ fn test_execute_pause_proposal_retry_after_failure() {
 
 #[test]
 fn test_execute_pause_proposal_no_double_execution() {
-    let (e, client, _super_admin, signers) = setup_multisig(1, 1);
+    let (_e, client, _super_admin, signers) = setup_multisig(1, 1);
     let s1 = signers.get(0).unwrap();
 
     // Create and execute proposal
@@ -456,7 +453,7 @@ fn test_execute_pause_proposal_observability_events() {
 
     // Execute proposal
     client.execute_pause_proposal(&proposal_id);
-    let events = e.events().all();
+    let _events = e.events().all();
     let logs = e.logs().all();
 
     // Verify execution context events
@@ -510,7 +507,7 @@ fn test_execute_pause_proposal_cleanup_completeness() {
     // Create and execute proposal
     let proposal_id = client.pause(&s1).unwrap();
     client.execute_pause_proposal(&proposal_id);
-    let events = e.events().all();
+    let _events = e.events().all();
     let logs = e.logs().all();
 
     // Verify cleanup events were emitted
@@ -529,7 +526,7 @@ fn test_execute_pause_proposal_state_transition_logging() {
     // Execute pause proposal
     let proposal_id = client.pause(&s1).unwrap();
     client.execute_pause_proposal(&proposal_id);
-    let events = e.events().all();
+    let _events = e.events().all();
     let logs = e.logs().all();
 
     // Verify state transition was logged
@@ -547,7 +544,7 @@ fn test_execute_pause_proposal_metrics_tracking() {
     // Execute proposal
     let proposal_id = client.pause(&s1).unwrap();
     client.execute_pause_proposal(&proposal_id);
-    let events = e.events().all();
+    let _events = e.events().all();
     let logs = e.logs().all();
 
     // Verify metrics events were emitted

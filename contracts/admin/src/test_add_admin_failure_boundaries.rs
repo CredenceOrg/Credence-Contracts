@@ -10,13 +10,13 @@
 
 use crate::*;
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _},
     Address, Env, Error, String,
 };
 
 fn setup(max_admins: u32) -> (Env, Address, AdminContractClient<'static>, Address) {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
 

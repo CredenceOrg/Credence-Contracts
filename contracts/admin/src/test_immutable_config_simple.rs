@@ -45,7 +45,7 @@ mod immutable_config_tests {
         max_admins: u32,
     ) -> (Env, Address, AdminContractClient<'static>, Address) {
         let env = Env::default();
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
         let client = AdminContractClient::new(&env, &contract_address);
         let super_admin = Address::generate(&env);
 
@@ -59,7 +59,7 @@ mod immutable_config_tests {
     /// drive the `initialize` validation matrix directly.
     fn setup_uninitialized() -> (Env, Address, AdminContractClient<'static>) {
         let env = Env::default();
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
         let client = AdminContractClient::new(&env, &contract_address);
         env.mock_all_auths();
         (env, contract_address, client)
@@ -72,9 +72,9 @@ mod immutable_config_tests {
     #[test]
     fn test_config_returns_correct_values_after_initialization() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
 
@@ -90,9 +90,9 @@ mod immutable_config_tests {
     #[test]
     fn test_admin_config_returns_correct_owner_after_initialization() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
 
@@ -348,7 +348,7 @@ mod immutable_config_tests {
     #[test]
     fn test_initialize_requires_super_admin_authorization() {
         let env = Env::default();
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
         let client = AdminContractClient::new(&env, &contract_address);
         let stranger = Address::generate(&env);
 
