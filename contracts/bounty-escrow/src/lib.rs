@@ -113,7 +113,6 @@ let capped_limit = effective_limit(limit);
             }
         }
         i += 1;
-        scanned += 1;
     }
     results
 }
@@ -149,7 +148,6 @@ let capped_limit = effective_limit(limit);
             }
         }
         i += 1;
-        scanned += 1;
     }
     results
 }
