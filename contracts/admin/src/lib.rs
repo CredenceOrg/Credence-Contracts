@@ -1034,6 +1034,55 @@ impl AdminContract {
         );
     }
 
+    /// Cancel a pending ownership transfer before the candidate accepts it.
+    ///
+    /// # Arguments
+    /// * `caller` - Must be the current contract owner
+    ///
+    /// # Panics
+    /// * `NotInitialized` — the contract has no owner recorded
+    /// * `NotAdmin` — caller is not the current owner
+    /// * `NoPendingAdmin` — no ownership transfer has been proposed
+    ///
+    /// # Events
+    /// Emits `ownership_transfer_cancelled` with `(owner, pending_owner)`.
+    ///
+    /// # Notes
+    /// Clears [`DataKey::PendingOwner`] and [`DataKey::TransferProposedAt`] and
+    /// advances the configuration epoch exactly once. The current owner keeps
+    /// ownership and can propose a different candidate without waiting for the
+    /// old timelock.
+    pub fn cancel_ownership_transfer(e: Env, caller: Address) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        caller.require_auth_for_args((caller.clone(),).into_val(&e));
+
+        let current_owner: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Owner)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        if caller != current_owner {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        let pending_owner: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingOwner)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        bump_config_epoch(&e);
+
+        e.storage().instance().remove(&DataKey::PendingOwner);
+        e.storage().instance().remove(&DataKey::TransferProposedAt);
+
+        e.events().publish(
+            (Symbol::new(&e, "ownership_transfer_cancelled"),),
+            (current_owner, pending_owner),
+        );
+    }
+
     /// Get the current owner of the contract.
     ///
     /// # Invariants
@@ -2180,3 +2229,15 @@ mod test_update_admin_role_boundaries;
 
 #[cfg(test)]
 mod test_bump_instance_ttl_boundaries;
+
+#[cfg(test)]
+mod test_get_owner;
+
+#[cfg(test)]
+mod test_require_valid_admin_address;
+
+#[cfg(test)]
+mod test_required_role_to_assign;
+
+#[cfg(test)]
+mod test_atomic_rollback;

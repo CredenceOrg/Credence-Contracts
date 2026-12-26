@@ -179,6 +179,11 @@ const FROZEN_EVENTS: &[FrozenEvent] = &[
         topics: 1,
         shape: "data: (Address(previous_owner), Address(new_owner))",
     },
+    FrozenEvent {
+        name: "ownership_transfer_cancelled",
+        topics: 1,
+        shape: "data: (Address(owner), Address(pending_owner))",
+    },
     // ── pause mechanism (pausable.rs) ──
     FrozenEvent {
         name: "pause_signer_set",
@@ -529,7 +534,7 @@ fn frozen_topic_arities_are_in_range() {
 fn frozen_table_covers_every_emission_site() {
     assert_eq!(
         FROZEN_EVENTS.len(),
-        18,
+        19,
         "FROZEN_EVENTS must list every event the Admin contract emits. A new emission site \
          without a frozen row would ship unindexed."
     );
@@ -612,6 +617,10 @@ fn whole_event_surface_matches_the_frozen_table_exactly() {
     // Ownership rotation last: it strips the caller's authority.
     let heir = Address::generate(&e);
     client.add_admin(&super_admin, &heir, &AdminRole::SuperAdmin);
+    record(&e, &mut seen);
+    client.transfer_ownership(&super_admin, &heir);
+    record(&e, &mut seen);
+    client.cancel_ownership_transfer(&super_admin);
     record(&e, &mut seen);
     client.transfer_ownership(&super_admin, &heir);
     record(&e, &mut seen);
@@ -700,6 +709,10 @@ fn every_frozen_event_is_reachable() {
 
     let heir = Address::generate(&e);
     client.add_admin(&super_admin, &heir, &AdminRole::SuperAdmin);
+    note(&e, &mut seen);
+    client.transfer_ownership(&super_admin, &heir);
+    note(&e, &mut seen);
+    client.cancel_ownership_transfer(&super_admin);
     note(&e, &mut seen);
     client.transfer_ownership(&super_admin, &heir);
     note(&e, &mut seen);
@@ -1021,6 +1034,35 @@ fn accept_ownership_publishes_rotation_then_acceptance() {
         "the two ownership events must agree"
     );
     assert_eq!(client.get_owner(), heir);
+}
+
+/// `cancel_ownership_transfer` publishes exactly `ownership_transfer_cancelled`
+/// with the owner and the pending candidate, in that order.
+#[test]
+fn cancel_ownership_transfer_publishes_cancelled_event() {
+    let (e, client, _id, super_admin) = setup();
+    let heir = Address::generate(&e);
+    client.add_admin(&super_admin, &heir, &AdminRole::SuperAdmin);
+    client.transfer_ownership(&super_admin, &heir);
+    client.cancel_ownership_transfer(&super_admin);
+
+    assert_emitted(
+        &e,
+        &["ownership_transfer_cancelled"],
+        "cancel_ownership_transfer",
+    );
+    let (topics, data) = nth(&e, "ownership_transfer_cancelled", 0);
+    assert_eq!(topics.len(), 1);
+    let (owner, pending): (Address, Address) = decode!(
+        &e,
+        data,
+        (Address, Address),
+        "data must be (Address, Address)"
+    );
+    assert_eq!(owner, super_admin);
+    assert_eq!(pending, heir);
+    assert_eq!(client.get_pending_owner(), None);
+    assert_eq!(client.get_owner(), super_admin);
 }
 
 /// `admin_rotated` tracks the ledger sequence it commits at, including far
