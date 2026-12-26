@@ -11,7 +11,10 @@ use soroban_sdk::Env;
 /// Template test: borrow entry point forces accrual before modifying state.
 ///
 /// Replace the commented stubs with your contract client and helpers.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template test stub exercised only by template_compile"
+)]
 pub fn test_borrow_forces_accrual_template() {
     let _e = Env::default();
     // Setup the contract, client and initial state. Replace with real setup.
@@ -36,7 +39,10 @@ pub fn test_borrow_forces_accrual_template() {
 }
 
 /// Template test: repay entry point forces accrual before modifying state.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template test stub exercised only by template_compile"
+)]
 pub fn test_repay_forces_accrual_template() {
     let _e = Env::default();
     // let (client, admin, borrower, token, contract_id) = setup(&e);
@@ -51,7 +57,10 @@ pub fn test_repay_forces_accrual_template() {
 
 /// Template test: accrual is idempotent — calling ensure_accrued twice with
 /// the same timestamp must not double-count interest.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template test stub exercised only by template_compile"
+)]
 pub fn test_no_double_accrual_template() {
     let _e = Env::default();
     // 1. Setup, create loan, set rate.
@@ -63,7 +72,10 @@ pub fn test_no_double_accrual_template() {
 /// Example interest calculation for use in assertions (simple per-second model).
 ///
 /// Replace with your contract's actual formula.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template helper exercised only by template_compile"
+)]
 pub fn calculate_interest(principal: i128, rate_per_second: i128, elapsed: u64) -> i128 {
     principal
         .checked_mul(rate_per_second)
