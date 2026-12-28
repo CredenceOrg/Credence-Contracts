@@ -12,6 +12,9 @@ pub mod pausable;
 mod test_dispute_error;
 
 #[cfg(test)]
+mod test_events_schema;
+
+#[cfg(test)]
 mod test_lifecycle;
 
 #[cfg(test)]
