@@ -41,3 +41,14 @@ Represents a single slashing event.
 ## Storage Design
 
 Storage uses a contracttype enum for efficient keying:
+
+## Evidence Linking (Issue #1926)
+
+Slash records can be associated with evidence submitted via the Evidence module. While `SlashRecord` does not currently embed evidence IDs, evidence can be queried by proposal_id (the slash ID).
+
+**Workflow:**
+1. Admin executes `slash_bond()` — returns a slash ID (available via slash history)
+2. Admin or others submit evidence via `submit_evidence(proposal_id, hash, ...)`
+3. Evidence can be queried with `get_slash_evidence(proposal_id, start, limit)`
+
+See [Evidence Storage](./slashing.md#evidence-storage-issue-1926) in `slashing.md` for endpoint details.

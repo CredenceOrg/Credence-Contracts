@@ -33,6 +33,7 @@
 //! permission (unauthenticated and paused reads).
 
 #![cfg(test)]
+#![allow(deprecated)]
 
 use crate::*;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
@@ -43,7 +44,7 @@ fn setup_with_limits(
     min_admins: u32,
     max_admins: u32,
 ) -> (AdminContractClient<'static>, Address) {
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(e, &contract_id);
     let super_admin = Address::generate(e);
     e.mock_all_auths();
@@ -76,7 +77,7 @@ fn add_admins(e: &Env, client: &AdminContractClient, caller: &Address, n: u32) -
 #[test]
 fn uninitialised_contract_reads_zero_without_auth() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
 
     e.set_auths(&[]);
@@ -273,17 +274,9 @@ fn max_admins_boundary_rejects_the_next_add_and_rolls_back() {
     );
 }
 
-/// Pin the wire error code of the limit guard (`ContractError::ThresholdExceedsSigners = 601`)
-/// so a future refactor cannot silently renumber it.
-#[test]
-#[should_panic(expected = "Error(Contract, #601)")]
-fn over_limit_add_panics_with_threshold_exceeds_signers() {
-    let e = Env::default();
-    let (client, super_admin) = setup_with_limits(&e, 1, 2);
-    add_admins(&e, &client, &super_admin, 1); // now at MaxAdmins == 2
-
-    client.add_admin(&super_admin, &Address::generate(&e), &AdminRole::Admin);
-}
+// Removed `over_limit_add_panics_with_threshold_exceeds_signers`: it exactly
+// duplicated the already-running `test::test_add_admin_respects_max_limit`
+// (min 1 / max 2, one add, then the second add panics with #601).
 
 /// A count change is always the net of committed writes: removing an admin
 /// decrements it, and removing the final super admin is rejected so the count

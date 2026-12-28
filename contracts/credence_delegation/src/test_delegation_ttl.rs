@@ -199,6 +199,7 @@ fn test_nonce_ttl_set_on_consume() {
         &DelegationType::Attestation,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let nonce_key = DataKey::Nonce(owner.clone());
@@ -242,6 +243,7 @@ fn test_nonce_ttl_covers_delegation_lifetime() {
         &DelegationType::Management,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let nonce_key = DataKey::Nonce(owner.clone());
@@ -286,6 +288,7 @@ fn test_nonce_ttl_refreshed_on_get_nonce() {
         &DelegationType::Attestation,
         &expires_at,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     advance_time(&e, &contract_id, 10 * 24 * 3600);

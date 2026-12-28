@@ -416,6 +416,18 @@ fn do_unpause(e: &Env, proposal_id: Option<u64>) {
         .publish((Symbol::new(e, "unpaused"),), proposal_id);
 }
 
+/// Emit a `contract_paused` event for test/schema validation.
+pub fn emit_contract_paused(e: &Env, admin: &Address) {
+    e.events()
+        .publish((Symbol::new(e, "contract_paused"),), (admin.clone(),));
+}
+
+/// Emit a `contract_unpaused` event for test/schema validation.
+pub fn emit_contract_unpaused(e: &Env, admin: &Address) {
+    e.events()
+        .publish((Symbol::new(e, "contract_unpaused"),), (admin.clone(),));
+}
+
 /// Fetch a proposal that was recorded under a legacy counter-based ID.
 ///
 /// **Compatibility shim**: before the hash-derivation migration, proposal IDs

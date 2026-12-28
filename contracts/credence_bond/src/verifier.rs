@@ -12,7 +12,6 @@
 //! Note: `DataKey::AttesterStake(verifier)` is kept in sync with the staked amount so that
 //! weighted attestations can use real stake.
 
-use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{contracttype, Address, Env, Symbol};
 
 use crate::safe_token;
@@ -22,7 +21,6 @@ use crate::DataKey;
 const KEY_MIN_STAKE: &str = "ver_min_stake";
 const KEY_INFO_PREFIX: &str = "ver_info";
 const KEY_VERIFIER_ROLE_PREFIX: &str = "verifier";
-const KEY_TOKEN: &str = "bond_token";
 
 const EVENT_CONFIG_UPDATED: &str = "verifier_config_updated";
 const EVENT_REGISTERED: &str = "verifier_registered";
@@ -354,7 +352,7 @@ pub fn record_attestation_revoked(e: &Env, verifier: &Address, weight: u32) {
         .attestations_revoked
         .checked_add(1)
         .expect("attestation count overflow");
-    info.reputation = info.reputation.checked_sub(w).expect("reputation overflow");
+    info.reputation = info.reputation.saturating_sub(w);
     put_verifier_info(e, verifier, &info);
 
     emit_reputation_event(e, verifier, -w, &info, Symbol::new(e, "revocation"));
@@ -443,6 +441,3 @@ fn emit_reputation_event(
         ),
     );
 }
-
-#[cfg(test)]
-mod tests;

@@ -15,7 +15,7 @@ fn zero_address(env: &Env) -> Address {
 #[test]
 fn accepts_a_generated_address_without_mutating_state() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let candidate = Address::generate(&env);
 
     env.as_contract(&contract_id, || {
@@ -27,7 +27,7 @@ fn accepts_a_generated_address_without_mutating_state() {
 #[should_panic(expected = "Error(Contract, #110)")]
 fn rejects_the_invalid_address_sentinel() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let invalid = zero_address(&env);
 
     env.as_contract(&contract_id, || {
@@ -39,7 +39,7 @@ fn rejects_the_invalid_address_sentinel() {
 #[should_panic(expected = "Error(Contract, #110)")]
 fn rejects_the_contracts_own_address() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
 
     env.as_contract(&contract_id, || {
         AdminContract::require_valid_admin_address(&env, &contract_id);
@@ -49,7 +49,7 @@ fn rejects_the_contracts_own_address() {
 #[test]
 fn rejected_public_call_preserves_admin_state_and_epoch() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
     env.mock_all_auths();
@@ -71,7 +71,7 @@ fn rejected_public_call_preserves_admin_state_and_epoch() {
 #[test]
 fn repeated_rejection_does_not_block_a_valid_retry() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
     env.mock_all_auths();

@@ -1,8 +1,8 @@
 // Helpers for working with tokens without getting rekt
 // Handles all the annoying edge cases like zero addresses, negative amounts, etc.
-use credence_errors::{panic_with_error, ContractError};
+use credence_errors::ContractError;
 use soroban_sdk::token::TokenClient;
-use soroban_sdk::{Address, Env};
+use soroban_sdk::{panic_with_error, Address, Env};
 
 // Legacy descriptions retained for callers and documentation; typed errors
 // below are the failure surface.
@@ -298,7 +298,8 @@ mod tests {
         validate_amount(&_env, 100);
 
         // Invalid amount should panic
-        std::panic::catch_unwind(|| validate_amount(&_env, -1)).unwrap_err();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate_amount(&_env, -1)))
+            .unwrap_err();
     }
 
     #[test]

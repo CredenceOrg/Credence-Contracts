@@ -113,6 +113,22 @@ pub(crate) fn bump_nonce_ttl(e: &Env, key: &DataKey, expires_at: u64) {
         .extend_ttl(key, threshold, extend_to);
 }
 
+/// Bump the TTL for an owner delegation index entry
+/// (`DataKey::OwnerDelegationCount` or `DataKey::OwnerDelegationAt`).
+///
+/// Uses the same expiry-relative policy as [`bump_delegation_ttl`] so index
+/// entries stay alive at least as long as the delegations they point to.
+pub(crate) fn bump_owner_delegation_index_ttl(e: &Env, key: &DataKey, expires_at: u64) {
+    if !e.storage().persistent().has(key) {
+        return;
+    }
+    let extend_to = ttl_for_expiry(e, expires_at).max(LEDGER_BUMP_BUFFER);
+    let threshold = extend_to / 2;
+    e.storage()
+        .persistent()
+        .extend_ttl(key, threshold, extend_to);
+}
+
 // ── Nonce operations ──────────────────────────────────────────────────────────
 
 /// Returns the current nonce for `identity` (starts at 0).

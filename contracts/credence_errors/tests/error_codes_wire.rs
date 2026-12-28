@@ -186,6 +186,7 @@ fn test_error_code_wire_stability() {
     assert_eq!(ContractError::TreasuryBeneficiaryMismatch as u32, 610);
     assert_eq!(ContractError::CorridorNotRegistered as u32, 611);
     assert_eq!(ContractError::TokenChangeWithBalance as u32, 612);
+    assert_eq!(ContractError::SignatureNotFound as u32, 613);
 
     // Arithmetic (700-799)
     assert_eq!(ContractError::Overflow as u32, 700);
@@ -202,4 +203,10 @@ fn test_error_code_wire_stability() {
     assert_eq!(ContractError::RefundExceedsRemaining as u32, 804);
     assert_eq!(ContractError::InvalidEscrowExpiry as u32, 805);
     assert_eq!(ContractError::NotEscrowParty as u32, 806);
+    assert_eq!(ContractError::EscrowAlreadyDisputed as u32, 807);
+    assert_eq!(ContractError::EscrowNotDisputable as u32, 808);
+    assert_eq!(ContractError::EscrowNotDisputed as u32, 809);
+    assert_eq!(ContractError::ArbitrationNotResolved as u32, 810);
+    assert_eq!(ContractError::ArbitrationTied as u32, 811);
+    assert_eq!(ContractError::ArbitrationNoQuorum as u32, 812);
 }

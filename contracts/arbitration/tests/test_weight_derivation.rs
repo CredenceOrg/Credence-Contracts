@@ -98,11 +98,14 @@ fn test_mid_dispute_unregister_preserves_snapshot() {
     let dispute_id =
         client.create_dispute(&creator, &String::from_str(&e, "Unregister test"), &3600);
 
-    // Unregistering arb1 mid-dispute does not revoke their frozen weight for the open dispute.
-    client.unregister_arbitrator(&arb1);
-
+    // A vote cast before unregistration keeps its frozen weight.
     client.vote(&arb1, &dispute_id, &1);
+    client.unregister_arbitrator(&arb1);
     assert_eq!(client.get_tally(&dispute_id, &1), 15);
+
+    // The unregistered arbitrator cannot cast another vote on the open dispute.
+    let res = client.try_vote(&arb1, &dispute_id, &2);
+    assert_eq!(res, Err(Ok(ArbitrationError::NotArbitrator)));
 
     advance(&e, 3601);
     assert_eq!(client.resolve_dispute(&dispute_id), 1);

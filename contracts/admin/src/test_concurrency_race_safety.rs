@@ -22,7 +22,7 @@ use soroban_sdk::{Address, Env};
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -102,7 +102,7 @@ fn unauthorized_mutation_leaves_no_state_and_no_epoch_bump() {
     use soroban_sdk::IntoVal;
 
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     let authorized_target = Address::generate(&e);

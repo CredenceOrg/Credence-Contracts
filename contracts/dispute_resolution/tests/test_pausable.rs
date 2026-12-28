@@ -19,6 +19,36 @@ fn setup() -> (
 }
 
 #[test]
+fn initialize_requires_admin_auth_and_leaves_contract_uninitialized() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(DisputeResolutionContract, ());
+    let client = dispute_resolution::DisputeResolutionContractClient::new(&env, &contract_id);
+
+    assert!(client.try_initialize(&admin).is_err());
+
+    env.mock_all_auths();
+    client.initialize(&admin);
+}
+
+#[test]
+fn initialize_records_require_auth_for_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(DisputeResolutionContract, ());
+    let client = dispute_resolution::DisputeResolutionContractClient::new(&env, &contract_id);
+
+    client.initialize(&admin);
+
+    let auths = env.auths();
+    assert!(
+        auths.iter().any(|(addr, _)| addr == &admin),
+        "require_auth was not recorded for admin during initialize"
+    );
+}
+
+#[test]
 fn pause_blocks_create_resolve_and_close_but_keeps_reads_available() {
     let (env, admin, client) = setup();
     let creator = Address::generate(&env);
@@ -51,6 +81,23 @@ fn pause_blocks_create_resolve_and_close_but_keeps_reads_available() {
     client.unpause(&admin);
     assert!(!client.is_paused());
     assert_eq!(client.create_dispute(&next_creator, &resolver), id + 1);
+}
+
+#[test]
+fn pause_blocks_create_arbitration_dispute() {
+    let (env, admin, client) = setup();
+    let creator = Address::generate(&env);
+    let arbitration_contract = Address::generate(&env);
+
+    client.pause(&admin);
+
+    assert_eq!(
+        client
+            .try_create_arbitration_dispute(&creator, &arbitration_contract, &1)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(DisputeError::Paused as u32)
+    );
 }
 
 #[test]

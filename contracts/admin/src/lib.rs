@@ -1,14 +1,5 @@
 #![no_std]
 #![deny(clippy::float_arithmetic)]
-#![allow(
-    deprecated,
-    unused_imports,
-    unused_variables,
-    dead_code,
-    unused_assignments,
-    unused_mut,
-    mismatched_lifetime_syntaxes
-)]
 // cargo build --release / WASM build is the only mode where this deny fires
 // (tests stay free to use format!/write! for diagnostics).
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
@@ -1034,6 +1025,55 @@ impl AdminContract {
         );
     }
 
+    /// Cancel a pending ownership transfer before the candidate accepts it.
+    ///
+    /// # Arguments
+    /// * `caller` - Must be the current contract owner
+    ///
+    /// # Panics
+    /// * `NotInitialized` — the contract has no owner recorded
+    /// * `NotAdmin` — caller is not the current owner
+    /// * `NoPendingAdmin` — no ownership transfer has been proposed
+    ///
+    /// # Events
+    /// Emits `ownership_transfer_cancelled` with `(owner, pending_owner)`.
+    ///
+    /// # Notes
+    /// Clears [`DataKey::PendingOwner`] and [`DataKey::TransferProposedAt`] and
+    /// advances the configuration epoch exactly once. The current owner keeps
+    /// ownership and can propose a different candidate without waiting for the
+    /// old timelock.
+    pub fn cancel_ownership_transfer(e: Env, caller: Address) {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        caller.require_auth_for_args((caller.clone(),).into_val(&e));
+
+        let current_owner: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Owner)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NotInitialized));
+        if caller != current_owner {
+            panic_with_error!(&e, ContractError::NotAdmin);
+        }
+
+        let pending_owner: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingOwner)
+            .unwrap_or_else(|| panic_with_error!(&e, ContractError::NoPendingAdmin));
+
+        bump_config_epoch(&e);
+
+        e.storage().instance().remove(&DataKey::PendingOwner);
+        e.storage().instance().remove(&DataKey::TransferProposedAt);
+
+        e.events().publish(
+            (Symbol::new(&e, "ownership_transfer_cancelled"),),
+            (current_owner, pending_owner),
+        );
+    }
+
     /// Get the current owner of the contract.
     ///
     /// # Invariants
@@ -1907,7 +1947,7 @@ impl AdminContract {
         // ── Input Validation ─────────────────────────────────────────────────────
         // Reject invalid proposal IDs before any state operations to ensure
         // deterministic failure boundaries independent of storage state
-        match Self::validate_proposal_id_with_logging(&e, proposal_id) {
+        match Self::validate_proposal_id_with_logging(proposal_id) {
             Ok(()) => {
                 soroban_sdk::log!(&e, "pause_proposal_validation_passed", proposal_id);
             }
@@ -2030,7 +2070,7 @@ impl AdminContract {
     /// # Returns
     /// * `Ok(())` if validation passes
     /// * `Err(error_code)` with diagnostic error code if validation fails
-    fn validate_proposal_id_with_logging(e: &Env, proposal_id: u64) -> Result<(), u32> {
+    fn validate_proposal_id_with_logging(proposal_id: u64) -> Result<(), u32> {
         if proposal_id == 0 {
             return Err(1); // Error code 1: zero proposal ID
         }
@@ -2152,3 +2192,43 @@ mod test_concurrency_race_safety;
 
 #[cfg(test)]
 mod test_get_all_admins_failure_boundary;
+
+#[cfg(test)]
+mod test_pause_boundary_recovery;
+
+#[cfg(test)]
+mod test_admins_by_role_failure_boundaries;
+
+#[cfg(test)]
+mod test_is_paused_failure_boundary;
+
+mod test_add_admin_failure_boundaries;
+#[cfg(test)]
+mod test_pending_owner_failure_boundaries;
+
+#[cfg(test)]
+mod test_initialize_failure_boundaries;
+
+#[cfg(test)]
+mod test_get_admin_info_boundaries;
+
+#[cfg(test)]
+mod test_get_admin_count_failure_boundaries;
+
+#[cfg(test)]
+mod test_update_admin_role_boundaries;
+
+#[cfg(test)]
+mod test_bump_instance_ttl_boundaries;
+
+#[cfg(test)]
+mod test_get_owner;
+
+#[cfg(test)]
+mod test_require_valid_admin_address;
+
+#[cfg(test)]
+mod test_required_role_to_assign;
+
+#[cfg(test)]
+mod test_atomic_rollback;

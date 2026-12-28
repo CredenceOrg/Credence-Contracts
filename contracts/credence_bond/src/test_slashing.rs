@@ -15,8 +15,9 @@
 //! 12. Slash history records
 //! 13. Treasury transfer
 
-use crate::test_helpers;
+use crate::test_helpers::{self, expect_contract_error_panic};
 use crate::CredenceBondClient;
+use credence_errors::ContractError;
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{Address, Env};
 
@@ -111,32 +112,35 @@ fn test_slash_entire_amount() {
 
 /// THREAT: T-001 — Ensures only admin can slash bonds.
 #[test]
-#[should_panic(expected = "not admin")]
 fn test_slash_unauthorized_rejection() {
     let e = Env::default();
     let (client, _admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     let other = Address::generate(&e);
-    client.slash(&other, &identity, &100_i128);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.slash(&other, &identity, &100_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "not admin")]
 fn test_slash_unauthorized_different_address() {
     let e = Env::default();
     let (client, _admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     let attacker = Address::generate(&e);
-    client.slash(&attacker, &identity, &500_i128);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.slash(&attacker, &identity, &500_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "not admin")]
 fn test_slash_identity_cannot_slash_own_bond() {
     let e = Env::default();
     let (client, _admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&identity, &identity, &100_i128);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.slash(&identity, &identity, &100_i128);
+    });
 }
 
 // ============================================================================
@@ -144,60 +148,65 @@ fn test_slash_identity_cannot_slash_own_bond() {
 //
 // Issue #995: slashing::slash_bond() previously silently capped the slash at
 // the available balance. The normalized behavior (matching lib.rs slash_bond)
-// is to REJECT with "slash exceeds bond" when amount > available balance.
+// is to REJECT with ContractError::SlashExceedsBond when amount > available balance.
 // ============================================================================
 
 /// THREAT: T-007 — Over-slash attempt must PANIC, not silently cap.
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_over_amount_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     // 2000 > available (1000): must panic, not silently cap
-    client.slash(&admin, &identity, &2000_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &2000_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_way_over_amount_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&admin, &identity, &5_000_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &5_000_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_max_i128_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&admin, &identity, &i128::MAX);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &i128::MAX);
+    });
 }
 
 // ============================================================================
 // Category 4: Edge Cases (Zero, Negative, Boundary Values)
 // ============================================================================
 
-/// Zero slash amount must panic with "slash amount must be positive".
+/// Zero slash amount must panic with ContractError::AmountMustBePositive.
 #[test]
-#[should_panic(expected = "slash amount must be positive")]
 fn test_slash_zero_amount_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&admin, &identity, &0_i128);
+    expect_contract_error_panic(ContractError::AmountMustBePositive as u32, || {
+        client.slash(&admin, &identity, &0_i128);
+    });
 }
 
-/// Negative slash amount must panic with "slash amount must be positive".
+/// Negative slash amount must panic with ContractError::AmountMustBePositive.
 #[test]
-#[should_panic(expected = "slash amount must be positive")]
 fn test_slash_negative_amount_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&admin, &identity, &-1_i128);
+    expect_contract_error_panic(ContractError::AmountMustBePositive as u32, || {
+        client.slash(&admin, &identity, &-1_i128);
+    });
 }
 
 /// Slashing exactly the available balance succeeds (full slash).
@@ -217,7 +226,6 @@ fn test_slash_exactly_available_succeeds() {
 
 /// Slashing 1 above available must panic.
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_one_above_available_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
@@ -225,17 +233,19 @@ fn test_slash_one_above_available_rejected() {
     // First partial slash leaves 400 available
     client.slash(&admin, &identity, &600_i128);
     // 401 > 400: must panic
-    client.slash(&admin, &identity, &401_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &401_i128);
+    });
 }
 
 #[test]
 fn test_slash_on_very_large_bond() {
     let e = Env::default();
-    let (client, admin, identity) = setup_with_bond_max_mint(
-        &e,
-        crate::validation::MAX_BOND_AMOUNT,
-        credence_math::SECONDS_PER_DAY,
-    );
+    // Largest bond the leverage cap allows by default:
+    // DEFAULT_MAX_LEVERAGE (100_000) * MIN_BOND_AMOUNT (1_000) = 1e8.
+    let max_amount = 100_000_000_i128;
+    let (client, admin, identity) =
+        setup_with_bond_max_mint(&e, max_amount, credence_math::SECONDS_PER_DAY);
 
     let bond = client.slash(&admin, &identity, &(max_amount / 4));
 
@@ -476,14 +486,15 @@ fn test_slash_after_partial_withdrawal() {
 
 /// After partial slash, an over-amount slash is REJECTED (not silently capped).
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_cumulative_slash_over_available_rejected() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     client.slash(&admin, &identity, &600_i128);
     // available = 400; 600 > 400 must panic
-    client.slash(&admin, &identity, &600_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &600_i128);
+    });
 }
 
 #[test]
@@ -499,14 +510,15 @@ fn test_cumulative_slash_incremental() {
 
 /// After full slash, any further slash must panic (available = 0).
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_full_slash_prevents_further_slashing() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     client.slash(&admin, &identity, &1000_i128);
     // available = 0; any positive slash must panic
-    client.slash(&admin, &identity, &1_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &1_i128);
+    });
 }
 
 #[test]
@@ -559,41 +571,45 @@ fn test_slash_result_matches_get_state() {
 // ============================================================================
 
 #[test]
-#[should_panic(expected = "not admin")]
 fn test_error_message_not_admin() {
     let e = Env::default();
     let (client, _admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     let random = Address::generate(&e);
-    client.slash(&random, &identity, &100_i128);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.slash(&random, &identity, &100_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "no bond")]
 fn test_error_message_no_bond() {
     let e = Env::default();
     let (client, admin, _identity) = setup(&e);
     let no_bond_identity = Address::generate(&e);
 
-    client.slash(&admin, &no_bond_identity, &100_i128);
+    expect_contract_error_panic(ContractError::BondNotFound as u32, || {
+        client.slash(&admin, &no_bond_identity, &100_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "slash amount must be positive")]
 fn test_error_message_zero_amount() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&admin, &identity, &0_i128);
+    expect_contract_error_panic(ContractError::AmountMustBePositive as u32, || {
+        client.slash(&admin, &identity, &0_i128);
+    });
 }
 
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_error_message_slash_exceeds_bond() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
-    client.slash(&admin, &identity, &1001_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &1001_i128);
+    });
 }
 
 // ============================================================================
@@ -602,7 +618,6 @@ fn test_error_message_slash_exceeds_bond() {
 
 /// After a partial slash the cap is on remaining available, not total bonded.
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_rejected_above_available_not_bonded() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
@@ -611,19 +626,22 @@ fn test_slash_rejected_above_available_not_bonded() {
     client.slash(&admin, &identity, &600_i128);
 
     // Second slash: request 500 > available (400) → must panic
-    client.slash(&admin, &identity, &500_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &500_i128);
+    });
 }
 
 /// When available == 0, any positive slash panics.
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_zero_available_panics() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
 
     client.slash(&admin, &identity, &1000_i128);
     // available = 0 → any positive slash panics
-    client.slash(&admin, &identity, &1_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &1_i128);
+    });
 }
 
 #[test]
@@ -661,7 +679,6 @@ fn test_slash_after_withdraw_respects_new_available() {
 
 /// After a withdrawal that reduces bonded, slash of the old bonded amount must panic.
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_after_withdraw_over_new_available_panics() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 0);
@@ -677,7 +694,9 @@ fn test_slash_after_withdraw_over_new_available_panics() {
     client.withdraw(&identity, &400_i128); // bonded=600, available=600
     test_helpers::advance_ledger_sequence(&e);
     // 700 > available (600) → must panic
-    client.slash(&admin, &identity, &700_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &700_i128);
+    });
 }
 
 // ============================================================================
@@ -746,7 +765,6 @@ fn test_slash_history_valid_slash_appends_exactly_one_record() {
 
 /// Over-available slash panics — no record appended (the panic unwinds any append).
 #[test]
-#[should_panic(expected = "slash exceeds bond")]
 fn test_slash_history_over_available_panics_no_record() {
     let e = Env::default();
     let (client, admin, identity) = setup_with_bond(&e, 1000_i128, credence_math::SECONDS_PER_DAY);
@@ -754,7 +772,9 @@ fn test_slash_history_over_available_panics_no_record() {
     // First slash: 700 → available = 300
     client.slash(&admin, &identity, &700_i128);
     // Second slash: 400 > available (300) → must panic before any record is appended
-    client.slash(&admin, &identity, &400_i128);
+    expect_contract_error_panic(ContractError::SlashExceedsBond as u32, || {
+        client.slash(&admin, &identity, &400_i128);
+    });
 }
 
 #[test]
@@ -870,7 +890,6 @@ fn test_slashed_funds_transfer_to_configured_destination() {
 
 /// Unauthorized caller must not transfer tokens.
 #[test]
-#[should_panic(expected = "not admin")]
 fn test_unauthorized_slash_does_not_transfer_tokens() {
     let e = Env::default();
     e.mock_all_auths();
@@ -890,7 +909,9 @@ fn test_unauthorized_slash_does_not_transfer_tokens() {
     test_helpers::advance_ledger_sequence(&e);
 
     let attacker = Address::generate(&e);
-    client.slash(&attacker, &identity, &250_i128);
+    expect_contract_error_panic(ContractError::NotAdmin as u32, || {
+        client.slash(&attacker, &identity, &250_i128);
+    });
 }
 
 // ============================================================================

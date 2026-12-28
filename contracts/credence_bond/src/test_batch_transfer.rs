@@ -7,7 +7,6 @@ use crate::{
     MAX_BATCH_TRANSFER_SIZE,
 };
 use credence_errors::ContractError;
-use soroban_sdk::{testutils::Address as _, token::TokenClient, Address, Env, Vec};
 use soroban_sdk::{
     testutils::{Address as _, Events as _},
     token::{StellarAssetClient, TokenClient},

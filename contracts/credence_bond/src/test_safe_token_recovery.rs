@@ -80,7 +80,7 @@ use crate::safe_token::{
 use crate::test_safe_token_boundary::{expect_safe_token_error, SafeTokenErrorHarness};
 use credence_errors::ContractError;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, IntoVal, Val, Vec};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, IntoVal, Val};
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::string::{String, ToString};
@@ -313,7 +313,7 @@ impl Fixture {
         amount: i128,
         expected: ContractError,
     ) {
-        let mut args = Vec::<Val>::new(&self.env);
+        let mut args = soroban_sdk::Vec::<Val>::new(&self.env);
         args.push_back(address.into_val(&self.env));
         args.push_back(amount.into_val(&self.env));
         expect_safe_token_error(&self.env, &self.contract, function, args, expected);

@@ -151,7 +151,9 @@ mod tests {
         let client = CredenceTreasuryClient::new(e, &contract_id);
         let admin = Address::generate(e);
         let token_admin = Address::generate(e);
-        let token_id = e.register_stellar_asset_contract(token_admin.clone());
+        let token_id = e
+            .register_stellar_asset_contract_v2(token_admin.clone())
+            .address();
 
         e.mock_all_auths();
         client.initialize(&admin, &token_id);
@@ -522,13 +524,13 @@ mod tests {
             "seq withdraw 9",
         ];
 
-        for i in 0..10 {
+        for label in labels {
             let withdraw = 1_000;
             execute_full_withdrawal(&client, &signer, withdraw);
 
             let curr = snapshot(&client, &token_id);
-            assert_all_invariants(&curr, labels[i]);
-            assert_cumulative_monotonic(&prev, &curr, labels[i]);
+            assert_all_invariants(&curr, label);
+            assert_cumulative_monotonic(&prev, &curr, label);
 
             // Compute expected proportional deductions.
             let protocol_ded =
@@ -689,7 +691,7 @@ mod tests {
     #[test]
     fn reconciliation_cumulative_reconstruction() {
         let e = Env::default();
-        let (client, admin, token_id, _signer) = setup(&e);
+        let (client, admin, _token_id, _signer) = setup(&e);
 
         client.receive_fee(&admin, &1_000, &FundSource::ProtocolFee);
         client.receive_fee(&admin, &2_000, &FundSource::SlashedFunds);
@@ -861,7 +863,7 @@ mod tests {
     #[test]
     fn reconciliation_depositor_deposit_reconciles() {
         let e = Env::default();
-        let (client, admin, token_id, _signer) = setup(&e);
+        let (client, _admin, token_id, _signer) = setup(&e);
         let token_client = soroban_sdk::token::StellarAssetClient::new(&e, &token_id);
 
         let depositor = Address::generate(&e);
@@ -893,11 +895,11 @@ mod tests {
             "uneven 7", "uneven 8",
         ];
 
-        for i in 0..9 {
+        for label in labels {
             let before = snapshot(&client, &token_id);
             execute_full_withdrawal(&client, &signer, 1);
             let after = snapshot(&client, &token_id);
-            assert_all_invariants(&after, labels[i]);
+            assert_all_invariants(&after, label);
             assert_eq!(after.total_balance, before.total_balance - 1);
         }
 

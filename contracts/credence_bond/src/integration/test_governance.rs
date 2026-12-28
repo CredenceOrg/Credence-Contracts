@@ -25,7 +25,9 @@ fn setup(
     let g2 = Address::generate(e);
     let g3 = Address::generate(e);
 
-    client.create_bond_with_rolling(&identity, &1000_i128, &86_400_u64, &false, &0_u64);
+    let treasury = Address::generate(e);
+    client.set_slash_treasury(&admin, &treasury);
+    client.create_bond(&identity, &1000_i128, &86_400_u64, &false, &0_u64);
     test_helpers::advance_ledger_sequence(e);
 
     let governors = Vec::from_array(e, [g1.clone(), g2.clone(), g3.clone()]);
@@ -38,9 +40,9 @@ fn setup(
 #[test]
 fn test_governance_slash_request_submission() {
     let e = Env::default();
-    let (client, admin, _identity, ..) = setup(&e);
+    let (client, admin, identity, ..) = setup(&e);
 
-    let proposal_id = client.propose_slash(&admin, &250_i128);
+    let proposal_id = client.propose_slash(&admin, &identity, &250_i128);
     assert_eq!(proposal_id, 0);
 
     let proposal = client
@@ -64,7 +66,7 @@ fn test_governance_multisig_approval_and_execution() {
     assert_eq!(before.bonded_amount, 1_000);
     assert_eq!(before.slashed_amount, 0);
 
-    let proposal_id = client.propose_slash(&admin, &300_i128);
+    let proposal_id = client.propose_slash(&admin, &identity, &300_i128);
 
     client.governance_vote(&g1, &proposal_id, &true);
     client.governance_vote(&g2, &proposal_id, &true);
@@ -89,9 +91,9 @@ fn test_governance_multisig_approval_and_execution() {
 #[should_panic(expected = "proposal not approved")]
 fn test_governance_contested_flow_rejects_execution() {
     let e = Env::default();
-    let (client, admin, _identity, g1, g2, _g3) = setup(&e);
+    let (client, admin, identity, g1, g2, _g3) = setup(&e);
 
-    let disputed_id = client.propose_slash(&admin, &400_i128);
+    let disputed_id = client.propose_slash(&admin, &identity, &400_i128);
     client.governance_vote(&g1, &disputed_id, &true);
     client.governance_vote(&g2, &disputed_id, &false);
     client.execute_slash_with_governance(&admin, &disputed_id);
@@ -101,14 +103,14 @@ fn test_governance_contested_flow_rejects_execution() {
 #[test]
 fn test_governance_reproposal_after_contested_request() {
     let e = Env::default();
-    let (client, admin, _identity, g1, g2, _g3) = setup(&e);
+    let (client, admin, identity, g1, g2, _g3) = setup(&e);
 
-    let disputed_id = client.propose_slash(&admin, &400_i128);
+    let disputed_id = client.propose_slash(&admin, &identity, &400_i128);
     client.governance_vote(&g1, &disputed_id, &true);
     client.governance_vote(&g2, &disputed_id, &false);
 
     // Do not execute the disputed proposal; open a replacement proposal with updated amount.
-    let accepted_id = client.propose_slash(&admin, &150_i128);
+    let accepted_id = client.propose_slash(&admin, &identity, &150_i128);
     client.governance_vote(&g1, &accepted_id, &true);
     client.governance_vote(&g2, &accepted_id, &true);
 
@@ -125,13 +127,13 @@ fn test_governance_reproposal_after_contested_request() {
 #[test]
 fn test_governance_multi_actor_delegation_flow() {
     let e = Env::default();
-    let (client, admin, _identity, g1, g2, _g3) = setup(&e);
+    let (client, admin, identity, g1, g2, _g3) = setup(&e);
     let delegate = Address::generate(&e);
 
     client.governance_delegate(&g1, &delegate);
     assert_eq!(client.get_governance_delegate(&g1), Some(delegate.clone()));
 
-    let proposal_id = client.propose_slash(&admin, &125_i128);
+    let proposal_id = client.propose_slash(&admin, &identity, &125_i128);
     client.governance_vote(&delegate, &proposal_id, &true);
     client.governance_vote(&g2, &proposal_id, &true);
 
@@ -147,11 +149,11 @@ fn test_governance_multi_actor_delegation_flow() {
 #[test]
 fn test_governance_exact_quorum_and_majority_boundary() {
     let e = Env::default();
-    let (client, admin, _identity, g1, g2, _g3) = setup(&e);
+    let (client, admin, identity, g1, g2, _g3) = setup(&e);
 
     // Setup: 3 governors. Quorum is 66% (6600 bps). min 2.
     // So 2 votes is exactly the quorum.
-    let proposal_id = client.propose_slash(&admin, &100_i128);
+    let proposal_id = client.propose_slash(&admin, &identity, &100_i128);
     
     // Only 1 vote - misses quorum
     client.governance_vote(&g1, &proposal_id, &true);
@@ -168,8 +170,8 @@ fn test_governance_exact_quorum_and_majority_boundary() {
 #[should_panic(expected = "already voted")]
 fn test_governance_double_vote() {
     let e = Env::default();
-    let (client, admin, _identity, g1, _g2, _g3) = setup(&e);
-    let proposal_id = client.propose_slash(&admin, &100_i128);
+    let (client, admin, identity, g1, _g2, _g3) = setup(&e);
+    let proposal_id = client.propose_slash(&admin, &identity, &100_i128);
     client.governance_vote(&g1, &proposal_id, &true);
     client.governance_vote(&g1, &proposal_id, &true);
 }
@@ -179,8 +181,8 @@ fn test_governance_double_vote() {
 #[should_panic(expected = "not a governor or delegate")]
 fn test_governance_unauthorized_vote() {
     let e = Env::default();
-    let (client, admin, _identity, _g1, _g2, _g3) = setup(&e);
-    let proposal_id = client.propose_slash(&admin, &100_i128);
+    let (client, admin, identity, _g1, _g2, _g3) = setup(&e);
+    let proposal_id = client.propose_slash(&admin, &identity, &100_i128);
     let unauthorized = Address::generate(&e);
     client.governance_vote(&unauthorized, &proposal_id, &true);
 }
@@ -190,8 +192,8 @@ fn test_governance_unauthorized_vote() {
 #[should_panic(expected = "proposal not open for voting")]
 fn test_governance_vote_after_execution() {
     let e = Env::default();
-    let (client, admin, _identity, g1, g2, g3) = setup(&e);
-    let proposal_id = client.propose_slash(&admin, &100_i128);
+    let (client, admin, identity, g1, g2, g3) = setup(&e);
+    let proposal_id = client.propose_slash(&admin, &identity, &100_i128);
     client.governance_vote(&g1, &proposal_id, &true);
     client.governance_vote(&g2, &proposal_id, &true);
     client.execute_slash_with_governance(&admin, &proposal_id);
@@ -204,7 +206,7 @@ fn test_governance_vote_after_execution() {
 #[should_panic(expected = "slash amount must be positive")]
 fn test_governance_zero_amount_proposal() {
     let e = Env::default();
-    let (client, admin, _identity, _g1, _g2, _g3) = setup(&e);
-    client.propose_slash(&admin, &0_i128);
+    let (client, admin, identity, _g1, _g2, _g3) = setup(&e);
+    client.propose_slash(&admin, &identity, &0_i128);
 }
 

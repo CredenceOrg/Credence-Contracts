@@ -13,25 +13,14 @@
 //! `verify_delegation_active` closes this gap by asserting at every
 //! authorisation point that the delegation is both non-revoked AND
 //! non-expired. The check is centralised so no caller can accidentally skip it.
-//!
-//! # Test structure
-//!
-//! - `active_delegation_passes`                             — happy path
-//! - `expired_delegation_rejects_with_inactive`             — negative: now >= expires_at → 510
-//! - `revoked_delegation_rejects_with_inactive`             — negative: revoked flag set → 510
-//! - `missing_delegation_rejects_with_not_found`            — negative: no record → 501
-//! - `delegation_active_at_one_second_before_expiry_passes` — boundary: now == expires_at - 1 passes
-//! - `delegation_inactive_at_exact_expiry_ledger_rejects`   — boundary: now == expires_at rejects
-//! - `self_delegation_active_passes`                        — edge: owner == delegate, active
-//! - `self_delegation_expired_rejects`                      — edge: owner == delegate, expired → 510
-//! - `self_delegation_revoked_rejects`                      — edge: owner == delegate, revoked → 510
 
 #![cfg(test)]
 
 use super::*;
+use credence_errors::ContractError;
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
-    Address, Env,
+    Address, Env, Error,
 };
 
 // ---------------------------------------------------------------------------
@@ -50,6 +39,10 @@ fn setup() -> (Env, Address, CredenceDelegationClient<'static>) {
 
 fn set_ts(env: &Env, ts: u64) {
     env.ledger().set_timestamp(ts);
+}
+
+fn contract_error(error: ContractError) -> Error {
+    Error::from_contract_error(error as u32)
 }
 
 // ---------------------------------------------------------------------------
@@ -100,9 +93,8 @@ fn delegation_active_at_one_second_before_expiry_passes() {
     client.check_delegation_active(&owner, &delegate, &DelegationType::Attestation);
 }
 
-/// now == expires_at: delegation has just expired — must reject with DelegationInactive (510).
+/// now == expires_at: delegation has just expired — must reject with DelegationInactive.
 #[test]
-#[should_panic(expected = "Error(Contract, #510)")]
 fn delegation_inactive_at_exact_expiry_ledger_rejects() {
     let (env, _cid, client) = setup();
     set_ts(&env, 1000);
@@ -118,16 +110,18 @@ fn delegation_inactive_at_exact_expiry_ledger_rejects() {
     );
 
     set_ts(&env, 1100); // exactly expires_at
-    client.check_delegation_active(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(
+        client.try_check_delegation_active(&owner, &delegate, &DelegationType::Attestation),
+        Err(Ok(contract_error(ContractError::DelegationInactive)))
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Negative tests
 // ---------------------------------------------------------------------------
 
-/// Expired delegation (now >> expires_at) → DelegationInactive (code 510).
+/// Expired delegation (now >> expires_at) → DelegationInactive.
 #[test]
-#[should_panic(expected = "Error(Contract, #510)")]
 fn expired_delegation_rejects_with_inactive() {
     let (env, _cid, client) = setup();
     set_ts(&env, 1000);
@@ -143,12 +137,14 @@ fn expired_delegation_rejects_with_inactive() {
     );
 
     set_ts(&env, 99999); // far past expiry
-    client.check_delegation_active(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(
+        client.try_check_delegation_active(&owner, &delegate, &DelegationType::Attestation),
+        Err(Ok(contract_error(ContractError::DelegationInactive)))
+    );
 }
 
-/// Revoked delegation (revoked before expiry) → DelegationInactive (code 510).
+/// Revoked delegation (revoked before expiry) → DelegationInactive.
 #[test]
-#[should_panic(expected = "Error(Contract, #510)")]
 fn revoked_delegation_rejects_with_inactive() {
     let (env, _cid, client) = setup();
     set_ts(&env, 1000);
@@ -172,19 +168,24 @@ fn revoked_delegation_rejects_with_inactive() {
     );
 
     // Must reject even though the clock hasn't reached expires_at.
-    client.check_delegation_active(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(
+        client.try_check_delegation_active(&owner, &delegate, &DelegationType::Attestation),
+        Err(Ok(contract_error(ContractError::DelegationInactive)))
+    );
 }
 
-/// No delegation record → DelegationNotFound (code 501).
+/// No delegation record → DelegationNotFound.
 #[test]
-#[should_panic(expected = "Error(Contract, #501)")]
 fn missing_delegation_rejects_with_not_found() {
     let (env, _cid, client) = setup();
     let owner = Address::generate(&env);
     let delegate = Address::generate(&env);
 
     // No delegation was ever created for this key.
-    client.check_delegation_active(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(
+        client.try_check_delegation_active(&owner, &delegate, &DelegationType::Attestation),
+        Err(Ok(contract_error(ContractError::DelegationNotFound)))
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -210,9 +211,8 @@ fn self_delegation_active_passes() {
     client.check_delegation_active(&user, &user, &DelegationType::Management);
 }
 
-/// Expired self-delegation → DelegationInactive (code 510).
+/// Expired self-delegation → DelegationInactive.
 #[test]
-#[should_panic(expected = "Error(Contract, #510)")]
 fn self_delegation_expired_rejects() {
     let (env, _cid, client) = setup();
     set_ts(&env, 1000);
@@ -227,12 +227,14 @@ fn self_delegation_expired_rejects() {
     );
 
     set_ts(&env, 99999); // far past expiry
-    client.check_delegation_active(&user, &user, &DelegationType::Management);
+    assert_eq!(
+        client.try_check_delegation_active(&user, &user, &DelegationType::Management),
+        Err(Ok(contract_error(ContractError::DelegationInactive)))
+    );
 }
 
-/// Revoked self-delegation → DelegationInactive (code 510).
+/// Revoked self-delegation → DelegationInactive.
 #[test]
-#[should_panic(expected = "Error(Contract, #510)")]
 fn self_delegation_revoked_rejects() {
     let (env, _cid, client) = setup();
     set_ts(&env, 1000);
@@ -255,5 +257,8 @@ fn self_delegation_revoked_rejects() {
     );
 
     // Must reject even though owner == delegate.
-    client.check_delegation_active(&user, &user, &DelegationType::Management);
+    assert_eq!(
+        client.try_check_delegation_active(&user, &user, &DelegationType::Management),
+        Err(Ok(contract_error(ContractError::DelegationInactive)))
+    );
 }

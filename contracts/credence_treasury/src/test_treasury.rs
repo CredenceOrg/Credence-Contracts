@@ -15,7 +15,9 @@ fn setup(e: &Env) -> (CredenceTreasuryClient<'_>, Address, Address) {
     let admin = Address::generate(e);
 
     let token_admin = Address::generate(e);
-    let token_id = e.register_stellar_asset_contract(token_admin.clone());
+    let token_id = e
+        .register_stellar_asset_contract_v2(token_admin.clone())
+        .address();
 
     e.mock_all_auths();
     client.initialize(&admin, &token_id);
@@ -572,7 +574,9 @@ fn setup_ready_proposal(amount: i128) -> (Env, CredenceTreasuryClient<'static>, 
     let admin = Address::generate(&e);
 
     let token_admin = Address::generate(&e);
-    let token_id = e.register_stellar_asset_contract(token_admin.clone());
+    let token_id = e
+        .register_stellar_asset_contract_v2(token_admin.clone())
+        .address();
     let stellar_client = soroban_sdk::token::StellarAssetClient::new(&e, &token_id);
 
     e.mock_all_auths();
@@ -893,7 +897,7 @@ fn test_propose_withdrawal_rejects_zero_amount() {
 #[should_panic(expected = "Error(Contract, #600)")]
 fn test_rescue_native_rejects_zero_amount() {
     let e = Env::default();
-    let (client, admin, token) = setup(&e);
+    let (client, admin, _token) = setup(&e);
     let to = Address::generate(&e);
 
     client.receive_fee(&admin, &1000, &FundSource::ProtocolFee);

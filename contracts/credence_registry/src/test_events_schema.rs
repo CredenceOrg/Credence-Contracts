@@ -187,24 +187,66 @@ fn identity_removed_event_schema() {
     assert_entry(&entry, &identity, &bond, true);
 }
 
-// ── admin_transferred ────────────────────────────────────────────────────
+// ── admin_proposed / admin_transferred / admin_proposal_cancelled ─────────
+
+#[test]
+fn admin_proposed_event_schema() {
+    let (e, contract_id, client, admin) = setup();
+    let new_admin = Address::generate(&e);
+
+    client.propose_admin(&new_admin);
+
+    // Topics: ("admin_proposed",)  Data: (current_admin: Address, new_admin: Address)
+    let (topics, data) = only_event(&e, &contract_id);
+    assert_eq!(topics.len(), 1, "admin_proposed must have 1 topic");
+    assert_eq!(topic_symbol(&e, &topics), Symbol::new(&e, "admin_proposed"));
+    let (from, to): (Address, Address) = decode(&e, data, "admin_proposed data");
+    assert_eq!(from, admin);
+    assert_eq!(to, new_admin);
+}
 
 #[test]
 fn admin_transferred_event_schema() {
-    let (e, contract_id, client, _admin) = setup();
+    let (e, contract_id, client, admin) = setup();
     let new_admin = Address::generate(&e);
 
-    client.transfer_admin(&new_admin);
+    client.propose_admin(&new_admin);
+    client.accept_admin();
 
-    // Topics: ("admin_transferred",)  Data: new_admin (Address)
+    // Topics: ("admin_transferred",)  Data: (old_admin: Address, new_admin: Address)
     let (topics, data) = only_event(&e, &contract_id);
     assert_eq!(topics.len(), 1, "admin_transferred must have 1 topic");
     assert_eq!(
         topic_symbol(&e, &topics),
         Symbol::new(&e, "admin_transferred")
     );
-    let payload: Address = decode(&e, data, "admin_transferred data");
-    assert_eq!(payload, new_admin);
+    let (from, to): (Address, Address) = decode(&e, data, "admin_transferred data");
+    assert_eq!(from, admin);
+    assert_eq!(to, new_admin);
+}
+
+#[test]
+fn admin_proposal_cancelled_event_schema() {
+    let (e, contract_id, client, admin) = setup();
+    let new_admin = Address::generate(&e);
+
+    client.propose_admin(&new_admin);
+    client.cancel_admin_proposal();
+
+    // Topics: ("admin_proposal_cancelled",)  Data: (current_admin: Address, cancelled: Address)
+    let (topics, data) = only_event(&e, &contract_id);
+    assert_eq!(
+        topics.len(),
+        1,
+        "admin_proposal_cancelled must have 1 topic"
+    );
+    assert_eq!(
+        topic_symbol(&e, &topics),
+        Symbol::new(&e, "admin_proposal_cancelled")
+    );
+    let (from, cancelled): (Address, Address) = decode(&e, data, "admin_proposal_cancelled data");
+    assert_eq!(from, admin);
+    assert_eq!(cancelled, new_admin);
 }
 
 // ── bond_code_hash_updated / bond_registered ─────────────────────────────

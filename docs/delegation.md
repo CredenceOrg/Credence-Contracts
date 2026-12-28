@@ -24,6 +24,12 @@ The `CredenceDelegation` contract stores delegations keyed by `(owner, delegate,
 | delegation_type  | DelegationType  | Kind of delegation               |
 | expires_at       | u64             | Ledger timestamp when delegation expires; must be in the allowed lifetime window |
 | revoked          | bool            | Whether the delegation was revoked |
+| revoked_at       | u64             | Ledger timestamp of revocation; `0` while not revoked |
+| scheme           | u32             | Signature scheme stored from the delegated payload (`0` = Ed25519) |
+
+Pre-v2 entries stored in the `LegacyDelegation` layout are lazily upgraded on
+read: `revoked_at = 0` and `scheme = 0` are filled in and the record is re-saved
+in the current layout.
 
 ## Contract Functions
 
@@ -35,9 +41,13 @@ Set the contract admin. Can only be called once.
 
 Create a delegation. Requires owner authorization. `expires_at` must be greater than the current ledger timestamp and no later than `now + MAX_DELEGATION_DURATION` (`365 days` by default). Emits a `delegation_created` event.
 
-### `execute_delegated_delegate(owner, delegate, delegation_type, expires_at, payload) -> Delegation`
+### `execute_delegated_delegate(owner, delegate, delegation_type, expires_at, payload, signature: Bytes) -> Delegation`
 
-Create a delegation through a relayed, domain-separated payload. The same expiry bounds as `delegate` apply before nonce consumption, so over-long or already-expired requests cannot create a delegation or burn the owner's nonce.
+Create a delegation through a relayed, domain-separated payload. Ed25519 uses
+Soroban authorization; Secp256r1 and MLDSA44 verify the separate `signature`
+argument with the registered verifier. The same expiry bounds as `delegate`
+apply before nonce consumption, so over-long or already-expired requests
+cannot create a delegation or burn the owner's nonce.
 
 ### `revoke_delegation(owner, delegate, delegation_type)`
 

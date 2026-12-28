@@ -19,7 +19,10 @@ use soroban_sdk::Env;
 /// - Use your checked arithmetic helpers (e.g. `checked_add_i128`).
 /// - Implement the interest calculation that fits your model (per-second rate,
 ///   index-based, or other accrual model).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template helper exercised only by template_compile"
+)]
 pub fn ensure_accrued(e: &Env) {
     let now: u64 = e.ledger().timestamp();
     // Replace DataKey::LastAccrualTimestamp with your contract's key.
@@ -46,13 +49,19 @@ pub fn ensure_accrued(e: &Env) {
 }
 
 /// Example checked addition helper (adapt to use `panic_with_error!` in production).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template helper exercised only by template_compile"
+)]
 pub fn checked_add_i128(a: i128, b: i128, _err_msg: &str) -> i128 {
     a.checked_add(b).expect(_err_msg)
 }
 
 /// Example checked multiplication helper.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "copy-paste template helper exercised only by template_compile"
+)]
 pub fn checked_mul_i128(a: i128, b: i128, _err_msg: &str) -> i128 {
     a.checked_mul(b).expect(_err_msg)
 }

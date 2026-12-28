@@ -75,6 +75,7 @@ fn future_nonce_beyond_window_rejected() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, far_future),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -102,6 +103,7 @@ fn future_nonce_at_window_boundary_rejected_by_equality() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, at_window),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -130,6 +132,7 @@ fn future_nonce_window_slides_with_stored_nonce() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, far_future),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -144,6 +147,7 @@ fn future_nonce_window_slides_with_stored_nonce() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, 100),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&identity), 101);
 }
@@ -163,6 +167,7 @@ fn same_nonce_duplicate_rejected_after_consumption() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, 0),
+        &soroban_sdk::Bytes::new(&e),
     );
 
     // Second submission with same nonce 0 must be rejected.
@@ -172,6 +177,7 @@ fn same_nonce_duplicate_rejected_after_consumption() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, 0),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -185,6 +191,7 @@ fn same_nonce_duplicate_rejected_after_consumption() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, 1),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&identity), 2);
 }
@@ -209,6 +216,7 @@ fn future_nonce_within_window_but_not_equal_fails_equality() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, 6),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -272,20 +280,21 @@ fn nonce_replay_span_one_rejects_only_nonce() {
                 &DelegationType::Attestation,
                 &(e.ledger().timestamp() + 86_400),
                 &make_payload(&e, &identity, &delegate, &client.address, 0),
+                &soroban_sdk::Bytes::new(&e)
             )
             .is_err(),
         "nonce 0 must be rejected after invalidating [0, 1)"
     );
 
     // Nonce 1 is the first valid nonce.
-    client
-        .execute_delegated_delegate(
-            &identity,
-            &delegate,
-            &DelegationType::Attestation,
-            &(e.ledger().timestamp() + 86_400),
-            &make_payload(&e, &identity, &delegate, &client.address, 1),
-        );
+    client.execute_delegated_delegate(
+        &identity,
+        &delegate,
+        &DelegationType::Attestation,
+        &(e.ledger().timestamp() + 86_400),
+        &make_payload(&e, &identity, &delegate, &client.address, 1),
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&identity), 2);
 }
 
@@ -309,6 +318,7 @@ fn nonce_replay_max_span_succeeds_and_rejects_all_prior_nonces() {
                     &DelegationType::Attestation,
                     &(e.ledger().timestamp() + 86_400),
                     &make_payload(&e, &identity, &delegate, &client.address, n),
+                    &soroban_sdk::Bytes::new(&e)
                 )
                 .is_err(),
             "nonce {n} must be rejected after full max-span invalidation"
@@ -344,6 +354,7 @@ fn nonce_replay_boundary_last_in_range_rejected() {
                 &DelegationType::Attestation,
                 &(e.ledger().timestamp() + 86_400),
                 &make_payload(&e, &identity, &delegate, &client.address, NEW_NONCE - 1),
+                &soroban_sdk::Bytes::new(&e)
             )
             .is_err(),
         "nonce {} (last in range) must be rejected",
@@ -367,6 +378,7 @@ fn nonce_replay_boundary_first_after_range_accepted() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_payload(&e, &identity, &delegate, &client.address, NEW_NONCE),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&identity), NEW_NONCE + 1);
 }
@@ -420,6 +432,7 @@ fn nonce_replay_10k_deterministic_sweep() {
             &DelegationType::Attestation,
             &(e.ledger().timestamp() + 86_400),
             &make_payload(&e, &identity, &delegate, &client.address, test_nonce),
+            &soroban_sdk::Bytes::new(&e),
         );
         if within_window {
             assert!(

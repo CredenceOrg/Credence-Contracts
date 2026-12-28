@@ -80,6 +80,7 @@ fn delegate_succeeds_with_right_contract_id() {
         &DelegationType::Attestation,
         &expiry,
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -110,6 +111,7 @@ fn delegate_returns_mismatch_for_wrong_contract_id() {
             &DelegationType::Attestation,
             &expiry,
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -143,6 +145,7 @@ fn delegate_returns_mismatch_for_unset_contract_id() {
             &DelegationType::Attestation,
             &expiry,
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -167,6 +170,7 @@ fn revoke_succeeds_with_right_contract_id() {
         &DelegationType::Attestation,
         &expiry,
         &create_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
 
     let revoke_payload = make_payload(
@@ -182,6 +186,7 @@ fn revoke_succeeds_with_right_contract_id() {
         &delegate,
         &DelegationType::Attestation,
         &revoke_payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 2);
 }
@@ -205,7 +210,13 @@ fn revoke_returns_mismatch_for_wrong_contract_id() {
     );
 
     let err = client
-        .try_execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload)
+        .try_execute_delegated_revoke(
+            &owner,
+            &delegate,
+            &DelegationType::Attestation,
+            &payload,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::ContractIdMismatch.into());
@@ -231,7 +242,13 @@ fn revoke_returns_mismatch_for_unset_contract_id() {
     );
 
     let err = client
-        .try_execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload)
+        .try_execute_delegated_revoke(
+            &owner,
+            &delegate,
+            &DelegationType::Attestation,
+            &payload,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::ContractIdMismatch.into());
@@ -267,7 +284,12 @@ fn revoke_attest_succeeds_with_right_contract_id() {
         &contract_id,
         1,
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &payload);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &payload,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&attester), 2);
 }
 
@@ -290,7 +312,12 @@ fn revoke_attest_returns_mismatch_for_wrong_contract_id() {
     );
 
     let err = client
-        .try_execute_delegated_revoke_attest(&attester, &subject, &payload)
+        .try_execute_delegated_revoke_attest(
+            &attester,
+            &subject,
+            &payload,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::ContractIdMismatch.into());
@@ -316,7 +343,12 @@ fn revoke_attest_returns_mismatch_for_unset_contract_id() {
     );
 
     let err = client
-        .try_execute_delegated_revoke_attest(&attester, &subject, &payload)
+        .try_execute_delegated_revoke_attest(
+            &attester,
+            &subject,
+            &payload,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::ContractIdMismatch.into());

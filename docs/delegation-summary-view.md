@@ -22,7 +22,7 @@ pub fn get_delegation_summary(
 | `time_to_expiry` | `u64` | The remaining lifetime of the delegation in seconds (`expires_at - now`). Returns 0 if expired. |
 | `delegation_type` | `DelegationType` | The type of delegation (`Attestation` or `Management`). |
 | `revoked_at` | `u64` | The ledger timestamp when the delegation was revoked; `0` while not revoked. Persisted on the `Delegation` record — see [Revocation timestamp semantics](#revocation-timestamp-semantics). |
-| `scheme` | `u8` | The signature scheme used to create the delegation (`0` = Ed25519). Persisted from the delegated-action payload; the direct `delegate()` path always stores `0`. |
+| `scheme` | `u32` | The signature scheme used to create the delegation (`0` = Ed25519). Persisted from the delegated-action payload; the direct `delegate()` path always stores `0`. |
 
 ## Grace window and authority semantics
 
@@ -71,13 +71,56 @@ timestamp without an extra read.
 
 `revoked_at` (and `scheme`) were added in the v2 `Delegation` layout. Entries
 persisted before the upgrade are read back through the legacy decoder, which fills
-`revoked_at = 0` and `scheme = 0`. Therefore:
+`revoked_at = 0` and `scheme = 0`, then re-saves the upgraded record in place. Therefore:
 
 - A pre-v2 entry that was **never revoked** reads `revoked_at = 0` — correct.
 - A pre-v2 entry that **was revoked** before the upgrade also reads `revoked_at = 0`.
   Consumers must treat `revoked == true && revoked_at == 0` as "revoked at an
   unknown (pre-upgrade) time", not as "not revoked". For never-revoked entries the
   pair is always `revoked == false && revoked_at == 0`.
+
+## Paginated owner view
+
+Owners cannot enumerate their delegations through the point lookup
+`get_delegation`, so the contract maintains a bounded, dense per-owner index
+under `DataKey::OwnerDelegationCount(owner)` and
+`DataKey::OwnerDelegationAt(owner, idx) -> (delegate, delegation_type)`.
+
+```rust
+pub fn get_delegation_count(e: Env, owner: Address) -> u32
+
+pub fn get_delegations_by_owner(
+    e: Env,
+    owner: Address,
+    start: u32,
+    limit: u32,
+) -> Vec<DelegationSummaryEntry>
+```
+
+Each `DelegationSummaryEntry` pairs the key identity (`delegate`,
+`delegation_type`) with the delegated record's current `DelegationSummary`
+(computed at the current ledger timestamp with the configured grace window, so
+revoked and expired entries remain visible with their `status`).
+
+Pagination semantics:
+
+- `start` is zero-based. `start >= get_delegation_count(owner)` panics with
+  `ContractError::CursorOutOfRange` (`#226`); an owner with no delegations has
+  count `0`, so any `start` is out of range.
+- `limit` is clamped to `MAX_DELEGATIONS_PAGE_LIMIT` (`50`). `limit == 0`
+  returns an empty vector.
+- Pages are stable within a transaction: the index only changes on creation and
+  `cleanup_expired`.
+
+Index maintenance:
+
+- `store_delegation` adds a slot only when `(delegate, delegation_type)` is not
+  already indexed, so re-delegating after revocation does not create duplicates.
+- `cleanup_expired` removes the slot with swap-and-pop, keeping the index dense.
+- Each owner is capped at `MAX_DELEGATIONS_PER_OWNER` (`256`); exceeding the cap
+  fails with `ContractError::StorageCapReached` (`#224`).
+- Index entries use the same expiry-relative TTL bump policy as delegation
+  records (`nonce::bump_owner_delegation_index_ttl`).
 
 ## Configuration
 

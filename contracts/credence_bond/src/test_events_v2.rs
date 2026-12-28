@@ -6,7 +6,7 @@ use crate::{test_helpers, CredenceBond, CredenceBondClient};
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
-    Address, Env, FromVal, Symbol,
+    Address, Env, FromVal, String, Symbol,
 };
 
 #[test]
@@ -34,7 +34,13 @@ fn test_v2_event_indexing_improvements() {
     token_client.approve(&identity, &contract_id, &100_000_i128, &99999_u32);
 
     // 3. Tell the CredenceBond contract which token to use
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     // --- Test bond_created_v2 event with improved indexing ---
     let initial_amount = 10_000_i128;
@@ -43,7 +49,7 @@ fn test_v2_event_indexing_improvements() {
     let notice_period = 0_u64;
     let bond_start = e.ledger().timestamp();
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &initial_amount,
         &duration,
@@ -240,31 +246,46 @@ fn test_event_indexing_query_efficiency() {
     token_admin_client.mint(&identity2, &100_000_i128);
     token_client.approve(&identity1, &contract_id, &100_000_i128, &99999_u32);
     token_client.approve(&identity2, &contract_id, &100_000_i128, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     // Create multiple bonds with different amounts to test amount-based queries
     let amounts = [1_000_i128, 5_000_i128, 10_000_i128, 25_000_i128];
     let mut timestamps = Vec::new();
+    let mut events = Vec::new();
 
     for (i, &amount) in amounts.iter().enumerate() {
-        let identity = if i % 2 == 0 { &identity1 } else { &identity2 };
+        let identity = if i == 0 {
+            identity1.clone()
+        } else {
+            let id = Address::generate(&e);
+            token_admin_client.mint(&id, &100_000_i128);
+            token_client.approve(&id, &contract_id, &100_000_i128, &99999_u32);
+            id
+        };
         timestamps.push(e.ledger().timestamp());
 
-        client.create_bond_with_rolling(
-            identity,
+        client.create_bond(
+            &identity,
             &amount,
             &credence_math::SECONDS_PER_DAY,
             &false,
             &0_u64,
         );
+        for ev in e.events().all().iter() {
+            events.push(ev);
+        }
 
         // Advance time for uniqueness
         let mut ledger_info = e.ledger().get();
         ledger_info.timestamp += 1000;
         e.ledger().set(ledger_info);
     }
-
-    let events = e.events().all();
 
     // Test efficient amount-based filtering using v2 indexed fields
     let large_bond_events: Vec<_> = events
@@ -311,8 +332,8 @@ fn test_event_indexing_query_efficiency() {
 
     assert_eq!(
         identity1_events.len(),
-        2,
-        "Should find 2 bonds for identity1"
+        1,
+        "Should find 1 bond for identity1"
     );
 }
 
@@ -336,10 +357,16 @@ fn test_event_schema_compatibility() {
 
     token_admin_client.mint(&identity, &100_000_i128);
     token_client.approve(&identity, &contract_id, &100_000_i128, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     // Test that both old and new events are emitted for backward compatibility
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -400,10 +427,16 @@ fn test_tier_changed_v2_event_on_create_bond() {
     let bond_amount = crate::tiered_bond::TIER_BRONZE_MAX + 1;
     token_admin_client.mint(&identity, &bond_amount);
     token_client.approve(&identity, &contract_id, &bond_amount, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     let ts_before = e.ledger().timestamp();
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &bond_amount,
         &credence_math::SECONDS_PER_DAY,
@@ -491,9 +524,15 @@ fn test_bond_slashed_v2_pays_out_legacy_v1_and_indexed_v2() {
 
     token_admin_client.mint(&identity, &100_000_i128);
     token_client.approve(&identity, &contract_id, &100_000_i128, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -506,8 +545,12 @@ fn test_bond_slashed_v2_pays_out_legacy_v1_and_indexed_v2() {
     client.set_slash_treasury(&admin, &slash_treasury);
 
     let slash_amount = 4_000_i128;
+    e.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+        l.timestamp += 1;
+    });
     let ts_before = e.ledger().timestamp();
-    client.slash(&admin, &slash_amount);
+    client.slash(&admin, &identity, &slash_amount);
 
     let events = e.events().all();
 
@@ -556,6 +599,7 @@ fn test_bond_slashed_v2_pays_out_legacy_v1_and_indexed_v2() {
 fn test_bond_withdrawn_v2_flags_early_withdrawal_and_penalty() {
     let e = Env::default();
     e.mock_all_auths();
+    e.ledger().with_mut(|l| l.timestamp = 1_000);
     let contract_id = e.register(CredenceBond, ());
     let client = CredenceBondClient::new(&e, &contract_id);
 
@@ -569,12 +613,18 @@ fn test_bond_withdrawn_v2_flags_early_withdrawal_and_penalty() {
 
     token_admin_client.mint(&identity, &100_000_i128);
     token_client.approve(&identity, &contract_id, &100_000_i128, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     let treasury = Address::generate(&e);
     client.set_early_exit_config(&admin, &treasury, &500); // 5%
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &1_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -633,6 +683,7 @@ fn test_bond_withdrawn_v2_flags_early_withdrawal_and_penalty() {
 fn test_bond_liquidated_v2_payload_after_full_slash() {
     let e = Env::default();
     e.mock_all_auths();
+    e.ledger().with_mut(|l| l.timestamp = 1_000);
     let contract_id = e.register(CredenceBond, ());
     let client = CredenceBondClient::new(&e, &contract_id);
 
@@ -646,17 +697,27 @@ fn test_bond_liquidated_v2_payload_after_full_slash() {
 
     token_admin_client.mint(&identity, &100_000_i128);
     token_client.approve(&identity, &contract_id, &100_000_i128, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     let liquidation_treasury = Address::generate(&e);
     client.set_liquidation_treasury(&admin, &liquidation_treasury);
     let slash_treasury = Address::generate(&e);
     client.set_slash_treasury(&admin, &slash_treasury);
 
-    client.create_bond_with_rolling(&identity, &1_000_i128, &86_400_u64, &false, &0_u64);
-    client.slash(&admin, &1_000_i128); // fully slash
+    client.create_bond(&identity, &1_000_i128, &86_400_u64, &false, &0_u64);
+    e.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+        l.timestamp += 1;
+    });
+    client.slash(&admin, &identity, &1_000_i128); // fully slash
     let ts_before = e.ledger().timestamp();
-    client.liquidate(&admin);
+    client.liquidate(&admin, &identity);
 
     let events = e.events().all();
     let matched: Vec<_> = events
@@ -687,6 +748,7 @@ fn test_bond_liquidated_v2_payload_after_full_slash() {
 fn test_param_updated_v2_emits_keyed_topics_for_governance_setters() {
     let e = Env::default();
     e.mock_all_auths();
+    e.ledger().with_mut(|l| l.timestamp = 1_000);
     let contract_id = e.register(CredenceBond, ());
     let client = CredenceBondClient::new(&e, &contract_id);
 
@@ -697,7 +759,13 @@ fn test_param_updated_v2_emits_keyed_topics_for_governance_setters() {
     let token_admin_client = StellarAssetClient::new(&e, &token_addr);
     let token_admin_addr = Address::generate(&e);
     token_admin_client.mint(&token_admin_addr, &1_i128);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
 
     client.set_protocol_fee_bps(&admin, &75_u32);
     let events = e.events().all();
@@ -731,6 +799,7 @@ fn test_param_updated_v2_emits_keyed_topics_for_governance_setters() {
 fn test_attestation_added_emits_subject_in_topic_and_id_in_data() {
     let e = Env::default();
     e.mock_all_auths();
+    e.ledger().with_mut(|l| l.timestamp = 1_000);
     let contract_id = e.register(CredenceBond, ());
     let client = CredenceBondClient::new(&e, &contract_id);
 
@@ -745,11 +814,25 @@ fn test_attestation_added_emits_subject_in_topic_and_id_in_data() {
     let subject = Address::generate(&e);
     token_admin_client.mint(&attester, &1_i128);
     token_client.approve(&attester, &contract_id, &1_i128, &99999_u32);
+    let mut accepted = soroban_sdk::Vec::new(&e);
+    accepted.push_back(token_addr.clone());
+    client.set_accepted_tokens(&admin, &accepted);
     client.set_token(&admin, &token_addr);
+    e.as_contract(&contract_id, || {
+        crate::parameters::set_min_bond_amount(&e, &admin, 1);
+    });
     client.register_attester(&attester);
 
     let payload = String::from_str(&e, "kyc:verified");
-    let att = client.add_attestation(&attester, &subject, &payload, &0_u64);
+    let deadline = e.ledger().timestamp() + 1_000;
+    let att = client.add_attestation(
+        &attester,
+        &subject,
+        &payload,
+        &contract_id,
+        &deadline,
+        &0_u64,
+    );
 
     let events = e.events().all();
     let matched: Vec<_> = events

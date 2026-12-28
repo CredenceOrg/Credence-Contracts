@@ -145,6 +145,7 @@ members = ['contracts/*', 'crates/*'] # all declared directories
 exclude = ['contracts/bounty-escrow']
 """)
         self.write("scripts/ci-gated-packages.txt", "credence_arbitration\nmath\ntestutils\n")
+        self.write("scripts/wasm-size-budget.toml", "default_kb = 64\n[contracts]\ncredence_arbitration = 64\n")
         self.check_both(("credence_arbitration", "math", "testutils"))
         self.write("scripts/ci-gated-packages.txt", "bounty-escrow\n")
         self.check_both(error="unknown workspace package bounty-escrow")
@@ -157,6 +158,7 @@ exclude = ['contracts/bounty-escrow']
     def test_root_package_in_nonvirtual_workspace(self):
         self.write("Cargo.toml", "[package]\nname = 'root_helper'\n[workspace]\nmembers = []\n")
         self.write("scripts/ci-gated-packages.txt", "root_helper\n")
+        self.write("scripts/wasm-size-budget.toml", "default_kb = 64\n[contracts]\n")
         self.check_both(("root_helper",))
 
     def test_missing_member_or_manifest_fails(self):
@@ -223,6 +225,12 @@ exclude = ['contracts/bounty-escrow']
     def test_duplicate_budget_assignment_is_rejected(self):
         self.write("scripts/wasm-size-budget.toml", "[contracts]\ncredence_arbitration = 64\ncredence_arbitration = 32\n")
         self.check_both(error="overwrite|duplicate")
+
+    def test_unknown_budget_key_is_rejected(self):
+        self.write("scripts/wasm-size-budget.toml", "[contracts]\ncredence_arbitration = 64\nbounty_escrow = 32\nbounty-escrow = 32\n")
+        self.check_both(error=r"scripts/wasm-size-budget\.toml: unknown wasm artifact bounty-escrow; use bounty_escrow")
+        self.write("scripts/wasm-size-budget.toml", "[contracts]\ncredence_arbitration = 64\nbounty_escrow = 32\nno_such_contract = 32\n")
+        self.check_both(error=r"scripts/wasm-size-budget\.toml: unknown wasm artifact no_such_contract")
 
     def test_comments_inside_quoted_strings_are_not_stripped(self):
         self.package("contracts/math", "math#not-comment")

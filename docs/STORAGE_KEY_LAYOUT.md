@@ -85,18 +85,25 @@ Single enum `DataKey` (`contracts/arbitration/src/lib.rs`), used across instance
 | `Arbitrator(Address)` | Voting weight for a registered arbitrator |
 | `Dispute(u64)` | Dispute record by id |
 | `DisputeCounter` | Next dispute id |
-| `DisputeVotes(u64)` | Per-outcome weight tally for a dispute |
-| `VoterCasted(u64, Address)` | Has-voted flag per (dispute, voter) |
-| `VoterCounter(u64)` | Distinct-voter count per dispute (quorum check) |
+| `DisputeVotes(u64)` | Per-outcome weight tally for a dispute (persistent) |
+| `VoterCasted(u64, Address)` | Has-voted flag per (dispute, voter) (persistent) |
+| `VoterCounter(u64)` | Distinct-voter count per dispute (quorum check; persistent) |
 | `ArbitratorRegistry` | `Vec<Address>` of all registered arbitrators |
 | `MinTotalWeight` / `MinVoters` | Quorum configuration |
-| `ActiveDispute(Address)` | Tracks a creator's in-flight dispute (one-at-a-time guard) |
+| `ActiveDispute(Address)` | Tracks a creator's in-flight dispute (one-at-a-time guard; persistent) |
+| `DisputeVoters(u64)` | Voters who cast a vote on a dispute, used to clear per-voter flags (persistent) |
+| `RoundOneVoter(u64, Address)` | Round-one voter exclusion marker for appeal rounds (persistent) |
 | `CreatorDispute(Address, u32)` | Persistent dispute ID at a creator's history index |
 | `CreatorDisputeCount(Address)` | Persistent number of indexed disputes for a creator |
 
 Instance TTL: same `31_536_000` / half-life pattern as `admin`. Creator dispute
 index slots and counts are persistent with a `3_110_400`-ledger target TTL,
-extended at half-life when written or read.
+extended at half-life when written or read. Vote-scoped entries — creator
+dispute index slots, tallies (`DisputeVotes`), voter counters and lists,
+per-voter `VoterCasted` / `RoundOneVoter` flags, `ActiveDispute` guards, and
+the per-dispute weight snapshots — are persistent with the same TTL window,
+extended at half-life on every read and write; reads fall back to legacy
+instance-stored copies so pre-migration disputes keep resolving.
 
 ### credence_bond
 
@@ -326,8 +333,10 @@ TTL: standard `31_536_000` / half-life pattern.
 
 ### fixed_duration_bond
 
-Single enum `DataKey` (`contracts/fixed_duration_bond/src/lib.rs`, private to
-the crate), all **instance** storage.
+Single public enum `DataKey` plus a private `LegacyDataKey`
+(`contracts/fixed_duration_bond/src/lib.rs`). Configuration lives in
+**instance** storage; bond records and owner indexes live in **persistent**
+storage.
 
 | Variant | Used for |
 |---|---|
@@ -337,9 +346,21 @@ the crate), all **instance** storage.
 | `FeeConfig` | Optional creation-fee config (treasury + bps) |
 | `PenaltyConfig` | Optional early-exit penalty config (treasury + bps) |
 | `AccumulatedFees` | Accrued creation fees pending collection |
+| `Paused` | Emergency pause flag (absent = not paused) |
+| Variant | Tier | Used for |
+|---|---|---|
+| `Admin` | instance | Admin address |
+| `Token` | instance | Deposit/payout token |
+| `Bond(Address, u64)` | persistent | Per-owner bond record keyed by `(owner, bond_id)` |
+| `NextBondId(Address)` | persistent | Next bond id to allocate for an owner |
+| `OwnerBonds(Address)` | persistent | Ordered list of active bond ids for an owner |
+| `FeeConfig` | instance | Optional creation-fee config (treasury + bps) |
+| `PenaltyConfig` | instance | Optional early-exit penalty config (treasury + bps) |
+| `AccumulatedFees` | instance | Accrued creation fees pending collection |
+| `LegacyDataKey::Bond(Address)` | persistent | Pre-migration single-bond key, read and moved to `Bond(owner, 0)` |
 
-TTL: no `extend_ttl` calls in this crate; instance entries rely on Soroban's
-default TTL behavior rather than an explicit bump policy.
+TTL: persistent bond/index entries and instance storage are extended on access
+using the standard half-life threshold and maximum extend-to TTL.
 
 ### templates
 
@@ -370,9 +391,12 @@ Single enum `DataKey` (`contracts/timelock/src/lib.rs`). Operations live in
 
 TTL: instance uses the standard `31_536_000` / half-life pattern via
 `bump_instance_ttl()`; persistent operation and call entries use
-`PERSISTENT_TTL_THRESHOLD = 518_400` and `PERSISTENT_TTL_EXTEND_TO = 3_110_400`
-(both below the network maximum entry TTL) via `bump_persistent_ttl()`, on every
-write and read.
+`PERSISTENT_TTL_THRESHOLD = 518_400` via `bump_persistent_ttl()`, on every
+write and read. The extend-to value is `PERSISTENT_TTL_EXTEND_TO = 3_110_400`,
+or the ledgers needed to reach the record's `expires_at` when that is larger,
+clamped to `MAX_PERSISTENT_TTL = 6_311_520` (the network maximum entry TTL).
+So a queued record outlives its own execution window `[eta, expires_at]`
+regardless of the delay and grace period it was queued with.
 Separately, `min_delay_seconds() = 86_400` and `GRACE_PERIOD = 86_400` are
 business-logic timers (minimum queue delay, post-ETA execution window) —
 not ledger-entry TTLs — and shouldn't be confused with the storage bump

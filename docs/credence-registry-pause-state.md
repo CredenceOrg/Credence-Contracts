@@ -41,8 +41,12 @@ Unknown proposal action symbols are rejected. Existing tests cover this by repla
 Registry write paths call `pausable::require_not_paused(&e)` before continuing. In the current registry, that protects write entrypoints such as:
 
 - `register`
-- `self_register_bond`
+- `register_trustless`
 - `deactivate`
+- `reactivate`
+- `remove`
+- `transfer_admin`
+- `set_bond_code_hash`
 
 Read-only entrypoints remain available while paused so dashboards and operators can inspect state during an incident. `get_pause_state()` returns the current pause bit, signer count, and threshold without exposing internal proposal identifiers.
 

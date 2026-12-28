@@ -36,7 +36,6 @@ pub const MIN_SUPPORTED_DECIMALS: u32 = 0;
 
 /// Rounding mode for denormalization.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg(test)]
 pub enum Rounding {
     /// Truncate the fractional remainder toward zero (default).
     Down,

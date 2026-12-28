@@ -21,31 +21,31 @@ use crate::{CredenceBond, CredenceBondClient};
 use soroban_sdk::token::TokenClient;
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
-    Address, Env, FromVal, String, Symbol, TryFromVal,
+    Address, Env, FromVal, String, Symbol, TryFromVal, Val, Vec as SorobanVec,
 };
+
+type TestEvent = (Address, SorobanVec<Val>, Val);
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
-fn setup<'a>(e: &'a Env) -> (CredenceBondClient<'a>, Address, Address) {
+fn setup<'a>(e: &'a Env) -> (CredenceBondClient<'a>, Address, Address, Address) {
     e.mock_all_auths();
-    let (client, admin, identity, _token_id, _bond_contract_id) = test_helpers::setup_with_token(e);
-    (client, admin, identity)
+    let (client, admin, identity, _token_id, bond_contract_id) = test_helpers::setup_with_token(e);
+    e.as_contract(&bond_contract_id, || {
+        crate::parameters::set_min_bond_amount(e, &admin, 1);
+    });
+    (client, admin, identity, bond_contract_id)
 }
 
-fn event_name(e: &Env, ev: &soroban_sdk::ContractEvent) -> Symbol {
+fn event_name(e: &Env, ev: &TestEvent) -> Symbol {
     Symbol::from_val(e, &ev.1.get(0).unwrap())
 }
 
-fn find_events<F>(
-    e: &Env,
-    name: Symbol,
-    contract: &Address,
-    predicate: F,
-) -> Vec<soroban_sdk::ContractEvent>
+fn find_events<F>(e: &Env, name: Symbol, contract: &Address, predicate: F) -> Vec<TestEvent>
 where
-    F: Fn(&soroban_sdk::ContractEvent) -> bool,
+    F: Fn(&TestEvent) -> bool,
 {
     e.events()
         .all()
@@ -54,16 +54,11 @@ where
         .collect()
 }
 
-fn find_event<F>(
-    e: &Env,
-    name: Symbol,
-    contract: &Address,
-    predicate: F,
-) -> soroban_sdk::ContractEvent
+fn find_event<F>(e: &Env, name: Symbol, contract: &Address, predicate: F) -> TestEvent
 where
-    F: Fn(&soroban_sdk::ContractEvent) -> bool,
+    F: Fn(&TestEvent) -> bool,
 {
-    find_events(e, name, contract, predicate)
+    find_events(e, name.clone(), contract, predicate)
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("event {:?} not found", name))
@@ -76,14 +71,13 @@ where
 #[test]
 fn bond_created_v1_carries_identity_in_topic_and_amount_in_data() {
     let e = Env::default();
-    let (client, _admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, _admin, identity, contract_addr) = setup(&e);
 
     let amount = 10_000_i128;
     let duration = credence_math::SECONDS_PER_DAY;
     let is_rolling = false;
 
-    client.create_bond_with_rolling(&identity, &amount, &duration, &is_rolling, &0_u64);
+    client.create_bond(&identity, &amount, &duration, &is_rolling, &0_u64);
 
     let v1 = find_event(&e, Symbol::new(&e, "bond_created"), &contract_addr, |_| {
         true
@@ -91,7 +85,7 @@ fn bond_created_v1_carries_identity_in_topic_and_amount_in_data() {
 
     // Legacy topics: (Symbol, identity) — length 2
     assert_eq!(v1.1.len(), 2, "v1 topics must be name + identity");
-    let topic_ident = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let topic_ident = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(topic_ident, identity);
 
     // Legacy data: (i128 amount, u64 duration, bool is_rolling)
@@ -104,10 +98,9 @@ fn bond_created_v1_carries_identity_in_topic_and_amount_in_data() {
 #[test]
 fn bond_increased_v1_carries_top_up_amounts_in_data() {
     let e = Env::default();
-    let (client, _admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, _admin, identity, contract_addr) = setup(&e);
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -124,7 +117,7 @@ fn bond_increased_v1_carries_top_up_amounts_in_data() {
     );
 
     assert_eq!(v1.1.len(), 2, "v1 topics must be name + identity");
-    let topic_ident = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let topic_ident = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(topic_ident, identity);
 
     let (added, total) = <(i128, i128)>::from_val(&e, &v1.2);
@@ -135,10 +128,9 @@ fn bond_increased_v1_carries_top_up_amounts_in_data() {
 #[test]
 fn bond_withdrawn_v1_carries_amount_and_remaining_in_data() {
     let e = Env::default();
-    let (client, _admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, _admin, identity, contract_addr) = setup(&e);
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -161,7 +153,7 @@ fn bond_withdrawn_v1_carries_amount_and_remaining_in_data() {
     );
 
     assert_eq!(v1.1.len(), 2, "v1 topics must be name + identity");
-    let topic_ident = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let topic_ident = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(topic_ident, identity);
 
     let (amount, remaining) = <(i128, i128)>::from_val(&e, &v1.2);
@@ -176,10 +168,9 @@ fn bond_slashed_v1_is_emitted_with_identity_in_data() {
     // distinct from the deprecated `events::emit_bond_slashed` (symbol,
     // identity) → (i128, i128) shape. Both shapes are exercised here.
     let e = Env::default();
-    let (client, admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, identity, contract_addr) = setup(&e);
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -189,7 +180,11 @@ fn bond_slashed_v1_is_emitted_with_identity_in_data() {
     let slash_treasury = Address::generate(&e);
     client.set_slash_treasury(&admin, &slash_treasury);
 
-    client.slash(&admin, &4_000_i128);
+    e.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+        l.timestamp += 1;
+    });
+    client.slash(&admin, &identity, &4_000_i128);
 
     let slash_events = find_events(&e, Symbol::new(&e, "bond_slashed"), &contract_addr, |_| {
         true
@@ -225,13 +220,12 @@ fn bond_slashed_v1_is_emitted_with_identity_in_data() {
 #[test]
 fn tier_changed_v1_emits_identity_in_data_when_threshold_crossed() {
     let e = Env::default();
-    let (client, _admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, _admin, identity, contract_addr) = setup(&e);
 
     // Default tier thresholds: 1e21 bronze_max, 5e21 silver_max, ...
     // creating with bronze+1 forces a Bronze→Silver transition.
     let amount_above_bronze = crate::tiered_bond::TIER_BRONZE_MAX + 1_i128;
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &amount_above_bronze,
         &credence_math::SECONDS_PER_DAY,
@@ -263,12 +257,11 @@ fn tier_changed_v1_emits_identity_in_data_when_threshold_crossed() {
 #[test]
 fn tier_changed_v1_is_NOT_emitted_when_tier_unchanged() {
     let e = Env::default();
-    let (client, _admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, _admin, identity, contract_addr) = setup(&e);
 
     // Choose an amount clearly inside the Bronze tier.
     let amount = 100_i128;
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &amount,
         &credence_math::SECONDS_PER_DAY,
@@ -292,8 +285,7 @@ fn tier_changed_v1_is_NOT_emitted_when_tier_unchanged() {
 #[test]
 fn attester_registered_v1_emits_admin_target_in_data() {
     let e = Env::default();
-    let (_client, admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (_client, admin, _identity, contract_addr) = setup(&e);
 
     let attester = Address::generate(&e);
     _client.register_attester(&attester);
@@ -306,7 +298,7 @@ fn attester_registered_v1_emits_admin_target_in_data() {
     );
 
     assert_eq!(v1.1.len(), 1, "attester_registered v1 topic is symbol only");
-    let data_address = Address::from_val(&e, &v1.2).unwrap();
+    let data_address = Address::from_val(&e, &v1.2);
     assert_eq!(data_address, attester);
 
     // sanity — confirms admin is the registered caller
@@ -316,8 +308,7 @@ fn attester_registered_v1_emits_admin_target_in_data() {
 #[test]
 fn attester_unregistered_v1_emits_target_in_data() {
     let e = Env::default();
-    let (client, admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, _identity, contract_addr) = setup(&e);
 
     let attester = Address::generate(&e);
     client.register_attester(&attester);
@@ -335,7 +326,7 @@ fn attester_unregistered_v1_emits_target_in_data() {
         1,
         "attester_unregistered v1 topic is symbol only"
     );
-    let data_address = Address::from_val(&e, &v1.2).unwrap();
+    let data_address = Address::from_val(&e, &v1.2);
     assert_eq!(data_address, attester);
 
     // We have one admin/identity fixture; verify we never accidentally hit
@@ -350,15 +341,22 @@ fn attester_unregistered_v1_emits_target_in_data() {
 #[test]
 fn attestation_added_v1_carries_id_attester_and_data_in_payload() {
     let e = Env::default();
-    let (client, admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, _identity, contract_addr) = setup(&e);
 
     let attester = Address::generate(&e);
     let subject = Address::generate(&e);
     let payload = soroban_sdk::String::from_str(&e, "kyc:verified");
 
     client.register_attester(&attester);
-    let att = client.add_attestation(&attester, &subject, &payload, &0_u64);
+    let deadline = e.ledger().timestamp() + 1_000;
+    let att = client.add_attestation(
+        &attester,
+        &subject,
+        &payload,
+        &contract_addr,
+        &deadline,
+        &0_u64,
+    );
 
     let v1 = find_event(
         &e,
@@ -369,7 +367,7 @@ fn attestation_added_v1_carries_id_attester_and_data_in_payload() {
 
     // Topics: (Symbol, subject)
     assert_eq!(v1.1.len(), 2);
-    let topic_subject = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let topic_subject = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(topic_subject, subject);
 
     // Data: (attestation_id: u64, attester: Address, attestation_data: String)
@@ -385,8 +383,7 @@ fn attestation_added_v1_carries_id_attester_and_data_in_payload() {
 #[test]
 fn attestation_revoked_v1_emits_id_and_attester() {
     let e = Env::default();
-    let (client, _admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, _admin, _identity, contract_addr) = setup(&e);
 
     let attester = Address::generate(&e);
     let subject = Address::generate(&e);
@@ -396,8 +393,16 @@ fn attestation_revoked_v1_emits_id_and_attester() {
     // First call uses nonce `0` so the next pending nonce for this attester
     // becomes `1` — pass the literal instead of `att.timestamp + 1`, which
     // would jump to a far future nonce and fail `nonce::consume_nonce`.
-    let att = client.add_attestation(&attester, &subject, &payload, &0_u64);
-    client.revoke_attestation(&attester, &att.id, &1_u64);
+    let deadline = e.ledger().timestamp() + 1_000;
+    let att = client.add_attestation(
+        &attester,
+        &subject,
+        &payload,
+        &contract_addr,
+        &deadline,
+        &0_u64,
+    );
+    client.revoke_attestation(&attester, &att.id, &contract_addr, &deadline, &1_u64);
 
     let v1 = find_event(
         &e,
@@ -408,7 +413,7 @@ fn attestation_revoked_v1_emits_id_and_attester() {
 
     // Topics: (Symbol, subject)
     assert_eq!(v1.1.len(), 2);
-    let topic_subject = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let topic_subject = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(topic_subject, subject);
 
     // Data: (attestation_id: u64, attester: Address)
@@ -425,8 +430,7 @@ fn attestation_revoked_v1_emits_id_and_attester() {
 #[test]
 fn param_updated_v1_emits_key_category_admin_old_and_new() {
     let e = Env::default();
-    let (client, admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, _identity, contract_addr) = setup(&e);
 
     // Drive a governance parameter update; protocol fee has narrow bounds.
     let new_bps = 75_u32;
@@ -442,9 +446,9 @@ fn param_updated_v1_emits_key_category_admin_old_and_new() {
         4,
         "param_updated v1 has name + key + category + admin"
     );
-    let key = Symbol::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
-    let category = Symbol::from_val(&e, &v1.1.get(2).unwrap()).unwrap();
-    let topic_admin = Address::from_val(&e, &v1.1.get(3).unwrap()).unwrap();
+    let key = Symbol::from_val(&e, &v1.1.get(1).unwrap());
+    let category = Symbol::from_val(&e, &v1.1.get(2).unwrap());
+    let topic_admin = Address::from_val(&e, &v1.1.get(3).unwrap());
 
     assert_eq!(key, Symbol::new(&e, "fee_prot"));
     assert_eq!(category, Symbol::new(&e, "fee"));
@@ -463,8 +467,7 @@ fn param_updated_v1_emits_key_category_admin_old_and_new() {
 #[test]
 fn early_exit_config_set_v1_emits_treasury_and_penalty_bps() {
     let e = Env::default();
-    let (client, admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, _identity, contract_addr) = setup(&e);
 
     let treasury = Address::generate(&e);
     let penalty_bps = 500_u32;
@@ -489,13 +492,12 @@ fn early_exit_config_set_v1_emits_treasury_and_penalty_bps() {
 fn early_exit_penalty_v1_carries_full_payload() {
     let e = Env::default();
     e.ledger().with_mut(|li| li.timestamp = 1_000);
-    let (client, admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, identity, contract_addr) = setup(&e);
 
     let treasury = Address::generate(&e);
     client.set_early_exit_config(&admin, &treasury, &500); // 5%
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &1_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -534,8 +536,7 @@ fn early_exit_penalty_v1_carries_full_payload() {
 #[test]
 fn admin_transferred_v1_emits_old_and_new_admin() {
     let e = Env::default();
-    let (client, admin, _identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, _identity, contract_addr) = setup(&e);
 
     let pending = Address::generate(&e);
     client.transfer_admin(&admin, &pending);
@@ -562,10 +563,9 @@ fn admin_transferred_v1_emits_old_and_new_admin() {
 #[test]
 fn claim_added_v1_carries_type_amount_and_source() {
     let e = Env::default();
-    let (client, admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, identity, contract_addr) = setup(&e);
 
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &10_000_i128,
         &credence_math::SECONDS_PER_DAY,
@@ -578,13 +578,17 @@ fn claim_added_v1_carries_type_amount_and_source() {
     // panics with `TreasuryNotConfigured`.
     let slash_treasury = Address::generate(&e);
     client.set_slash_treasury(&admin, &slash_treasury);
-    client.slash(&admin, &1_000_i128);
+    e.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+        l.timestamp += 1;
+    });
+    client.slash(&admin, &identity, &1_000_i128);
 
     let v1 = find_event(&e, Symbol::new(&e, "claim_added"), &contract_addr, |_| true);
 
     // topics: (Symbol("claim_added"), recipient: Address)
     assert_eq!(v1.1.len(), 2);
-    let recipient = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let recipient = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(
         recipient, admin,
         "slash reward is paid to the slasher (admin)"
@@ -609,8 +613,7 @@ fn claim_added_v1_carries_type_amount_and_source() {
 #[test]
 fn bond_liquidated_v1_carries_residual_reason_timestamp_and_admin() {
     let e = Env::default();
-    let (client, admin, identity) = setup(&e);
-    let contract_addr = e.current_contract_address();
+    let (client, admin, identity, contract_addr) = setup(&e);
 
     let liquidation_treasury = Address::generate(&e);
     client.set_liquidation_treasury(&admin, &liquidation_treasury);
@@ -620,9 +623,13 @@ fn bond_liquidated_v1_carries_residual_reason_timestamp_and_admin() {
     let slash_treasury = Address::generate(&e);
     client.set_slash_treasury(&admin, &slash_treasury);
 
-    client.create_bond_with_rolling(&identity, &1_000_i128, &86_400_u64, &false, &0_u64);
-    client.slash(&admin, &1_000_i128); // fully slash
-    client.liquidate(&admin);
+    client.create_bond(&identity, &1_000_i128, &86_400_u64, &false, &0_u64);
+    e.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+        l.timestamp += 1;
+    });
+    client.slash(&admin, &identity, &1_000_i128); // fully slash
+    client.liquidate(&admin, &identity);
 
     let v1 = find_event(
         &e,
@@ -633,7 +640,7 @@ fn bond_liquidated_v1_carries_residual_reason_timestamp_and_admin() {
 
     // topics: (Symbol, identity)
     assert_eq!(v1.1.len(), 2);
-    let topic_identity = Address::from_val(&e, &v1.1.get(1).unwrap()).unwrap();
+    let topic_identity = Address::from_val(&e, &v1.1.get(1).unwrap());
     assert_eq!(topic_identity, identity);
 
     // data: (residual, reason, timestamp, admin)

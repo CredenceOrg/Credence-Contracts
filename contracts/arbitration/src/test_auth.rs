@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Authentication boundary tests for CredenceArbitration.
 //!
 //! Verifies that every non-view #[contractimpl] function requires an
@@ -21,7 +19,7 @@
 use super::*;
 use interfaces::governable::GovernableClient;
 use soroban_sdk::testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke};
-use soroban_sdk::{Address, Env, IntoVal, String};
+use soroban_sdk::{Address, Env, IntoVal, InvokeError, String};
 use status::ArbitrationError;
 
 // ---------------------------------------------------------------------------
@@ -833,7 +831,7 @@ fn no_quorum_is_terminal() {
             .try_cancel_dispute(&s.creator, &id, &None)
             .unwrap_err()
             .unwrap(),
-        ArbitrationError::CancelNotAllowed
+        ArbitrationError::InvalidTransition
     );
 }
 

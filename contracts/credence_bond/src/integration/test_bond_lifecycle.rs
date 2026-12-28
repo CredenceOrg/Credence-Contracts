@@ -27,7 +27,7 @@ fn test_lifecycle_create_then_withdraw() {
     let (client, _admin, identity) = setup(&e);
     let amount = 1000_i128;
     let duration = credence_math::SECONDS_PER_DAY;
-    client.create_bond_with_rolling(&identity, &amount, &duration, &false, &0_u64);
+    client.create_bond(&identity, &amount, &duration, &false, &0_u64);
     let state = client.get_identity_state(&identity);
     assert_eq!(state.bonded_amount, amount);
     assert_eq!(state.slashed_amount, 0);
@@ -47,7 +47,7 @@ fn test_lifecycle_create_topup_withdraw() {
     let e = Env::default();
     let (client, _admin, identity) = setup(&e);
     let duration = credence_math::SECONDS_PER_DAY;
-    client.create_bond_with_rolling(&identity, &1000_i128, &duration, &false, &0_u64);
+    client.create_bond(&identity, &1000_i128, &duration, &false, &0_u64);
     let after_topup = client.top_up(&identity, &1000_i128);
     assert_eq!(after_topup.bonded_amount, 2000);
 
@@ -64,9 +64,9 @@ fn test_lifecycle_slash_then_withdraw_remaining() {
     let e = Env::default();
     let (client, admin, identity) = setup(&e);
     let duration = credence_math::SECONDS_PER_DAY;
-    client.create_bond_with_rolling(&identity, &1000_i128, &duration, &false, &0_u64);
+    client.create_bond(&identity, &1000_i128, &duration, &false, &0_u64);
     test_helpers::advance_ledger_sequence(&e);
-    let after_slash = client.slash(&admin, &400_i128);
+    let after_slash = client.slash(&admin, &identity, &400_i128);
     assert_eq!(after_slash.slashed_amount, 400);
     assert_eq!(after_slash.bonded_amount, 1000);
 
@@ -84,9 +84,9 @@ fn test_lifecycle_create_topup_slash_withdraw() {
     let e = Env::default();
     let (client, admin, identity) = setup(&e);
     let duration = credence_math::SECONDS_PER_DAY;
-    client.create_bond_with_rolling(&identity, &1000_i128, &duration, &false, &0_u64);
+    client.create_bond(&identity, &1000_i128, &duration, &false, &0_u64);
     client.top_up(&identity, &1000_i128);
-    client.slash(&admin, &300_i128);
+    client.slash(&admin, &identity, &300_i128);
     let state = client.get_identity_state(&identity);
     assert_eq!(state.bonded_amount, 2000);
     assert_eq!(state.slashed_amount, 300);
@@ -104,14 +104,14 @@ fn test_lifecycle_state_consistency() {
     let e = Env::default();
     let (client, admin, identity) = setup(&e);
     let duration = credence_math::SECONDS_PER_DAY;
-    client.create_bond_with_rolling(&identity, &2000_i128, &duration, &false, &0_u64);
+    client.create_bond(&identity, &2000_i128, &duration, &false, &0_u64);
     let s1 = client.get_identity_state(&identity);
     let s2 = client.get_identity_state(&identity);
     assert_eq!(s1.bonded_amount, s2.bonded_amount);
     assert_eq!(s1.slashed_amount, s2.slashed_amount);
 
     test_helpers::advance_ledger_sequence(&e);
-    client.slash(&admin, &500_i128);
+    client.slash(&admin, &identity, &500_i128);
     let s3 = client.get_identity_state(&identity);
     assert_eq!(s3.slashed_amount, 500);
     assert_eq!(s3.bonded_amount, 2000);
@@ -129,7 +129,7 @@ fn test_lifecycle_state_consistency() {
 fn test_lifecycle_extend_duration() {
     let e = Env::default();
     let (client, _admin, identity) = setup(&e);
-    client.create_bond_with_rolling(
+    client.create_bond(
         &identity,
         &1000_i128,
         &credence_math::SECONDS_PER_DAY,

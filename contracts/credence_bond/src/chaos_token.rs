@@ -182,7 +182,8 @@ impl ChaosToken {
     /// The injected call is made through `try_invoke_contract` so the malicious
     /// token can observe that the bond rejected re-entry and still allow the
     /// outer token transfer to complete. `method` must be one of:
-    /// `withdraw`, `withdraw_early`, `slash`, `top_up`, or `collect_fees`.
+    /// `withdraw`, `withdraw_early`, `slash`, `top_up`, `register_verifier`,
+    /// `withdraw_verifier_stake`, or `collect_fees`.
     pub fn set_reentry_attack(
         e: Env,
         target: Address,
@@ -410,6 +411,8 @@ impl ChaosToken {
         let args = if method == Symbol::new(&e, "withdraw")
             || method == Symbol::new(&e, "withdraw_early")
             || method == Symbol::new(&e, "top_up")
+            || method == Symbol::new(&e, "register_verifier")
+            || method == Symbol::new(&e, "withdraw_verifier_stake")
         {
             Vec::from_array(&e, [identity.into_val(&e), amount.into_val(&e)])
         } else if method == Symbol::new(&e, "slash") {

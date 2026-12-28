@@ -30,8 +30,9 @@
 
 use crate::*;
 use soroban_sdk::testutils::Events as _;
-use soroban_sdk::testutils::{Address as _, Deployer as _, Ledger as _};
+use soroban_sdk::testutils::{Deployer as _, Ledger as _};
 use soroban_sdk::{Address, Env};
+use testutils::{admin as test_admin, user};
 
 // Wire-stable error discriminants (`credence_errors::ContractError`).
 const ERR_NOT_INITIALIZED: u32 = 1;
@@ -54,9 +55,9 @@ fn advance(e: &Env, seconds: u64) {
 /// One SuperAdmin who is also the owner; no proposal exists yet.
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
-    let owner = Address::generate(&e);
+    let owner = test_admin(&e);
     e.mock_all_auths();
     client.initialize(&owner, &1u32, &100u32);
     (e, client, owner)
@@ -65,7 +66,7 @@ fn setup() -> (Env, AdminContractClient<'static>, Address) {
 /// Owner plus a second SuperAdmin, with a live proposal targeting `candidate`.
 fn setup_with_proposal() -> (Env, AdminContractClient<'static>, Address, Address) {
     let (e, client, owner) = setup();
-    let candidate = Address::generate(&e);
+    let candidate = test_admin(&e);
     client.add_admin(&owner, &candidate, &AdminRole::SuperAdmin);
     client.transfer_ownership(&owner, &candidate);
     (e, client, owner, candidate)
@@ -74,8 +75,8 @@ fn setup_with_proposal() -> (Env, AdminContractClient<'static>, Address, Address
 /// Owner plus two SuperAdmins, no proposal.
 fn setup_with_two_candidates() -> (Env, AdminContractClient<'static>, Address, Address, Address) {
     let (e, client, owner) = setup();
-    let c1 = Address::generate(&e);
-    let c2 = Address::generate(&e);
+    let c1 = test_admin(&e);
+    let c2 = test_admin(&e);
     client.add_admin(&owner, &c1, &AdminRole::SuperAdmin);
     client.add_admin(&owner, &c2, &AdminRole::SuperAdmin);
     (e, client, owner, c1, c2)
@@ -125,7 +126,7 @@ fn remove_admin_record(e: &Env, client: &AdminContractClient, admin: &Address) {
 #[test]
 fn uninitialized_contract_reports_no_pending_owner_without_panicking() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
 
     assert_eq!(client.get_pending_owner(), None);
@@ -275,7 +276,7 @@ fn read_requires_no_authorization() {
 #[test]
 fn reported_value_does_not_depend_on_the_caller() {
     let (e, client, owner, candidate) = setup_with_proposal();
-    let operator = Address::generate(&e);
+    let operator = user(&e);
     client.add_admin(&owner, &operator, &AdminRole::Operator);
 
     let first = client.get_pending_owner();
@@ -303,10 +304,7 @@ fn read_is_available_while_paused() {
     // The mutation is refused while paused, and the refusal changes nothing.
     advance(&e, OWNERSHIP_TRANSFER_TIMELOCK);
     let res = client.try_accept_ownership(&candidate);
-    assert_eq!(
-        res.unwrap_err().unwrap(),
-        contract_err(ERR_CONTRACT_PAUSED)
-    );
+    assert_eq!(res.unwrap_err().unwrap(), contract_err(ERR_CONTRACT_PAUSED));
     assert_eq!(client.get_pending_owner(), Some(candidate.clone()));
     assert_eq!(client.get_config_epoch(), epoch_before);
     assert_eq!(client.get_owner(), owner);
@@ -448,7 +446,7 @@ fn contract_address_is_never_reported_as_pending_owner() {
 /// A previous live proposal is left untouched by the rejection.
 #[test]
 fn current_owner_is_never_reported_as_pending_owner() {
-    let (e, client, owner, candidate) = setup_with_proposal();
+    let (_e, client, owner, candidate) = setup_with_proposal();
 
     let res = client.try_transfer_ownership(&owner, &owner);
     assert!(res.is_err());
@@ -511,7 +509,7 @@ fn failed_acceptance_is_lossless_for_the_reported_proposal() {
 #[test]
 fn owner_can_recover_by_replacing_an_ineligible_proposal() {
     let (e, client, owner, candidate) = setup_with_proposal();
-    let replacement = Address::generate(&e);
+    let replacement = test_admin(&e);
     client.add_admin(&owner, &replacement, &AdminRole::SuperAdmin);
 
     advance(&e, OWNERSHIP_TRANSFER_TIMELOCK);
@@ -559,7 +557,7 @@ fn consumed_proposal_is_not_resurrected_by_replay_or_read() {
     assert_eq!(e.events().all().len(), events_after);
 
     // The new owner can start a fresh cycle, and the read tracks it.
-    let next = Address::generate(&e);
+    let next = test_admin(&e);
     client.add_admin(&candidate, &next, &AdminRole::SuperAdmin);
     client.transfer_ownership(&candidate, &next);
     assert_eq!(client.get_pending_owner(), Some(next));

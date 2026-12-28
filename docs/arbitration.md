@@ -224,6 +224,8 @@ When a dispute is created, the contract records a frozen per-dispute snapshot of
 **Gas and Storage Considerations**:
 - `create_dispute` iterates over `ArbitratorRegistry` once to build the snapshot (`O(N)` reads where `N` is the number of registered arbitrators) and writes a single `Map<Address, i128>` entry to persistent storage.
 - Storing snapshots in persistent storage (rather than instance storage) keeps instance storage bounded across disputes, and `archive_dispute` removes the snapshot entry once a dispute is archived.
+
+**Vote-data storage location**: every per-dispute and per-voter key — `DisputeVotes(dispute_id)`, `VoterCounter(dispute_id)`, `DisputeVoters(dispute_id)`, `VoterCasted(dispute_id, address)`, `RoundOneVoter(dispute_id, address)`, and `ActiveDispute(address)` — is stored in persistent storage with the workspace TTL window (`3_110_400` ledgers, extended at half-life on every read and write). Instance storage keeps only global configuration (admin, pause state, arbitrator registry and weights, quorum/appeal settings, dispute records, counters, and appeal metadata), so its single ledger entry no longer grows with votes. Reads fall back to legacy instance-stored copies so disputes created before the migration still resolve, and writes migrate the data to persistent storage while dropping the instance copy. `cancel_dispute`, `archive_dispute`, and `reopen_dispute` remove the vote-scoped keys from both stores, so terminal disputes leave no per-voter residue.
 - **Legacy Disputes (Migration Safety)**: Disputes created before weight snapshotting was introduced have no `DisputeWeightSnapshot` entry; `vote` detects the missing snapshot and falls back to the live `Arbitrator(voter)` registry entry so in-flight legacy disputes remain resolvable.
 
 ### `cancel_dispute(caller: Address, dispute_id: u64) -> Result<(), ArbitrationError>`
@@ -310,7 +312,7 @@ If round-two quorum is not met, `resolve_dispute` stores `NoQuorum` as the final
 
 ### Round-one voter exclusion
 
-When `appeal_dispute` is called, every arbitrator who cast a vote in round one is recorded under `RoundOneVoter(dispute_id, address)`. Any such arbitrator who attempts to vote in round two receives `ArbitratorVotedInRoundOne`. Arbitrators who did not vote in round one may participate freely.
+When `appeal_dispute` is called, every arbitrator who cast a vote in round one is recorded under `RoundOneVoter(dispute_id, address)`. Any such arbitrator who attempts to vote in round two receives `ArbitratorVotedInRoundOne`. Arbitrators who did not vote in round one may participate freely. The marker is stored in persistent storage, with an instance-storage fallback for round-one markers written by pre-migration deployments.
 
 ### Status transition table (complete)
 
@@ -356,6 +358,8 @@ All other transitions return `InvalidTransition`.
 | `ResolvedAt(dispute_id)` | `u64` | Ledger timestamp when the first-round outcome was stored |
 | `AppealCount(dispute_id)` | `u32` | Number of times this dispute has been appealed (max 1) |
 | `RoundOneVoter(dispute_id, address)` | `bool` | Marks an arbitrator as having voted in round one |
+
+Vote-scoped keys (`DisputeVotes`, `VoterCounter`, `DisputeVoters`, `VoterCasted`, `RoundOneVoter`, `ActiveDispute`) are persistent entries; only global configuration stays in instance storage.
 
 ### New and updated DisputeStatus discriminants
 

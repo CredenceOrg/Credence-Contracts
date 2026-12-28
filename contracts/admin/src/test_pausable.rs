@@ -7,7 +7,7 @@ mod pausable_tests {
 
     fn setup() -> (Env, AdminContractClient<'static>, Address) {
         let e = Env::default();
-        let contract_id = e.register_contract(None, AdminContract);
+        let contract_id = e.register(AdminContract, ());
         let client = AdminContractClient::new(&e, &contract_id);
         let super_admin = Address::generate(&e);
         e.mock_all_auths();
@@ -274,7 +274,7 @@ mod pausable_tests {
         client.set_pause_threshold(&super_admin, &2u32);
 
         // Propose at the last ledger of epoch 0
-        let boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+        let boundary = PROPOSAL_EPOCH_SIZE;
         e.ledger().with_mut(|l| {
             l.sequence_number = boundary - 1;
         });

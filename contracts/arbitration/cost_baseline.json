@@ -4,51 +4,51 @@
   "metric_help": "cpu_insns and mem_bytes are modelled host costs; read/write_entries and read/write_bytes are the ledger rw-unit footprint. See docs/gas-benchmark-notes.md.",
   "entrypoints": {
     "register_arbitrator": {
-      "cpu_insns": 180000,
-      "mem_bytes": 28000,
+      "cpu_insns": 160610,
+      "mem_bytes": 22343,
       "read_entries": 2,
-      "write_entries": 2,
-      "read_bytes": 512,
-      "write_bytes": 768
+      "write_entries": 5,
+      "read_bytes": 404,
+      "write_bytes": 896
     },
     "create_dispute": {
-      "cpu_insns": 320000,
-      "mem_bytes": 48000,
-      "read_entries": 3,
-      "write_entries": 4,
-      "read_bytes": 1024,
-      "write_bytes": 1600
+      "cpu_insns": 256071,
+      "mem_bytes": 38423,
+      "read_entries": 2,
+      "write_entries": 6,
+      "read_bytes": 588,
+      "write_bytes": 1636
     },
     "vote": {
-      "cpu_insns": 260000,
-      "mem_bytes": 40000,
+      "cpu_insns": 321724,
+      "mem_bytes": 54268,
       "read_entries": 3,
-      "write_entries": 2,
-      "read_bytes": 1024,
-      "write_bytes": 1200
+      "write_entries": 6,
+      "read_bytes": 1176,
+      "write_bytes": 1564
     },
     "resolve_dispute": {
-      "cpu_insns": 280000,
-      "mem_bytes": 42000,
-      "read_entries": 3,
+      "cpu_insns": 241254,
+      "mem_bytes": 37983,
+      "read_entries": 2,
       "write_entries": 2,
-      "read_bytes": 1024,
-      "write_bytes": 1200
+      "read_bytes": 1276,
+      "write_bytes": 996
     },
     "cancel_dispute": {
-      "cpu_insns": 220000,
-      "mem_bytes": 34000,
+      "cpu_insns": 256756,
+      "mem_bytes": 43100,
       "read_entries": 2,
-      "write_entries": 2,
-      "read_bytes": 768,
-      "write_bytes": 1024
+      "write_entries": 5,
+      "read_bytes": 992,
+      "write_bytes": 1048
     },
     "get_arbitrators_page": {
-      "cpu_insns": 140000,
-      "mem_bytes": 22000,
-      "read_entries": 2,
+      "cpu_insns": 140562,
+      "mem_bytes": 16880,
+      "read_entries": 7,
       "write_entries": 0,
-      "read_bytes": 768,
+      "read_bytes": 1128,
       "write_bytes": 0
     }
   }

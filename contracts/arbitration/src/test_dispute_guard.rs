@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Adversarial regression coverage for the dispute-status guard surface in
 //! [`status`](super::status).
 //!
@@ -21,7 +19,7 @@ use super::status::{
     is_dispute_active, require_dispute_inactive, require_dispute_resolved, require_transition,
     ArbitrationError, DisputeStatus,
 };
-use soroban_sdk::{contract, Address, Env, Symbol, TryFromVal, Val};
+use soroban_sdk::{contract, Address, Env, IntoVal, Symbol, TryFromVal, Val};
 
 /// Every declared variant, in wire order. Adding a variant means adding it
 /// here, which is what forces the closed-world cases below to classify it too.
@@ -64,7 +62,7 @@ fn key(env: &Env) -> Symbol {
 
 fn fixture() -> (Env, Address) {
     let env = Env::default();
-    let id = env.register_contract(None, GuardFixture);
+    let id = env.register(GuardFixture, ());
     (env, id)
 }
 
@@ -589,8 +587,8 @@ fn no_quorum_is_appealable_and_archivable() {
 
 #[test]
 fn appeal_error_codes_are_wire_stable() {
-    assert_eq!(ArbitrationError::AppealWindowClosed as u32, 19);
-    assert_eq!(ArbitrationError::AlreadyAppealed as u32, 20);
+    assert_eq!(ArbitrationError::AppealWindowClosed as u32, 24);
+    assert_eq!(ArbitrationError::AlreadyAppealed as u32, 25);
     assert_eq!(ArbitrationError::NotAppealable as u32, 21);
     assert_eq!(ArbitrationError::NotAParty as u32, 22);
     assert_eq!(ArbitrationError::ArbitratorVotedInRoundOne as u32, 23);

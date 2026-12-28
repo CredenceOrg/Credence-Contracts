@@ -33,10 +33,7 @@
 #![cfg(test)]
 
 use crate::*;
-use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
-    Address, Env,
-};
+use soroban_sdk::{testutils::Address as _, Address, Env};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -59,21 +56,12 @@ fn invalid_admin_address_err() -> soroban_sdk::Error {
 /// The `super_admin` is the only registered admin after setup.
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&super_admin, &1u32, &100u32);
     (env, client, super_admin)
-}
-
-/// Bootstrap a contract with a second SuperAdmin to allow ownership transfer
-/// tests without running into the "can't deactivate last SuperAdmin" guard.
-fn setup_with_two_super_admins() -> (Env, AdminContractClient<'static>, Address, Address) {
-    let (env, client, admin) = setup();
-    let second = Address::generate(&env);
-    client.add_admin(&admin, &second, &AdminRole::SuperAdmin);
-    (env, client, admin, second)
 }
 
 // ── zero-address: add_admin ───────────────────────────────────────────────────
@@ -243,7 +231,7 @@ fn set_pause_signer_rejects_zero_address_and_preserves_state() {
 #[test]
 fn add_admin_rejects_contract_self_address_and_preserves_state() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
     env.mock_all_auths();
@@ -267,7 +255,7 @@ fn add_admin_rejects_contract_self_address_and_preserves_state() {
 #[test]
 fn add_admin_rejects_contract_self_address_at_any_role() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
     env.mock_all_auths();
@@ -299,7 +287,7 @@ fn add_admin_rejects_contract_self_address_at_any_role() {
 fn transfer_ownership_rejects_contract_self_address_and_preserves_state() {
     let (env, client, admin) = setup();
     let epoch_before = client.get_config_epoch();
-    let other_contract = env.register_contract(None, AdminContract);
+    let other_contract = env.register(AdminContract, ());
 
     let result = client.try_transfer_ownership(&admin, &other_contract);
     assert!(
@@ -318,7 +306,7 @@ fn transfer_ownership_rejects_contract_self_address_and_preserves_state() {
 #[test]
 fn set_pause_signer_rejects_contract_self_address() {
     let env = Env::default();
-    let contract_id = env.register_contract(None, AdminContract);
+    let contract_id = env.register(AdminContract, ());
     let client = AdminContractClient::new(&env, &contract_id);
     let super_admin = Address::generate(&env);
     env.mock_all_auths();

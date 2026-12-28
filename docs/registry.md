@@ -87,6 +87,30 @@ The total number of indexed identities. O(1) instance read; use it to compute th
 
 > **API change (issue #1629):** `get_all_identities()` has been removed. It returned an unbounded vector and could not survive a growing registry. Use `get_identities_page` for enumeration and the `identity_registered` event stream for off-chain indexing.
 
+### `set_bond_code_hash(code_hash)`
+
+Pins the expected bond WASM code hash used by `register_trustless`. Requires admin auth and is rejected while the registry is paused.
+
+- Panics `#1` if the contract is not initialized.
+- Panics `#106` while paused.
+- Panics `#230` (`InvalidStringifiedBytes`) if `code_hash` is shorter than 32 bytes (including empty).
+- Panics `#239` (`BytesTooLarge`) if `code_hash` is longer than 32 bytes.
+- Emits `bond_code_hash_updated` with the new hash.
+
+### `get_bond_code_hash() → Bytes`
+
+Returns the pinned bond code hash, or an empty `Bytes` when no reference has been set. Available while paused.
+
+### `register_trustless(caller, identity) → RegistryEntry`
+
+Self-registration for bond contracts. The registry calls `get_contract_code_hash` back on `caller` and compares it constant-time against the pinned reference before writing either mapping direction. Requires the registry to be live (not paused) and `caller` to be a contract that reports the exact pinned hash.
+
+- Panics `#1` if no hash has been pinned.
+- Panics `#106` while paused.
+- Panics `#407` (`ContractCodeVerificationFailed`) if the reported hash is not exactly the pinned 32-byte value.
+- Panics `#400` / `#401` on identity or bond-slot conflicts; replaying the same call for the same identity is idempotent.
+- Emits `bond_registered` with the created `RegistryEntry`.
+
 ## Remove / Reinsert Semantics
 
 ```
@@ -109,6 +133,17 @@ register(id2, bond_A)  → ok  (bond_A is also free again)
 | `#403` | `BondContractNotRegistered` | `get_identity` called for an unknown bond contract |
 | `#404` | `AlreadyDeactivated` | `deactivate` called on an already-inactive entry |
 | `#405` | `AlreadyActive` | `reactivate` called on an already-active entry |
+
+Non-registry-category codes raised by this contract:
+
+| Code | Name | Trigger |
+|---|---|---|
+| `#1` | `NotInitialized` | admin-restricted entrypoints called before `initialize`, or `register_trustless` called before a hash is pinned |
+| `#106` | `ContractPaused` | any pause-gated write (including `set_bond_code_hash`) called while paused |
+| `#230` | `InvalidStringifiedBytes` | `set_bond_code_hash` called with fewer than 32 bytes |
+| `#239` | `BytesTooLarge` | `set_bond_code_hash` called with more than 32 bytes |
+| `#407` | `ContractCodeVerificationFailed` | `register_trustless` caller hash mismatch or malformed hash |
+| `#408` | `UnsupportedInterface` | `register` with `allow_non_interface = false` and a bond that fails the interface check |
 
 Part of the Credence protocol contracts.
 

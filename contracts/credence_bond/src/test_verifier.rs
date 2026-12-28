@@ -5,7 +5,9 @@
 
 extern crate std;
 
+use crate::chaos_token::{ChaosToken, ChaosTokenClient};
 use crate::test_helpers::setup_with_token;
+use crate::{CredenceBond, CredenceBondClient};
 
 use soroban_sdk::testutils::{Address as _, Events};
 use soroban_sdk::token::TokenClient;
@@ -256,4 +258,74 @@ fn reactivation_fails_if_withdrawn_below_min_stake() {
 
     // Reactivation with no additional deposit should fail since stake < min.
     client.register_verifier(&verifier, &0i128);
+}
+
+fn setup_with_chaos_token(
+    e: &Env,
+) -> (
+    CredenceBondClient<'_>,
+    Address,
+    Address,
+    ChaosTokenClient<'_>,
+) {
+    e.mock_all_auths();
+    let contract_id = e.register(CredenceBond, ());
+    let client = CredenceBondClient::new(e, &contract_id);
+    let admin = Address::generate(e);
+    client.initialize(&admin, &None);
+
+    let token_id = e.register(ChaosToken, ());
+    let token = ChaosTokenClient::new(e, &token_id);
+    let accepted = vec![e, token_id.clone()];
+    client.set_accepted_tokens(&admin, &accepted);
+    client.set_token(&admin, &token_id);
+    (client, admin, contract_id, token)
+}
+
+#[test]
+fn register_verifier_rejects_reentrant_register_from_hostile_token() {
+    let e = Env::default();
+    let (client, _admin, contract_id, token) = setup_with_chaos_token(&e);
+    let verifier = Address::generate(&e);
+
+    token.set_reentry_attack(
+        &contract_id,
+        &Symbol::new(&e, "register_verifier"),
+        &verifier,
+        &verifier,
+        &500i128,
+    );
+    let info = client.register_verifier(&verifier, &1_000i128);
+
+    assert!(token.attack_attempted());
+    assert!(token.attack_rejected());
+    assert_eq!(info.stake, 1_000i128);
+    assert_eq!(
+        client.get_verifier_info(&verifier).unwrap().stake,
+        1_000i128
+    );
+}
+
+#[test]
+fn withdraw_verifier_stake_rejects_reentrant_withdraw_from_hostile_token() {
+    let e = Env::default();
+    let (client, _admin, contract_id, token) = setup_with_chaos_token(&e);
+    let verifier = Address::generate(&e);
+
+    client.register_verifier(&verifier, &1_000i128);
+    client.deactivate_verifier(&verifier);
+
+    token.set_reentry_attack(
+        &contract_id,
+        &Symbol::new(&e, "withdraw_verifier_stake"),
+        &verifier,
+        &verifier,
+        &500i128,
+    );
+    let info = client.withdraw_verifier_stake(&verifier, &400i128);
+
+    assert!(token.attack_attempted());
+    assert!(token.attack_rejected());
+    assert_eq!(info.stake, 600i128);
+    assert_eq!(client.get_verifier_info(&verifier).unwrap().stake, 600i128);
 }

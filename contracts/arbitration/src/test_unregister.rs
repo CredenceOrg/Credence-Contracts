@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Unregistration policy tests.
 //!
 //! Policy under test: unregistration is always permitted. Votes already cast
@@ -76,7 +74,10 @@ fn cast_vote_survives_unregistration_and_decides() {
     assert_eq!(s.client.get_tally(&dispute_id, &1), 10);
     assert_eq!(s.client.get_tally(&dispute_id, &2), 5);
     assert_eq!(
-        s.client.try_get_arbitrator_weight(&s.arb1).unwrap_err(),
+        s.client
+            .try_get_arbitrator_weight(&s.arb1)
+            .unwrap_err()
+            .unwrap(),
         ArbitrationError::NotArbitrator
     );
 
@@ -112,10 +113,11 @@ fn unregistered_vote_still_counts_toward_quorum() {
 #[test]
 fn quorum_math_ignores_unregistered_weight_for_new_votes() {
     let s = setup();
-    // Quorum requires weight 15 across 2 voters. arb1 votes then is
-    // unregistered; arb2's 5 is not enough — unregistration must not inflate
-    // or silently drop the tally.
-    s.client.set_quorum(&s.admin, &15, &2);
+    // Quorum requires weight 16 across 2 voters. Both arbitrators vote
+    // (10 + 5 = 15), then arb1 is unregistered. The snapshot tally stays at
+    // 15, so quorum is still not met — unregistration must not inflate or
+    // silently drop the tally.
+    s.client.set_quorum(&s.admin, &16, &2);
 
     let dispute_id = open_dispute(&s, &s.creator);
     s.client.vote(&s.arb1, &dispute_id, &1);

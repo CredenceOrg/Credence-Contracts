@@ -99,6 +99,7 @@ fn boundary_invalidate_by_one() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_delegate_payload(&e, &identity, &delegate, &client.address, 0),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(result.is_err(), "nonce 0 must be rejected after jump to 1");
 }
@@ -147,6 +148,7 @@ fn boundary_last_invalidated_nonce_rejected() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_delegate_payload(&e, &identity, &delegate, &client.address, 49),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -171,6 +173,7 @@ fn boundary_first_valid_nonce_accepted() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_delegate_payload(&e, &identity, &delegate, &client.address, 50),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&identity), 51);
 }
@@ -195,6 +198,7 @@ fn boundary_double_invalidation_still_rejects_old_nonces() {
             &DelegationType::Attestation,
             &(e.ledger().timestamp() + 86_400),
             &make_delegate_payload(&e, &identity, &delegate, &client.address, n),
+            &soroban_sdk::Bytes::new(&e),
         );
         assert!(
             result.is_err(),
@@ -242,6 +246,7 @@ fn boundary_post_invalidation_nonce_consumed_once() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_delegate_payload(&e, &identity, &delegate, &client.address, 100),
+        &soroban_sdk::Bytes::new(&e),
     );
 
     // Attempting to replay nonce 100 must now fail.
@@ -251,6 +256,7 @@ fn boundary_post_invalidation_nonce_consumed_once() {
         &DelegationType::Attestation,
         &(e.ledger().timestamp() + 86_400),
         &make_delegate_payload(&e, &identity, &delegate, &client.address, 100),
+        &soroban_sdk::Bytes::new(&e),
     );
     assert!(
         result.is_err(),
@@ -306,6 +312,7 @@ proptest! {
             &DelegationType::Attestation,
             &(e.ledger().timestamp() + 86_400),
             &make_delegate_payload(&e, &identity, &delegate, &client.address, test_nonce),
+            &soroban_sdk::Bytes::new(&e)
         );
         prop_assert!(
             result.is_err(),
@@ -341,6 +348,7 @@ proptest! {
             &DelegationType::Attestation,
             &(e.ledger().timestamp() + 86_400),
             &make_delegate_payload(&e, &identity, &delegate, &client.address, new_nonce),
+            &soroban_sdk::Bytes::new(&e)
         );
         prop_assert!(
             result.is_ok(),

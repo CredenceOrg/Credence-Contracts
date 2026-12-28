@@ -4,6 +4,7 @@
 //! Covers issue #1003.
 
 use crate::*;
+use credence_errors::ContractError;
 use soroban_sdk::{testutils::Address as _, Address, Env};
 
 fn setup() -> (Env, CredenceRegistryClient<'static>, Address) {
@@ -14,6 +15,27 @@ fn setup() -> (Env, CredenceRegistryClient<'static>, Address) {
     e.mock_all_auths();
     client.initialize(&admin);
     (e, client, admin)
+}
+
+fn setup_with_registry_address() -> (Env, CredenceRegistryClient<'static>, Address) {
+    let e = Env::default();
+    let contract_id = e.register(CredenceRegistry, ());
+    let client = CredenceRegistryClient::new(&e, &contract_id);
+    let admin = Address::generate(&e);
+    e.mock_all_auths();
+    client.initialize(&admin);
+    (e, client, contract_id)
+}
+
+macro_rules! assert_invalid_contract_address {
+    ($call:expr) => {{
+        let err = $call.unwrap_err().unwrap();
+        assert_eq!(
+            err,
+            soroban_sdk::Error::from_contract_error(ContractError::InvalidContractAddress as u32),
+            "expected InvalidContractAddress"
+        );
+    }};
 }
 
 // ── #400 IdentityAlreadyRegistered ──────────────────────────────────────
@@ -282,4 +304,79 @@ fn remove_after_remove_panics_402() {
     // Second remove → #402
     let res = client.try_remove(&identity);
     assert!(res.is_err(), "remove on already-removed identity must fail");
+}
+
+// ── #406 InvalidContractAddress ─────────────────────────────────────────
+// Issue #1944: reject self-referential and registry-address registrations.
+
+#[test]
+fn register_rejects_identity_equal_to_bond() {
+    for allow_non_interface in [false, true] {
+        let (e, client, _admin) = setup();
+        let addr = Address::generate(&e);
+
+        assert_invalid_contract_address!(client.try_register(&addr, &addr, &allow_non_interface));
+        assert_eq!(client.get_identity_count(), 0);
+    }
+}
+
+#[test]
+fn register_rejects_identity_equal_to_registry() {
+    for allow_non_interface in [false, true] {
+        let (e, client, registry) = setup_with_registry_address();
+        let bond = Address::generate(&e);
+
+        assert_invalid_contract_address!(client.try_register(
+            &registry,
+            &bond,
+            &allow_non_interface
+        ));
+        assert_eq!(client.get_identity_count(), 0);
+    }
+}
+
+#[test]
+fn register_rejects_bond_equal_to_registry() {
+    for allow_non_interface in [false, true] {
+        let (e, client, registry) = setup_with_registry_address();
+        let identity = Address::generate(&e);
+
+        assert_invalid_contract_address!(client.try_register(
+            &identity,
+            &registry,
+            &allow_non_interface
+        ));
+        assert_eq!(client.get_identity_count(), 0);
+    }
+}
+
+#[soroban_sdk::contract]
+pub struct HashMockBond;
+
+#[soroban_sdk::contractimpl]
+impl HashMockBond {
+    pub fn set_reported_code_hash(e: Env, hash: soroban_sdk::Bytes) {
+        e.storage()
+            .instance()
+            .set(&soroban_sdk::Symbol::new(&e, "reported_hash"), &hash);
+    }
+
+    pub fn get_contract_code_hash(e: Env) -> soroban_sdk::Bytes {
+        e.storage()
+            .instance()
+            .get(&soroban_sdk::Symbol::new(&e, "reported_hash"))
+            .unwrap_or_else(|| soroban_sdk::Bytes::new(&e))
+    }
+}
+
+#[test]
+fn register_trustless_rejects_identity_equal_to_registry() {
+    let (e, client, registry) = setup_with_registry_address();
+    let hash = soroban_sdk::Bytes::from_array(&e, &[7u8; 32]);
+    client.set_bond_code_hash(&hash);
+    let bond = e.register(HashMockBond, ());
+    HashMockBondClient::new(&e, &bond).set_reported_code_hash(&hash);
+
+    assert_invalid_contract_address!(client.try_register_trustless(&bond, &registry));
+    assert_eq!(client.get_identity_count(), 0);
 }

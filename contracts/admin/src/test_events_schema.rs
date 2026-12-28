@@ -179,6 +179,11 @@ const FROZEN_EVENTS: &[FrozenEvent] = &[
         topics: 1,
         shape: "data: (Address(previous_owner), Address(new_owner))",
     },
+    FrozenEvent {
+        name: "ownership_transfer_cancelled",
+        topics: 1,
+        shape: "data: (Address(owner), Address(pending_owner))",
+    },
     // ── pause mechanism (pausable.rs) ──
     FrozenEvent {
         name: "pause_signer_set",
@@ -220,9 +225,6 @@ macro_rules! decode {
         <$ty>::try_from_val($env, &$val).expect($msg)
     };
 }
-
-/// The three parts of one recorded event: `(contract_id, topics, data)`.
-type Emitted = (Address, SorobanVec<Val>, Val);
 
 /// The event log of the **most recent** top-level invocation, with every
 /// topic resolved to its frozen static name.
@@ -419,7 +421,7 @@ fn assert_admin_info(
 fn setup() -> (Env, AdminContractClient<'static>, Address, Address) {
     let e = Env::default();
     e.mock_all_auths();
-    let id = e.register_contract(None, AdminContract);
+    let id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &id);
     let super_admin = Address::generate(&e);
     client.initialize(&super_admin, &1u32, &100u32);
@@ -529,7 +531,7 @@ fn frozen_topic_arities_are_in_range() {
 fn frozen_table_covers_every_emission_site() {
     assert_eq!(
         FROZEN_EVENTS.len(),
-        18,
+        19,
         "FROZEN_EVENTS must list every event the Admin contract emits. A new emission site \
          without a frozen row would ship unindexed."
     );
@@ -615,6 +617,10 @@ fn whole_event_surface_matches_the_frozen_table_exactly() {
     record(&e, &mut seen);
     client.transfer_ownership(&super_admin, &heir);
     record(&e, &mut seen);
+    client.cancel_ownership_transfer(&super_admin);
+    record(&e, &mut seen);
+    client.transfer_ownership(&super_admin, &heir);
+    record(&e, &mut seen);
     e.ledger()
         .with_mut(|l| l.timestamp += OWNERSHIP_TRANSFER_TIMELOCK);
     client.accept_ownership(&heir);
@@ -654,7 +660,7 @@ fn whole_event_surface_matches_the_frozen_table_exactly() {
 fn every_frozen_event_is_reachable() {
     let (e, client, _id, super_admin) = setup();
     let mut seen: std::vec::Vec<&'static str> = std::vec::Vec::new();
-    let mut note = |e: &Env, seen: &mut std::vec::Vec<&'static str>| {
+    let note = |e: &Env, seen: &mut std::vec::Vec<&'static str>| {
         seen.extend(names(e));
     };
     note(&e, &mut seen);
@@ -703,6 +709,10 @@ fn every_frozen_event_is_reachable() {
     note(&e, &mut seen);
     client.transfer_ownership(&super_admin, &heir);
     note(&e, &mut seen);
+    client.cancel_ownership_transfer(&super_admin);
+    note(&e, &mut seen);
+    client.transfer_ownership(&super_admin, &heir);
+    note(&e, &mut seen);
     e.ledger()
         .with_mut(|l| l.timestamp += OWNERSHIP_TRANSFER_TIMELOCK);
     client.accept_ownership(&heir);
@@ -727,7 +737,7 @@ fn every_frozen_event_is_reachable() {
 fn initialize_publishes_only_admin_initialized() {
     let e = Env::default();
     e.mock_all_auths();
-    let id = e.register_contract(None, AdminContract);
+    let id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &id);
     let super_admin = Address::generate(&e);
     client.initialize(&super_admin, &1u32, &100u32);
@@ -796,8 +806,8 @@ fn every_role_mutation_publishes_its_state_event_first() {
         AdminInfo,
         "admin_deactivated data must be an AdminInfo"
     );
-    assert_eq!(
-        info.active, false,
+    assert!(
+        !info.active,
         "the snapshot must show the post-deactivation flag, or a replaying indexer keeps the \
          admin active"
     );
@@ -1021,6 +1031,35 @@ fn accept_ownership_publishes_rotation_then_acceptance() {
         "the two ownership events must agree"
     );
     assert_eq!(client.get_owner(), heir);
+}
+
+/// `cancel_ownership_transfer` publishes exactly `ownership_transfer_cancelled`
+/// with the owner and the pending candidate, in that order.
+#[test]
+fn cancel_ownership_transfer_publishes_cancelled_event() {
+    let (e, client, _id, super_admin) = setup();
+    let heir = Address::generate(&e);
+    client.add_admin(&super_admin, &heir, &AdminRole::SuperAdmin);
+    client.transfer_ownership(&super_admin, &heir);
+    client.cancel_ownership_transfer(&super_admin);
+
+    assert_emitted(
+        &e,
+        &["ownership_transfer_cancelled"],
+        "cancel_ownership_transfer",
+    );
+    let (topics, data) = nth(&e, "ownership_transfer_cancelled", 0);
+    assert_eq!(topics.len(), 1);
+    let (owner, pending): (Address, Address) = decode!(
+        &e,
+        data,
+        (Address, Address),
+        "data must be (Address, Address)"
+    );
+    assert_eq!(owner, super_admin);
+    assert_eq!(pending, heir);
+    assert_eq!(client.get_pending_owner(), None);
+    assert_eq!(client.get_owner(), super_admin);
 }
 
 /// `admin_rotated` tracks the ledger sequence it commits at, including far
@@ -1319,7 +1358,7 @@ fn epoch_boundary_produces_a_well_formed_event() {
     let s1 = add_signers(&e, &client, &super_admin, 1, 1)[0].clone();
 
     // Land exactly on a multiple of the epoch size.
-    let boundary = 7 * u32::from(PROPOSAL_EPOCH_SIZE);
+    let boundary = 7 * PROPOSAL_EPOCH_SIZE;
     e.ledger().with_mut(|l| l.sequence_number = boundary);
     let id = client.pause(&s1).unwrap();
 
@@ -1430,7 +1469,7 @@ fn every_event_names_itself_with_a_symbol_topic() {
     let s1 = Address::generate(&e);
 
     let mut invocations = 0u32;
-    let mut check = |e: &Env, invocations: &mut u32| {
+    let check = |e: &Env, invocations: &mut u32| {
         *invocations += 1;
         for (_, n, topics, _) in last_log(e) {
             assert!(
@@ -1505,8 +1544,8 @@ fn events_are_attributed_to_the_emitting_contract() {
 fn two_admin_instances_never_cross_attribute_events() {
     let e = Env::default();
     e.mock_all_auths();
-    let id_a = e.register_contract(None, AdminContract);
-    let id_b = e.register_contract(None, AdminContract);
+    let id_a = e.register(AdminContract, ());
+    let id_b = e.register(AdminContract, ());
     let admin_a = Address::generate(&e);
     let admin_b = Address::generate(&e);
     let client_a = AdminContractClient::new(&e, &id_a);
@@ -1787,7 +1826,7 @@ fn stale_epoch_proposal_rejection_emits_no_events() {
 
     // Cross several epochs so the derived id no longer matches.
     e.ledger()
-        .with_mut(|l| l.sequence_number += 3 * u32::from(PROPOSAL_EPOCH_SIZE));
+        .with_mut(|l| l.sequence_number += 3 * PROPOSAL_EPOCH_SIZE);
 
     let epoch = client.get_config_epoch();
     assert_rejected(
@@ -2230,7 +2269,7 @@ fn alternating_pause_cycles_preserve_payload_shape_and_order() {
     for cycle in 0..CYCLES {
         // New epoch each cycle, so the derived proposal id differs.
         e.ledger()
-            .with_mut(|l| l.sequence_number += u32::from(PROPOSAL_EPOCH_SIZE));
+            .with_mut(|l| l.sequence_number += PROPOSAL_EPOCH_SIZE);
 
         let pause_id = client.pause(&s1).unwrap();
         client.execute_pause_proposal(&pause_id);
@@ -2333,7 +2372,7 @@ fn re_proposing_a_pause_in_the_same_epoch_after_execution_is_rejected() {
     // Crossing into the next epoch clears the hazard: the id is derived from
     // the epoch, so a fresh proposal starts with a fresh approval set.
     e.ledger()
-        .with_mut(|l| l.sequence_number += u32::from(PROPOSAL_EPOCH_SIZE));
+        .with_mut(|l| l.sequence_number += PROPOSAL_EPOCH_SIZE);
     let third = client.pause(&s1).unwrap();
     assert_ne!(
         third, first,
@@ -2366,14 +2405,4 @@ fn an_empty_log_does_not_satisfy_the_surface_contract() {
 /// Count events named `name` in the most recent invocation.
 fn count(e: &Env, name: &str) -> u32 {
     names(e).iter().filter(|n| **n == name).count() as u32
-}
-
-/// Assert the most recent invocation published `expected` events named `name`.
-#[track_caller]
-fn assert_count(e: &Env, name: &str, expected: u32, what: &str) {
-    let got = count(e, name);
-    assert_eq!(
-        got, expected,
-        "{what}: expected {expected} `{name}` event(s) in this invocation, got {got}"
-    );
 }

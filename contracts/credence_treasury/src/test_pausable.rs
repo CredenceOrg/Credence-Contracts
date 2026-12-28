@@ -8,7 +8,9 @@ fn setup(e: &Env) -> (CredenceTreasuryClient<'_>, Address) {
     let admin = Address::generate(e);
 
     let token_admin = Address::generate(e);
-    let token_id = e.register_stellar_asset_contract(token_admin.clone());
+    let token_id = e
+        .register_stellar_asset_contract_v2(token_admin.clone())
+        .address();
 
     e.mock_all_auths();
     client.initialize(&admin, &token_id);

@@ -1,6 +1,5 @@
 use super::*;
-use soroban_sdk::testutils::{Address as _, Events as _, Ledger};
-use soroban_sdk::{Env, String};
+use soroban_sdk::testutils::{storage::Instance as _, Address as _, Events as _, Ledger};
 use soroban_sdk::{Env, String, Symbol, TryFromVal};
 
 fn advance(e: &Env, secs: u64) {
@@ -181,12 +180,12 @@ fn test_has_voted() {
     let dispute_id = client.create_dispute(&creator, &description, &3600);
 
     // has_voted before voting (false)
-    assert_eq!(client.has_voted(&dispute_id, &arb), false);
+    assert!(!client.has_voted(&dispute_id, &arb));
 
     client.vote(&arb, &dispute_id, &1);
 
     // has_voted after voting (true)
-    assert_eq!(client.has_voted(&dispute_id, &arb), true);
+    assert!(client.has_voted(&dispute_id, &arb));
 }
 
 #[test]
@@ -249,14 +248,17 @@ fn test_arbitrator_registry_and_pagination() {
     assert_eq!(cursor_3, None);
 
     // limit greater than cap clamps to cap (limit = 250)
-    // Register 205 arbitrators to exceed cap (200)
-    for _ in 0..205 {
+    // Raise the registry cap so we can register enough arbitrators to test the
+    // per-page hard cap (MAX_ITER_HARD_CAP = 200).
+    client.set_max_arbitrators(&admin, &300);
+    // 5 already registered; add 200 more → 205 total.
+    for _ in 0..200 {
         let arb = Address::generate(&e);
         client.register_arbitrator(&arb, &10);
     }
 
     let (page_cap, cursor_cap) = client.get_arbitrators_page(&0, &250);
-    // Page length should be capped at 200
+    // Page length is capped at the per-page hard cap (200), not by registry size.
     assert_eq!(page_cap.len(), 200);
     assert_eq!(cursor_cap, Some(200));
 
@@ -281,7 +283,7 @@ fn test_arbitrator_registry_and_pagination() {
             break;
         }
     }
-    assert_eq!(found, false);
+    assert!(!found);
 
     // Re-register test_arb and check consistency
     client.register_arbitrator(&test_arb, &30);
@@ -300,7 +302,7 @@ fn test_arbitrator_registry_and_pagination() {
             break;
         }
     }
-    assert_eq!(found_again, true);
+    assert!(found_again);
     assert_eq!(client.get_arbitrator_weight(&test_arb), 30);
 }
 
@@ -916,7 +918,8 @@ fn test_reopened_dispute_uses_fresh_voting_window() {
     let id = s.client.create_dispute(
         &s.creator,
         &String::from_str(&s.env, "fresh-window"),
-        &10u64,
+        // Must stay within the inclusive voting-duration bounds (>= 100 s).
+        &500u64,
     );
     let original_end = s.client.get_dispute(&id).voting_end;
 
@@ -1332,15 +1335,17 @@ fn test_ttl_extension() {
     let description = String::from_str(&e, "TTL Test");
     let dispute_id = client.create_dispute(&creator, &description, &3600);
 
+    // Instance storage has a single TTL for all entries, including disputes.
+    let min_ttl = STORAGE_TTL_EXTEND_TO / 2;
+
     // TTL should be extended after create_dispute
-    let dispute_key = DataKey::Dispute(dispute_id);
-    let ttl = e.storage().instance().get_ttl(&dispute_key).unwrap();
-    assert!(ttl.live_until >= 15_768_000); // STORAGE_TTL_EXTEND_TO / 2
+    let ttl = e.as_contract(&contract_id, || e.storage().instance().get_ttl());
+    assert!(ttl >= min_ttl);
 
     // TTL should be extended after get_dispute
     client.get_dispute(&dispute_id);
-    let ttl_after_get = e.storage().instance().get_ttl(&dispute_key).unwrap();
-    assert!(ttl_after_get.live_until >= 15_768_000);
+    let ttl_after_get = e.as_contract(&contract_id, || e.storage().instance().get_ttl());
+    assert!(ttl_after_get >= min_ttl);
 
     // Vote and resolve
     client.vote(&arb, &dispute_id, &1);
@@ -1348,15 +1353,14 @@ fn test_ttl_extension() {
     client.resolve_dispute(&dispute_id);
 
     // TTL should be extended after resolve_dispute
-    let ttl_after_resolve = e.storage().instance().get_ttl(&dispute_key).unwrap();
-    assert!(ttl_after_resolve.live_until >= 15_768_000);
+    let ttl_after_resolve = e.as_contract(&contract_id, || e.storage().instance().get_ttl());
+    assert!(ttl_after_resolve >= min_ttl);
 
     // Test cancel_dispute TTL extension
     let description2 = String::from_str(&e, "Cancel TTL Test");
     let dispute_id2 = client.create_dispute(&creator, &description2, &3600);
     client.cancel_dispute(&creator, &dispute_id2, &Some(String::from_str(&e, "Test")));
 
-    let dispute_key2 = DataKey::Dispute(dispute_id2);
-    let ttl_after_cancel = e.storage().instance().get_ttl(&dispute_key2).unwrap();
-    assert!(ttl_after_cancel.live_until >= 15_768_000);
+    let ttl_after_cancel = e.as_contract(&contract_id, || e.storage().instance().get_ttl());
+    assert!(ttl_after_cancel >= min_ttl);
 }

@@ -235,6 +235,7 @@ fn fresh_payload_at_age_zero_is_accepted() {
         &DelegationType::Attestation,
         &expiry(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -257,6 +258,7 @@ fn payload_at_exact_max_age_is_accepted() {
         &DelegationType::Attestation,
         &expiry(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -281,6 +283,7 @@ fn payload_one_ledger_over_max_age_is_rejected_then_retry_succeeds() {
             &DelegationType::Attestation,
             &expiry(&e),
             &stale,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -303,6 +306,7 @@ fn payload_one_ledger_over_max_age_is_rejected_then_retry_succeeds() {
         &DelegationType::Attestation,
         &expiry(&e),
         &retry,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -329,6 +333,7 @@ fn payload_one_ledger_in_future_is_rejected_then_retry_succeeds() {
             &DelegationType::Attestation,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -349,6 +354,7 @@ fn payload_one_ledger_in_future_is_rejected_then_retry_succeeds() {
         &DelegationType::Attestation,
         &expiry(&e),
         &retry,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -369,6 +375,7 @@ fn payload_with_u32_max_ledger_number_is_rejected_as_future() {
             &DelegationType::Attestation,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -408,6 +415,7 @@ fn precedence_domain_mismatch_wins_over_other_field_mismatches() {
             &DelegationType::Attestation,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -442,6 +450,7 @@ fn precedence_owner_mismatch_wins_over_target_and_contract_mismatches() {
             &DelegationType::Attestation,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -475,6 +484,7 @@ fn precedence_target_mismatch_wins_over_contract_mismatch() {
             &DelegationType::Attestation,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -506,6 +516,7 @@ fn contract_id_mismatch_is_rejected_without_consuming_nonce_then_retry_succeeds(
             &DelegationType::Attestation,
             &expiry(&e),
             &wrong,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -526,6 +537,7 @@ fn contract_id_mismatch_is_rejected_without_consuming_nonce_then_retry_succeeds(
         &DelegationType::Attestation,
         &expiry(&e),
         &correct,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -554,6 +566,7 @@ fn domain_mismatch_preserves_nonce_for_retry() {
             &DelegationType::Attestation,
             &expiry(&e),
             &wrong,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -574,6 +587,7 @@ fn domain_mismatch_preserves_nonce_for_retry() {
         &DelegationType::Attestation,
         &expiry(&e),
         &correct,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 }
@@ -605,6 +619,7 @@ fn replayed_payload_is_rejected_without_state_change_then_next_nonce_succeeds() 
         &DelegationType::Attestation,
         &expiry(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
     assert!(
@@ -621,6 +636,7 @@ fn replayed_payload_is_rejected_without_state_change_then_next_nonce_succeeds() 
             &DelegationType::Attestation,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -643,6 +659,7 @@ fn replayed_payload_is_rejected_without_state_change_then_next_nonce_succeeds() 
         &DelegationType::Management,
         &expiry(&e),
         &next,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 2);
 }
@@ -671,6 +688,7 @@ fn concurrent_nonce_race_allows_exactly_one_submission() {
         &DelegationType::Attestation,
         &expiry(&e),
         &payload,
+        &soroban_sdk::Bytes::new(&e),
     );
     assert_eq!(client.get_nonce(&owner), 1);
 
@@ -682,6 +700,7 @@ fn concurrent_nonce_race_allows_exactly_one_submission() {
             &DelegationType::Management,
             &expiry(&e),
             &payload,
+            &soroban_sdk::Bytes::new(&e),
         )
         .unwrap_err()
         .unwrap();
@@ -736,7 +755,13 @@ fn stale_revoke_is_rejected_and_delegation_remains_active_then_valid_revoke_succ
         signed_at,
     );
     let err = client
-        .try_execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &stale)
+        .try_execute_delegated_revoke(
+            &owner,
+            &delegate,
+            &DelegationType::Attestation,
+            &stale,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::PayloadTooOld.into());
@@ -759,7 +784,13 @@ fn stale_revoke_is_rejected_and_delegation_remains_active_then_valid_revoke_succ
         1,
         e.ledger().sequence(),
     );
-    client.execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &valid);
+    client.execute_delegated_revoke(
+        &owner,
+        &delegate,
+        &DelegationType::Attestation,
+        &valid,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&owner), 2);
     assert!(
         client
@@ -801,7 +832,12 @@ fn stale_revoke_attest_is_rejected_and_attestation_remains_active_then_valid_rev
         signed_at,
     );
     let err = client
-        .try_execute_delegated_revoke_attest(&attester, &subject, &stale)
+        .try_execute_delegated_revoke_attest(
+            &attester,
+            &subject,
+            &stale,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::PayloadTooOld.into());
@@ -821,7 +857,12 @@ fn stale_revoke_attest_is_rejected_and_attestation_remains_active_then_valid_rev
         1,
         e.ledger().sequence(),
     );
-    client.execute_delegated_revoke_attest(&attester, &subject, &valid);
+    client.execute_delegated_revoke_attest(
+        &attester,
+        &subject,
+        &valid,
+        &soroban_sdk::Bytes::new(&e),
+    );
     assert_eq!(client.get_nonce(&attester), 2);
     assert_eq!(
         client.get_attestation_status(&attester, &subject),
@@ -856,7 +897,13 @@ fn future_dated_revoke_is_rejected_and_delegation_remains_active() {
         future,
     );
     let err = client
-        .try_execute_delegated_revoke(&owner, &delegate, &DelegationType::Attestation, &payload)
+        .try_execute_delegated_revoke(
+            &owner,
+            &delegate,
+            &DelegationType::Attestation,
+            &payload,
+            &soroban_sdk::Bytes::new(&e),
+        )
         .unwrap_err()
         .unwrap();
     assert!(err == ContractError::TimestampInFuture.into());

@@ -49,7 +49,7 @@ fn dispute_count_reflects_total_created_not_active() {
     let _id2 = client.create_dispute(&creator2, &desc, &3600);
 
     // Cancel the first dispute.
-    client.cancel_dispute(&creator1, &id1);
+    client.cancel_dispute(&creator1, &id1, &None);
 
     // Counter must still be 2 — it tracks total created.
     assert_eq!(client.get_dispute_count(), 2);

@@ -114,8 +114,36 @@ cargo test -p credence_bond budget -- --nocapture
 
 ---
 
+## Delegation Contract (`credence_delegation`)
+
+Write-path ceilings enforced in `contracts/credence_delegation/src/test_budget_ceilings.rs`
+via `contracts/credence_delegation/src/test_budget_helper.rs`:
+
+| Entrypoint | CPU ceiling | Mem ceiling | Notes |
+|---|---:|---:|---|
+| `delegate` | 200 000 000 | 4 000 000 | Expiry validation, nonce consume, persistent store, TTL bumps, event |
+| `revoke_delegation` | 200 000 000 | 4 000 000 | Nonce consume, grace check, persistent update, event |
+| `revoke_attestation` | 200 000 000 | 4 000 000 | Nonce consume, attestation-type revocation, event |
+| `execute_delegated_delegate` | 300 000 000 | 6 000 000 | Domain payload verify, staleness guard, scheme dispatch, delegate |
+| `execute_delegated_revoke` | 300 000 000 | 6 000 000 | Domain payload verify, staleness guard, scheme dispatch, revoke |
+| `invalidate_nonce_range` | 200 000 000 | 4 000 000 | Monotonic span check, nonce update, event |
+| `cleanup_expired` | 200 000 000 | 4 000 000 | Expiry check, persistent remove, event |
+| `register_verifier` | 200 000 000 | 4 000 000 | Admin auth, scheme validation, instance write, audit + event |
+
+The delegation regression guard (`budget_regression_guard_fails`) uses
+`#[should_panic(expected = "budget ceiling EXCEEDED")]` so it runs by default
+in CI without `--ignored`.
+
+```sh
+# Run all delegation budget ceiling tests (including the regression guard):
+cargo test -p credence_delegation --locked budget
+```
+
+---
+
 ## Changelog
 
 | Date | Change | Reason |
 |---|---|---|
 | 2026-05-31 | Initial ceilings set at 2× baseline (commit `perf/bond-budget-ceilings`) | Issue #427 |
+| 2026-12-23 | Added `credence_delegation` write-path ceilings and un-ignored regression guard | Issue #1907 |

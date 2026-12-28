@@ -94,6 +94,10 @@ pub enum DataKey {
     IdentityAt(u32),
     /// Index position of an identity in the insertion index (persistent).
     IdentityIndex(Address),
+    /// Pending admin address proposed by `propose_admin` (instance).
+    ///
+    /// Present only while a proposal is in-flight; removed on accept or cancel.
+    PendingAdmin,
 }
 
 /// Extend the instance entry's TTL to the standard one-year window.

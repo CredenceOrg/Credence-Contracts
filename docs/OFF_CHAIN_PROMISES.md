@@ -98,8 +98,10 @@ Three entrypoints accept relayed payloads:
 | `execute_delegated_revoke` | `RevokeDelegation` | Revoke a management delegation |
 | `execute_delegated_revoke_attest` | `RevokeAttestation` | Revoke an attestation delegation |
 
-Each takes the same core parameters: `(owner, target, delegation_type, payload)`,
-with `execute_delegated_delegate` also requiring `expires_at`.
+All three take the owner/attester, target, payload, and a separate
+`signature: Bytes` argument. `execute_delegated_delegate` additionally takes
+`delegation_type` and `expires_at`; `execute_delegated_revoke` additionally
+takes `delegation_type`.
 
 ### Example call
 
@@ -110,6 +112,7 @@ client.execute_delegated_delegate(
     &DelegationType::Attestation,
     &expiry,
     &payload,              // ← the DelegatedActionPayload built off-chain
+    &signature,            // ← signs the canonical digest for non-Ed25519 schemes
 );
 ```
 
@@ -127,13 +130,12 @@ require_not_paused()
 ```
 Panics with `ContractError::ContractPaused` if the contract is paused.
 
-### 4.2 Owner authentication
+### 4.2 Scheme-specific authentication
 
-```
-owner.require_auth()
-```
-Soroban's built-in auth engine verifies the transaction signature (Ed25519).
-For non-Ed25519 schemes this alone does not prove ownership — see step 4.4.
+Ed25519 calls `owner.require_auth()` through the dispatcher. Secp256r1 and
+MLDSA44 do not require Ed25519 authorization; they are authenticated by the
+registered verifier using the canonical digest and the separate signature
+argument.
 
 ### 4.3 Domain-separated payload verification
 
@@ -155,12 +157,18 @@ A signature created for `execute_delegated_delegate` cannot be replayed against
 
 ```rust
 let scheme = domain::decode_scheme_safe(&payload);
-verifier::verify_delegated_signature(&e, &owner, &message, &signature, scheme.to_u32());
+// For delegate calls, bind the scope and expiry. Revocations use
+// `delegation_type` plus `None`; attestation revocations use Attestation + None.
+let digest =
+    domain::delegated_action_digest(&e, &payload, &delegation_type, Some(expires_at));
+verifier::verify_delegated_signature(&e, &owner, &digest, &signature, scheme.to_u32());
 ```
 
-- **Ed25519 (0):** Already verified by `owner.require_auth()` — no extra work.
+- **Ed25519 (0):** Verified by `owner.require_auth()` — no additional signature check.
 - **Secp256r1 / MLDSA44:** Dispatches to a registered verifier contract via
-  cross-contract call. Panics with `VerifierNotRegistered` if none is registered.
+  cross-contract call with the digest and signature bytes. Empty signatures
+  fail with `VerificationFailed`; an unregistered scheme fails with
+  `VerifierNotRegistered`.
 
 ### 4.5 Expiry validation (delegate only)
 

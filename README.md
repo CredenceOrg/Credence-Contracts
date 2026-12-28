@@ -177,6 +177,8 @@ Release Wasm for every deployable contract must stay within per-contract size ce
 - `docs/` — Feature docs (`EVENTS.md`, `rolling-bonds.md`, `early-exit.md`, `slashing.md`, `tier-system.md`, `delegation.md`, `emergency.md`, `UPGRADE.md`)
   - Performance: [operation costs](docs/operation-costs.md) for storage writes, events, and cross-contract calls
 - `docs/` — Feature docs (`EVENTS.md`, `PATTERNS_EVENTS.md`, `DEDUP_POLICY.md`, `rolling-bonds.md`, `early-exit.md`, `slashing.md`, `tier-system.md`, `delegation.md`, `emergency.md`, `UPGRADE.md`, `TIME_UNITS.md`)
+  - Balance keying: [balance-keying.md](docs/balance-keying.md)
+  - Registry pause state: [credence-registry-pause-state.md](docs/credence-registry-pause-state.md)
 
 **Known simplifications:** See [docs/known-simplifications.md](docs/known-simplifications.md) for a complete list of intentional limitations and production paths. See [docs/crates.md](docs/crates.md) for how the crates fit together, their dependency graph, and why they are structured this way.
 

@@ -35,8 +35,8 @@ mod immutable_config_tests {
 
     /// Register a fresh, *uninitialized* contract and return its address.
     fn deploy_uninitialized(env: &Env) -> Address {
-        let contract = create_contract();
-        env.register_contract(None, AdminContract)
+        let _contract = create_contract();
+        env.register(AdminContract, ())
     }
 
     /// Register and initialize a contract, returning `(address, super_admin)`.

@@ -95,7 +95,7 @@ fn test_create_multiple_bonds_in_batch() {
     client.create_bond(
         &unaddressed,
         &4000,
-        credence_math::SECONDS_PER_DAY,
+        &credence_math::SECONDS_PER_DAY,
         &false,
         &0,
     );

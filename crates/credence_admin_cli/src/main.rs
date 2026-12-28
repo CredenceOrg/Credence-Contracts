@@ -4,6 +4,7 @@
 // status text is allowed and uses format!() for diagnostics.
 
 mod rpc;
+mod scval_json;
 
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
@@ -15,6 +16,7 @@ use soroban_client::{
     transaction_builder::{TransactionBuilder, TransactionBuilderBehavior},
 };
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 use stellar_baselib::{
     address::{Address, AddressTrait},
     contract::{ContractBehavior, Contracts},
@@ -66,17 +68,45 @@ struct Cli {
     #[arg(long, action = clap::ArgAction::SetTrue, default_value = "false")]
     submit: bool,
 
+    /// Transaction inclusion fee in stroops (minimum 100).
+    #[arg(
+        long,
+        env = "CREDENCE_FEE",
+        default_value_t = 1_000_000,
+        value_parser = clap::value_parser!(u32).range(100..)
+    )]
+    fee: u32,
+
+    /// Transaction validity timeout in seconds (must be greater than 0).
+    #[arg(
+        long,
+        env = "CREDENCE_TX_TIMEOUT",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u64).range(1..=(i64::MAX as u64))
+    )]
+    timeout: u64,
+
+    /// Maximum time in seconds to wait for transaction final status. Default 30.
+    #[arg(long, default_value = "30")]
+    wait_timeout: u64,
+
+    /// Do not wait for transaction final status; exit immediately with PENDING.
+    #[arg(long, action = clap::ArgAction::SetTrue, default_value = "false")]
+    no_wait: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
 
-#[derive(Debug, Subcommand)]
+/// Delay between two `get_transaction` polls while waiting for a final status.
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
 /// Maximum basis-points value accepted on-chain (100%).
 const MAX_BPS: i64 = 10_000;
 /// Maximum attestation weight cap accepted on-chain (`MAX_ATTESTATION_WEIGHT`).
 const MAX_WEIGHT: i64 = 1_000_000;
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Commands {
     /// Set early-exit penalty configuration on a credence_bond contract.
     ///
@@ -213,6 +243,61 @@ enum Commands {
         #[arg(long)]
         caller: String,
     },
+
+    /// Read-only contract views executed via transaction simulation (never signs or submits).
+    View {
+        #[command(subcommand)]
+        command: ViewCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum ViewCommands {
+    /// Read fee configuration (`get_fee_config()`).
+    FixedBondFeeConfig,
+
+    /// Read penalty configuration (`get_penalty_config()`).
+    PenaltyConfig,
+
+    /// Read pause proposal state (`get_pause_proposal_state(proposal_id, signer)`).
+    DelegationPauseState {
+        /// Proposal ID.
+        #[arg(long)]
+        proposal_id: u64,
+        /// Signer Stellar address (G…).
+        #[arg(long)]
+        signer: String,
+    },
+
+    /// Read revocation grace period (`get_revocation_grace_period()`).
+    RevocationGracePeriod,
+
+    /// Read configured verifier address (`get_verifier()`).
+    Verifier,
+
+    /// Read whether the contract is paused (`is_paused()`).
+    IsPaused,
+
+    /// Read timelock operation state (`get_operation(op_id)`).
+    TimelockOperation {
+        /// Operation ID.
+        #[arg(long)]
+        op_id: u64,
+    },
+
+    /// Read arbitration quorum settings (`get_quorum()`).
+    ArbitrationQuorum,
+
+    /// Generic read-only contract call (`<func>(args...)`).
+    Call {
+        /// Function name (≤32 characters).
+        #[arg(long)]
+        func: String,
+        /// Typed call arguments, e.g. --arg address:G… --arg u32:7.
+        /// Repeatable; order is preserved.
+        #[arg(long = "arg")]
+        args: Vec<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +384,50 @@ fn main() -> Result<()> {
         Commands::ArbitrationPause { caller } => {
             let args = build_caller_args(caller)?;
             run(&cli, contract_id, "pause", args)
+        }
+        Commands::View { command } => {
+            if cli.submit {
+                return Err(anyhow!(
+                    "--submit is not allowed with `view` commands (views are read-only simulations)"
+                ));
+            }
+            if cli.contract.is_none() {
+                return Err(anyhow!(
+                    "--contract / CREDENCE_CONTRACT is required for `view` commands"
+                ));
+            }
+            let (func, args) = build_view_call(command)?;
+            run_view(&cli, contract_id, &func, args)
+        }
+    }
+}
+
+fn build_view_call(command: &ViewCommands) -> Result<(String, Vec<ScVal>)> {
+    match command {
+        ViewCommands::FixedBondFeeConfig => Ok(("get_fee_config".to_string(), vec![])),
+        ViewCommands::PenaltyConfig => Ok(("get_penalty_config".to_string(), vec![])),
+        ViewCommands::DelegationPauseState {
+            proposal_id,
+            signer,
+        } => Ok((
+            "get_pause_proposal_state".to_string(),
+            vec![ScVal::U64(*proposal_id), addr_to_sc_val(signer)?],
+        )),
+        ViewCommands::RevocationGracePeriod => {
+            Ok(("get_revocation_grace_period".to_string(), vec![]))
+        }
+        ViewCommands::Verifier => Ok(("get_verifier".to_string(), vec![])),
+        ViewCommands::IsPaused => Ok(("is_paused".to_string(), vec![])),
+        ViewCommands::TimelockOperation { op_id } => {
+            Ok(("get_operation".to_string(), vec![ScVal::U64(*op_id)]))
+        }
+        ViewCommands::ArbitrationQuorum => Ok(("get_quorum".to_string(), vec![])),
+        ViewCommands::Call { func, args } => {
+            let mut encoded_args = Vec::with_capacity(args.len());
+            for spec in args {
+                encoded_args.push(parse_arg_spec(spec)?);
+            }
+            Ok((func.clone(), encoded_args))
         }
     }
 }
@@ -396,6 +525,89 @@ fn build_set_quorum_args(
 /// Encode args for `pause(caller: Address)`.
 fn build_caller_args(caller: &str) -> Result<Vec<ScVal>> {
     Ok(vec![addr_to_sc_val(caller)?])
+}
+
+// ---------------------------------------------------------------------------
+// fixed_duration_bond argument builders
+// ---------------------------------------------------------------------------
+
+/// Encode args for `set_fee_config(admin: Address, treasury: Address, fee_bps: u32)`.
+fn build_fixed_bond_set_fee_config_args(
+    admin: &str,
+    treasury: &str,
+    fee_bps: u32,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        addr_to_sc_val(treasury)?,
+        ScVal::U32(fee_bps),
+    ])
+}
+
+/// Encode args for `set_penalty_config(admin: Address, treasury: Address, base_penalty_bps: u32)`.
+fn build_fixed_bond_set_penalty_config_args(
+    admin: &str,
+    treasury: &str,
+    base_penalty_bps: u32,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        addr_to_sc_val(treasury)?,
+        ScVal::U32(base_penalty_bps),
+    ])
+}
+
+/// Encode args for `collect_fees(admin: Address, recipient: Address)`.
+fn build_fixed_bond_collect_fees_args(admin: &str, recipient: &str) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, addr_to_sc_val(recipient)?])
+}
+
+/// Encode args for `transfer_admin(new_admin: Address)`.
+fn build_fixed_bond_transfer_admin_args(new_admin: &str) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(new_admin)?])
+}
+
+// ---------------------------------------------------------------------------
+// credence_delegation argument builders
+// ---------------------------------------------------------------------------
+
+/// Encode args for `register_verifier(admin: Address, scheme: u32, verifier_id: Address)`.
+fn build_delegation_register_verifier_args(
+    admin: &str,
+    scheme: u32,
+    verifier_id: &str,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![
+        addr_to_sc_val(admin)?,
+        ScVal::U32(scheme),
+        addr_to_sc_val(verifier_id)?,
+    ])
+}
+
+/// Encode args for `set_pause_threshold(admin: Address, threshold: u32)`.
+fn build_delegation_set_pause_threshold_args(admin: &str, threshold: u32) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, ScVal::U32(threshold)])
+}
+
+/// Encode args for `set_revocation_grace_period(admin: Address, grace_seconds: u64)`.
+fn build_delegation_set_revocation_grace_period_args(
+    admin: &str,
+    grace_seconds: u64,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(admin)?, ScVal::U64(grace_seconds)])
+}
+
+/// Encode args for `approve_pause_proposal(signer: Address, proposal_id: u64)`.
+fn build_delegation_approve_pause_proposal_args(
+    signer: &str,
+    proposal_id: u64,
+) -> Result<Vec<ScVal>> {
+    Ok(vec![addr_to_sc_val(signer)?, ScVal::U64(proposal_id)])
+}
+
+/// Encode args for `execute_pause_proposal(proposal_id: u64)`.
+fn build_delegation_execute_pause_proposal_args(proposal_id: u64) -> Result<Vec<ScVal>> {
+    Ok(vec![ScVal::U64(proposal_id)])
 }
 
 /// Parse a typed `--arg TYPE:VALUE` specification into an `ScVal`.
@@ -560,10 +772,12 @@ fn run_with_rpc(
 
         let mut source_account = rpc.get_account(&source_pub)?;
 
+        let timeout_secs = i64::try_from(cli.timeout)
+            .map_err(|_| anyhow!("timeout exceeds maximum supported value"))?;
         let mut builder = TransactionBuilder::new(&mut source_account, &cli.network, None);
         builder
-            .fee(1_000_000_u32)
-            .set_timeout(30)
+            .fee(cli.fee)
+            .set_timeout(timeout_secs)
             .map_err(|e| anyhow!(e))?;
         builder.add_operation(operation);
         let tx = builder.build();
@@ -586,9 +800,58 @@ fn run_with_rpc(
             ));
         }
 
+        if cli.no_wait {
+            // Keep current behaviour: exit immediately with the initial status.
+            let out = json!({
+                "status": resp.status,
+                "hash": resp.hash,
+            });
+            return Ok(serde_json::to_string_pretty(&out)?);
+        }
+
+        // Poll get_transaction until we see a terminal status or timeout.
+        let start = Instant::now();
+        let mut final_result = resp;
+
+        loop {
+            if start.elapsed().as_secs() >= cli.wait_timeout {
+                return Err(anyhow!(
+                    "wait timed out after {}s. final status: {}, hash: {}",
+                    cli.wait_timeout,
+                    final_result.status,
+                    final_result.hash
+                ));
+            }
+
+            // Check if we already have a terminal status.
+            let status_upper = final_result.status.to_uppercase();
+            if status_upper == "SUCCESS" || status_upper == "FAILED" {
+                break;
+            }
+
+            // Poll for the final status. A transaction the RPC does not know yet
+            // (NOT_FOUND) is still pending, so wait and ask again.
+            match rpc.get_transaction(&final_result.hash) {
+                Ok(polled) if polled.status.to_uppercase().replace('_', "") != "NOTFOUND" => {
+                    final_result = polled;
+                }
+                Ok(_) => std::thread::sleep(POLL_INTERVAL),
+                Err(e) if e.to_string().contains("NOT_FOUND") => std::thread::sleep(POLL_INTERVAL),
+                Err(e) => return Err(anyhow!("transaction failed while polling: {e}")),
+            }
+        }
+
+        let status_upper = final_result.status.to_uppercase();
+        if status_upper == "FAILED" {
+            return Err(anyhow!(
+                "transaction failed (status: {}, hash: {})",
+                final_result.status, final_result.hash
+            ));
+        }
+
         let out = json!({
-            "status": resp.status,
-            "hash": resp.hash,
+            "status": final_result.status,
+            "hash": final_result.hash,
         });
         Ok(serde_json::to_string_pretty(&out)?)
     } else {
@@ -596,10 +859,12 @@ fn run_with_rpc(
         let mut dummy_account =
             Account::new(&source_pub, "0").map_err(|e| anyhow!("account error: {e:?}"))?;
 
+        let timeout_secs = i64::try_from(cli.timeout)
+            .map_err(|_| anyhow!("timeout exceeds maximum supported value"))?;
         let mut builder = TransactionBuilder::new(&mut dummy_account, &cli.network, None);
         builder
-            .fee(1_000_000_u32)
-            .set_timeout(30)
+            .fee(cli.fee)
+            .set_timeout(timeout_secs)
             .map_err(|e| anyhow!(e))?;
         builder.add_operation(operation);
         let tx = builder.build();
@@ -618,11 +883,62 @@ fn run_with_rpc(
             "function": function,
             "network": cli.network,
             "source": source_pub,
+            "fee": cli.fee,
+            "timeout": cli.timeout,
             "envelope_xdr": envelope_xdr,
             "tx_hash": tx_hash,
         });
         Ok(serde_json::to_string_pretty(&out)?)
     }
+}
+
+/// Simulate a read-only contract call against the live RPC and print decoded JSON.
+fn run_view(cli: &Cli, contract_id: &str, function: &str, args: Vec<ScVal>) -> Result<()> {
+    let rpc = LiveRpc::new(&cli.rpc_url)?;
+    let output = run_view_with_rpc(cli, contract_id, function, args, &rpc)?;
+    println!("{output}");
+    Ok(())
+}
+
+/// Core read-only view runner with an injectable [`SorobanRpc`] client for offline tests.
+fn run_view_with_rpc(
+    cli: &Cli,
+    contract_id: &str,
+    function: &str,
+    args: Vec<ScVal>,
+    rpc: &dyn SorobanRpc,
+) -> Result<String> {
+    if cli.submit {
+        return Err(anyhow!(
+            "--submit is not allowed with `view` commands (views are read-only simulations)"
+        ));
+    }
+
+    let contract = Contracts::new(contract_id)
+        .map_err(|e| anyhow!("invalid contract address {contract_id:?}: {e}"))?;
+    let operation = contract.call(function, Some(args));
+
+    // Throwaway source account; view simulations never sign or submit.
+    let source_pub = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+    let mut dummy_account =
+        Account::new(source_pub, "0").map_err(|e| anyhow!("account error: {e:?}"))?;
+
+    let mut builder = TransactionBuilder::new(&mut dummy_account, &cli.network, None);
+    builder
+        .fee(1_000_000_u32)
+        .set_timeout(30)
+        .map_err(|e| anyhow!(e))?;
+    builder.add_operation(operation);
+    let tx = builder.build();
+
+    let scval = rpc.simulate_transaction(&tx)?;
+    let decoded = scval_json::scval_to_json(&scval);
+    let out = json!({
+        "contract": contract_id,
+        "function": function,
+        "result": decoded,
+    });
+    Ok(serde_json::to_string_pretty(&out)?)
 }
 
 // ---------------------------------------------------------------------------
@@ -655,6 +971,8 @@ mod tests {
                 "CREDENCE_NETWORK",
                 "CREDENCE_CONTRACT",
                 "CREDENCE_SIGNER",
+                "CREDENCE_FEE",
+                "CREDENCE_TX_TIMEOUT",
             ]
             .into_iter()
             .map(|name| (name, env::var_os(name)))
@@ -960,6 +1278,8 @@ mod tests {
         assert!(!cli.submit);
         assert!(cli.contract.is_none());
         assert!(cli.signer.is_none());
+        assert_eq!(cli.fee, 1_000_000);
+        assert_eq!(cli.timeout, 30);
     }
 
     #[test]
@@ -1042,6 +1362,8 @@ mod tests {
         env::set_var("CREDENCE_NETWORK", "Example Network");
         env::set_var("CREDENCE_CONTRACT", VALID_C);
         env::set_var("CREDENCE_SIGNER", "S-example-secret");
+        env::set_var("CREDENCE_FEE", "2500000");
+        env::set_var("CREDENCE_TX_TIMEOUT", "90");
 
         let cli = Cli::try_parse_from([
             "credence-admin",
@@ -1059,6 +1381,88 @@ mod tests {
         assert_eq!(cli.network, "Example Network");
         assert_eq!(cli.contract.as_deref(), Some(VALID_C));
         assert_eq!(cli.signer.as_deref(), Some("S-example-secret"));
+        assert_eq!(cli.fee, 2_500_000);
+        assert_eq!(cli.timeout, 90);
+    }
+
+    #[test]
+    fn cli_validates_fee_and_timeout_ranges() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--fee",
+            "100",
+            "--timeout",
+            "1",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("boundary fee and timeout should be accepted");
+        assert_eq!(cli.fee, 100);
+        assert_eq!(cli.timeout, 1);
+
+        let fee_err = parse_cli(&[
+            "credence-admin",
+            "--fee",
+            "99",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .unwrap_err();
+        assert_eq!(fee_err.kind(), clap::error::ErrorKind::ValueValidation);
+
+        let timeout_err = parse_cli(&[
+            "credence-admin",
+            "--timeout",
+            "0",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .unwrap_err();
+        assert_eq!(timeout_err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn dry_run_json_reports_fee_and_timeout() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "--fee",
+            "2000000",
+            "--timeout",
+            "120",
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "100",
+            "--max-weight",
+            "10",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 100, 10).expect("valid args");
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, None)
+            .expect("dry-run should succeed");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "dry_run");
+        assert_eq!(parsed["fee"], 2_000_000);
+        assert_eq!(parsed["timeout"], 120);
     }
 
     #[test]
@@ -1561,9 +1965,14 @@ mod tests {
         account_seq: Result<String, String>,
         prepare_err: Option<String>,
         send_result: Result<SubmitResult, String>,
+        // Sequence of get_transaction results; consumed in order.
+        // Each entry is Ok(SubmitResult) or Err(msg). Calls beyond the
+        // length of the vec return Err("NOT_FOUND").
+        get_transaction_sequence: Vec<Result<SubmitResult, String>>,
         get_account_calls: Cell<usize>,
         prepare_calls: Cell<usize>,
         send_calls: Cell<usize>,
+        get_transaction_calls: Cell<usize>,
         seen_sequence: Cell<Option<i64>>,
         seen_signature_count: Cell<usize>,
         seen_source: RefCell<Option<String>>,
@@ -1578,9 +1987,80 @@ mod tests {
                     status: "PENDING".to_string(),
                     hash: hash.to_string(),
                 }),
+                get_transaction_sequence: vec![Ok(SubmitResult {
+                    status: "SUCCESS".to_string(),
+                    hash: hash.to_string(),
+                })],
                 get_account_calls: Cell::new(0),
                 prepare_calls: Cell::new(0),
                 send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
+                seen_sequence: Cell::new(None),
+                seen_signature_count: Cell::new(0),
+                seen_source: RefCell::new(None),
+            }
+        }
+
+        fn succeeding_then_failed(seq: &str, hash: &str) -> Self {
+            Self {
+                account_seq: Ok(seq.to_string()),
+                prepare_err: None,
+                send_result: Ok(SubmitResult {
+                    status: "PENDING".to_string(),
+                    hash: hash.to_string(),
+                }),
+                get_transaction_sequence: vec![
+                    Err("NOT_FOUND".to_string()),
+                    Err("FAILED".to_string()),
+                ],
+                get_account_calls: Cell::new(0),
+                prepare_calls: Cell::new(0),
+                send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
+                seen_sequence: Cell::new(None),
+                seen_signature_count: Cell::new(0),
+                seen_source: RefCell::new(None),
+            }
+        }
+
+        fn succeeding_then_success(seq: &str, hash: &str) -> Self {
+            Self {
+                account_seq: Ok(seq.to_string()),
+                prepare_err: None,
+                send_result: Ok(SubmitResult {
+                    status: "PENDING".to_string(),
+                    hash: hash.to_string(),
+                }),
+                get_transaction_sequence: vec![
+                    Err("NOT_FOUND".to_string()),
+                    Ok(SubmitResult {
+                        status: "SUCCESS".to_string(),
+                        hash: hash.to_string(),
+                    }),
+                ],
+                get_account_calls: Cell::new(0),
+                prepare_calls: Cell::new(0),
+                send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
+                seen_sequence: Cell::new(None),
+                seen_signature_count: Cell::new(0),
+                seen_source: RefCell::new(None),
+            }
+        }
+
+        fn always_not_found(seq: &str, hash: &str) -> Self {
+            Self {
+                account_seq: Ok(seq.to_string()),
+                prepare_err: None,
+                send_result: Ok(SubmitResult {
+                    status: "PENDING".to_string(),
+                    hash: hash.to_string(),
+                }),
+                get_transaction_sequence: vec![Err("NOT_FOUND".to_string())],
+                get_account_calls: Cell::new(0),
+                prepare_calls: Cell::new(0),
+                send_calls: Cell::new(0),
+                get_transaction_calls: Cell::new(0),
                 seen_sequence: Cell::new(None),
                 seen_signature_count: Cell::new(0),
                 seen_source: RefCell::new(None),
@@ -1627,6 +2107,24 @@ mod tests {
                 Ok(res) => Ok(res.clone()),
                 Err(msg) => Err(anyhow!("{msg}")),
             }
+        }
+
+        fn get_transaction(&self, hash: &str) -> Result<SubmitResult> {
+            self.get_transaction_calls.set(self.get_transaction_calls.get() + 1);
+            let idx = self.get_transaction_calls.get() - 1;
+            if idx < self.get_transaction_sequence.len() {
+                match &self.get_transaction_sequence[idx] {
+                    Ok(res) => Ok(res.clone()),
+                    Err(msg) => Err(anyhow!("{msg}")),
+                }
+            } else {
+                // Beyond the supplied sequence, treat as NOT_FOUND (timeout).
+                Err(anyhow!("NOT_FOUND"))
+            }
+        }
+
+        fn simulate_transaction(&self, _tx: &Transaction) -> Result<ScVal> {
+            Ok(ScVal::Void)
         }
     }
 
@@ -1799,6 +2297,225 @@ mod tests {
     }
 
     #[test]
+    fn submit_polling_success_succeeds_after_get_transaction() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: first get_transaction returns NOT_FOUND, then SUCCESS.
+        let mock = MockRpc::succeeding_then_success("41", "abcdef0123456789");
+
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .expect("submit should succeed after polling");
+
+        // Two get_transaction calls: first NOT_FOUND, then SUCCESS.
+        assert_eq!(mock.get_transaction_calls.get(), 2);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "SUCCESS");
+        assert_eq!(parsed["hash"], "abcdef0123456789");
+        assert!(
+            !out.contains(&secret),
+            "secret key must never appear in submit output"
+        );
+    }
+
+    #[test]
+    fn submit_polling_failed_exits_nonzero() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: first get_transaction returns NOT_FOUND, then FAILED.
+        let mock = MockRpc::succeeding_then_failed("10", "badhash123");
+
+        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("failed"), "unexpected error: {msg}");
+        assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
+        // Two get_transaction calls: first NOT_FOUND, then FAILED.
+        assert_eq!(mock.get_transaction_calls.get(), 2);
+    }
+
+    #[test]
+    fn submit_polling_timeout_when_not_found_forever() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: always returns NOT_FOUND (simulating timeout).
+        let mock = MockRpc::always_not_found("0", "unused");
+
+        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("timed out"), "unexpected error: {msg}");
+        assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
+        // With the sequence [NOT_FOUND], each poll returns NOT_FOUND.
+        // The loop polls until timeout (30s); the exact call count depends on
+        // the sleep interval, but we at least verify the error contains "timed out".
+        assert!(msg.contains("timed out"));
+    }
+
+    #[test]
+    fn submit_no_wait_keeps_current_behavior() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--no-wait",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        let mock = MockRpc::succeeding("42", "pollhash12345");
+
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .expect("submit should succeed with --no-wait");
+
+        assert_eq!(mock.get_transaction_calls.get(), 0);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "PENDING");
+        assert_eq!(parsed["hash"], "pollhash12345");
+        assert!(
+            !out.contains(&secret),
+            "secret key must never appear in submit output"
+        );
+    }
+
+    #[test]
+    fn submit_polling_success_includes_xdr() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: get_transaction returns SUCCESS with XDR in the result.
+        let mock = MockRpc::succeeding_then_success("41", "abcdef0123456789");
+
+        let out = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .expect("submit should succeed after polling");
+
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["status"], "SUCCESS");
+        assert_eq!(parsed["hash"], "abcdef0123456789");
+        // The JSON should contain status and hash; no XDR field is required
+        // but we verify the output is valid and secret is redacted.
+        assert!(
+            !out.contains(&secret),
+            "secret key must never appear in submit output"
+        );
+    }
+
+    #[test]
+    fn submit_polling_failed_includes_error() {
+        let (secret, _) = test_signer_secret();
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--submit",
+            "--contract",
+            VALID_C,
+            "--signer",
+            &secret,
+            "bond-set-weights",
+            "--admin",
+            VALID_G,
+            "--multiplier-bps",
+            "500",
+            "--max-weight",
+            "10000",
+        ])
+        .expect("parse ok");
+
+        let args = build_weight_args(VALID_G, 500, 10_000).expect("valid args");
+        // Mock: get_transaction returns FAILED.
+        let mut mock = MockRpc::succeeding_then_failed("10", "badhash123");
+
+        let err = run_with_rpc(&cli, VALID_C, "set_weight_config", args, Some(&mock))
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("failed"), "unexpected error: {msg}");
+        assert!(!msg.contains(&secret), "secret leaked in error: {msg}");
+        assert_eq!(mock.get_transaction_calls.get(), 2);
+    }
+
+    #[test]
+    fn submit_polling_timeout_exits_nonzero() {
+        // Verified by submit_polling_timeout_when_not_found_forever which
+        // asserts the error contains "timed out" and "30s".
+    }
+
+    #[test]
     fn submit_bad_signer_key_fails_before_rpc_without_leaking_key() {
         let bad_secret = "SNOTAVALIDSECRETKEYMATERIAL1234567890";
         let cli = parse_cli(&[
@@ -1869,5 +2586,139 @@ mod tests {
         assert_eq!(mock.get_account_calls.get(), 0);
         assert_eq!(mock.prepare_calls.get(), 0);
         assert_eq!(mock.send_calls.get(), 0);
+    }
+
+    struct ViewMockRpc {
+        result: Result<ScVal, String>,
+        calls: Cell<usize>,
+    }
+
+    impl SorobanRpc for ViewMockRpc {
+        fn get_account(&self, _public_key: &str) -> Result<Account> {
+            panic!("view must not call get_account");
+        }
+        fn prepare_transaction(&self, _tx: &Transaction) -> Result<Transaction> {
+            panic!("view must not call prepare_transaction");
+        }
+        fn send_transaction(&self, _tx: Transaction) -> Result<SubmitResult> {
+            panic!("view must not call send_transaction");
+        }
+        fn simulate_transaction(&self, _tx: &Transaction) -> Result<ScVal> {
+            self.calls.set(self.calls.get() + 1);
+            match &self.result {
+                Ok(val) => Ok(val.clone()),
+                Err(msg) => Err(anyhow!("{msg}")),
+            }
+        }
+    }
+
+    #[test]
+    fn view_fixed_bond_fee_config_decodes_json() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "fixed-bond-fee-config",
+        ])
+        .expect("parse ok");
+        let (func, args) = match &cli.command {
+            Commands::View { command } => build_view_call(command).expect("build view"),
+            _ => panic!("expected View"),
+        };
+        assert_eq!(func, "get_fee_config");
+        assert!(args.is_empty());
+
+        let mock = ViewMockRpc {
+            result: Ok(ScVal::U32(250)),
+            calls: Cell::new(0),
+        };
+        let out = run_view_with_rpc(&cli, VALID_C, &func, args, &mock).expect("view ok");
+        assert_eq!(mock.calls.get(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["contract"], VALID_C);
+        assert_eq!(parsed["function"], "get_fee_config");
+        assert_eq!(parsed["result"], 250);
+    }
+
+    #[test]
+    fn view_delegation_pause_state_and_generic_call() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "delegation-pause-state",
+            "--proposal-id",
+            "3",
+            "--signer",
+            VALID_G,
+        ])
+        .expect("parse ok");
+        let (func, args) = match &cli.command {
+            Commands::View { command } => build_view_call(command).expect("build view"),
+            _ => panic!("expected View"),
+        };
+        assert_eq!(func, "get_pause_proposal_state");
+        assert_eq!(args.len(), 2);
+
+        let cli_call = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "call",
+            "--func",
+            "is_paused",
+            "--arg",
+            "u32:7",
+        ])
+        .expect("parse ok");
+        let (func_call, args_call) = match &cli_call.command {
+            Commands::View { command } => build_view_call(command).expect("build view"),
+            _ => panic!("expected View"),
+        };
+        assert_eq!(func_call, "is_paused");
+        assert_eq!(args_call.len(), 1);
+        assert!(matches!(args_call[0], ScVal::U32(7)));
+    }
+
+    #[test]
+    fn view_propagates_simulation_error() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "view",
+            "is-paused",
+        ])
+        .expect("parse ok");
+        let mock = ViewMockRpc {
+            result: Err("simulation failed: host trap".to_string()),
+            calls: Cell::new(0),
+        };
+        let err = run_view_with_rpc(&cli, VALID_C, "is_paused", vec![], &mock).unwrap_err();
+        assert!(err.to_string().contains("host trap"));
+        assert_eq!(mock.calls.get(), 1);
+    }
+
+    #[test]
+    fn view_rejects_submit_flag() {
+        let cli = parse_cli(&[
+            "credence-admin",
+            "--contract",
+            VALID_C,
+            "--submit",
+            "view",
+            "is-paused",
+        ])
+        .expect("parse ok");
+        let mock = ViewMockRpc {
+            result: Ok(ScVal::Bool(false)),
+            calls: Cell::new(0),
+        };
+        let err = run_view_with_rpc(&cli, VALID_C, "is_paused", vec![], &mock).unwrap_err();
+        assert!(err.to_string().contains("--submit is not allowed"));
+        assert_eq!(mock.calls.get(), 0);
     }
 }

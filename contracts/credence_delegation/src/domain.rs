@@ -27,7 +27,9 @@
 //! transmitting payloads should always set the scheme explicitly.
 
 use credence_errors::ContractError;
-use soroban_sdk::{contracttype, panic_with_error, Address, Env, String};
+use soroban_sdk::{
+    contracttype, panic_with_error, xdr::ToXdr, Address, Bytes, Env, IntoVal, String, Val, Vec,
+};
 
 pub use crate::verifier::SchemeTag;
 
@@ -70,11 +72,9 @@ pub enum DomainTag {
 /// Typed payload that must be hashed and signed by `owner` before a relayer
 /// can submit a delegated action on their behalf.
 ///
-/// The Soroban runtime does not expose EIP-712 natively, but the same
-/// guarantees are achieved by requiring callers to pass this struct explicitly
-/// and by verifying `owner.require_auth()` with the env's built-in
-/// authorisation mechanism — which itself binds the call to the contract
-/// address and ledger network.
+/// The payload fields are bound into a canonical XDR digest for registered
+/// non-Ed25519 verifiers. Ed25519 remains authorized by Soroban's built-in
+/// `owner.require_auth()` mechanism.
 ///
 /// ## Backwards Compatibility
 ///
@@ -159,6 +159,52 @@ pub fn verify_payload(
     if payload.contract_id != e.current_contract_address() {
         panic_with_error!(e, ContractError::ContractIdMismatch);
     }
+    if payload.signature_domain != String::from_str(e, SIGNATURE_DOMAIN) {
+        panic_with_error!(e, ContractError::DomainMismatch);
+    }
+}
+
+/// Hash the canonical signed authorization fields for a relayed action.
+///
+/// The hash is SHA-256 over the XDR encoding of a Soroban `Vec<Val>` with
+/// fields in this order: signature domain, stable domain tag (`0` delegate,
+/// `1` revoke delegation, `2` revoke attestation), owner, target, contract ID,
+/// nonce, scheme, signing ledger sequence, and stable delegation type (`0`
+/// attestation, `1` management). Delegate actions append `expires_at`; revoke
+/// actions do not. The delegation type is included so a signature cannot be
+/// reused to change the permission scope.
+pub fn delegated_action_digest(
+    e: &Env,
+    payload: &DelegatedActionPayload,
+    delegation_type: &crate::DelegationType,
+    expires_at: Option<u64>,
+) -> Bytes {
+    let domain_tag = match &payload.domain {
+        DomainTag::Delegate => 0_u32,
+        DomainTag::RevokeDelegation => 1_u32,
+        DomainTag::RevokeAttestation => 2_u32,
+    };
+    let delegation_type_tag = match delegation_type {
+        crate::DelegationType::Attestation => 0_u32,
+        crate::DelegationType::Management => 1_u32,
+    };
+
+    let mut fields: Vec<Val> = Vec::new(e);
+    fields.push_back(payload.signature_domain.clone().into_val(e));
+    fields.push_back(domain_tag.into_val(e));
+    fields.push_back(payload.owner.clone().into_val(e));
+    fields.push_back(payload.target.clone().into_val(e));
+    fields.push_back(payload.contract_id.clone().into_val(e));
+    fields.push_back(payload.nonce.into_val(e));
+    fields.push_back(payload.scheme.into_val(e));
+    fields.push_back(payload.ledger_number.into_val(e));
+    fields.push_back(delegation_type_tag.into_val(e));
+    if let Some(expires_at) = expires_at {
+        fields.push_back(expires_at.into_val(e));
+    }
+
+    let digest = e.crypto().sha256(&fields.to_val().to_xdr(e));
+    Bytes::from_slice(e, &digest.to_array())
 }
 
 /// Safely decode a scheme tag from the payload, defaulting to Ed25519 for
@@ -252,5 +298,121 @@ pub fn check_payload_age(e: &Env, payload: &DelegatedActionPayload) {
     // Now current >= signed_at is guaranteed, so subtraction is safe.
     if current.saturating_sub(signed_at) > MAX_PAYLOAD_AGE_LEDGERS {
         panic_with_error!(e, ContractError::PayloadTooOld);
+    }
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+    use crate::DelegationType;
+    use soroban_sdk::testutils::Address as _;
+
+    fn management_digest(e: &Env, payload: &DelegatedActionPayload) -> Bytes {
+        delegated_action_digest(e, payload, &DelegationType::Management, Some(1_700_000_123))
+    }
+
+    #[test]
+    fn delegated_action_digest_has_pinned_xdr_vector() {
+        let e = Env::default();
+        let payload = DelegatedActionPayload {
+            domain: DomainTag::Delegate,
+            owner: Address::from_str(
+                &e,
+                "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+            ),
+            target: Address::from_str(
+                &e,
+                "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
+            ),
+            contract_id: Address::from_str(
+                &e,
+                "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+            ),
+            nonce: 7,
+            scheme: SchemeTag::Secp256r1.to_u32(),
+            ledger_number: 1234,
+            signature_domain: String::from_str(&e, SIGNATURE_DOMAIN),
+        };
+        let digest = delegated_action_digest(
+            &e,
+            &payload,
+            &DelegationType::Management,
+            Some(1_700_000_123),
+        );
+
+        assert_eq!(
+            digest,
+            Bytes::from_slice(
+                &e,
+                &[
+                    0x47, 0x2b, 0xf0, 0x11, 0x12, 0xfa, 0x0c, 0xa5, 0xbe, 0x0e, 0x50, 0xca, 0xcb,
+                    0x45, 0xb4, 0x8c, 0x3a, 0x58, 0x39, 0xe1, 0x8d, 0xe3, 0xf3, 0xec, 0x37, 0x09,
+                    0x16, 0x6c, 0xe8, 0xba, 0x80, 0x0a,
+                ],
+            )
+        );
+    }
+
+    #[test]
+    fn delegated_action_digest_binds_scope_and_expiry() {
+        let e = Env::default();
+        let payload = DelegatedActionPayload {
+            domain: DomainTag::Delegate,
+            owner: Address::generate(&e),
+            target: Address::generate(&e),
+            contract_id: Address::generate(&e),
+            nonce: 7,
+            scheme: SchemeTag::Secp256r1.to_u32(),
+            ledger_number: 1234,
+            signature_domain: String::from_str(&e, SIGNATURE_DOMAIN),
+        };
+        let management = management_digest(&e, &payload);
+        let attestation = delegated_action_digest(
+            &e,
+            &payload,
+            &DelegationType::Attestation,
+            Some(1_700_000_123),
+        );
+        let later_expiry = delegated_action_digest(
+            &e,
+            &payload,
+            &DelegationType::Management,
+            Some(1_700_000_124),
+        );
+
+        assert_ne!(management, attestation);
+        assert_ne!(management, later_expiry);
+
+        let mut changed = payload.clone();
+        changed.owner = Address::generate(&e);
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.target = Address::generate(&e);
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.contract_id = Address::generate(&e);
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.nonce += 1;
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.scheme += 1;
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.ledger_number += 1;
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.domain = DomainTag::RevokeDelegation;
+        assert_ne!(management, management_digest(&e, &changed));
+
+        changed = payload.clone();
+        changed.signature_domain = String::from_str(&e, "OtherDomain");
+        assert_ne!(management, management_digest(&e, &changed));
     }
 }

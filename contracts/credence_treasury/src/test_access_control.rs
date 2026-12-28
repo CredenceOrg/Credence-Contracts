@@ -392,7 +392,7 @@ fn test_propose_withdrawal_succeeds_as_signer() {
 #[test]
 fn test_receive_fee_rejects_non_depositor() {
     let env = Env::default();
-    let (client, _admin, token, attacker) = setup(&env);
+    let (client, _admin, _token, attacker) = setup(&env);
 
     env.mock_auths(&[soroban_sdk::testutils::MockAuth {
         address: &attacker,

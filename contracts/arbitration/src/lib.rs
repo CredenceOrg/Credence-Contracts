@@ -42,6 +42,21 @@ use status::{require_transition, DisputeStatus};
 
 const STORAGE_TTL_EXTEND_TO: u32 = 31_536_000;
 
+/// Minimum voting window accepted for new, appealed, and reopened disputes.
+/// Kept at 100 seconds so existing short-window integration fixtures remain
+/// meaningful while still rejecting zero-length windows.
+pub const MIN_VOTING_DURATION: u64 = 100;
+/// Maximum voting window accepted by the arbitration lifecycle.
+pub const MAX_VOTING_DURATION: u64 = 30 * 24 * 60 * 60;
+
+fn require_valid_duration(duration: u64) -> Result<(), ArbitrationError> {
+    if (MIN_VOTING_DURATION..=MAX_VOTING_DURATION).contains(&duration) {
+        Ok(())
+    } else {
+        Err(ArbitrationError::InvalidDuration)
+    }
+}
+
 fn bump_instance_ttl(e: &Env) {
     e.storage()
         .instance()
@@ -76,6 +91,9 @@ pub enum DataKey {
     PauseProposal(u64),
     PauseApproval(u64, Address),
     PauseApprovalCount(u64),
+    /// Legacy instance-storage weight key. Retained so existing on-chain data
+    /// and the `migrate_arbitrator_registry` migration path remain readable.
+    /// New writes use `ArbitratorWeight(Address)` in persistent storage.
     Arbitrator(Address),
     Dispute(u64),
     DisputeCounter,
@@ -83,6 +101,8 @@ pub enum DataKey {
     DisputeVoters(u64),
     VoterCasted(u64, Address),
     VoterCounter(u64),
+    /// Legacy flat Vec<Address> registry in instance storage. Retained as the
+    /// migration source; no longer written after the indexed layout is active.
     ArbitratorRegistry,
     MinTotalWeight,
     MinVoters,
@@ -102,10 +122,223 @@ pub enum DataKey {
     AppealCount(u64),
     /// Set of round-one voters for this dispute (keyed by voter address → bool).
     RoundOneVoter(u64, Address),
+    // ── Indexed arbitrator registry (issue #1942) ──────────────────────────
+    /// Arbitrator address at a given index slot (persistent).
+    ArbitratorAt(u32),
+    /// Index slot for a given arbitrator address (persistent).
+    ArbitratorIndex(Address),
+    /// Total number of registered arbitrators (instance).
+    ArbitratorCount,
+    /// Configurable registry cap. Defaults to DEFAULT_MAX_ARBITRATORS (instance).
+    MaxArbitrators,
+    /// Per-arbitrator voting weight in persistent storage (replaces instance
+    /// `Arbitrator(Address)` for all new registrations).
+    ArbitratorWeight(Address),
 }
 
 const PERSISTENT_TTL_EXTEND_TO: u32 = 3_110_400;
 const PERSISTENT_TTL_THRESHOLD: u32 = PERSISTENT_TTL_EXTEND_TO / 2;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Per-dispute / per-voter storage helpers
+//
+// Every vote-scoped key (`VoterCasted`, `DisputeVoters`, `VoterCounter`,
+// `DisputeVotes`, `RoundOneVoter`, `ActiveDispute`) lives in persistent
+// storage: instance storage is a single ledger entry that is loaded on every
+// call, so letting these keys accumulate there makes every later invocation
+// more expensive and eventually runs into the entry size limit.
+//
+// Reads consult persistent storage first and fall back to instance storage so
+// disputes created before the migration still resolve; writes always target
+// persistent storage and also drop any legacy instance copy. Persistent TTLs
+// are extended to the workspace persistent window on every hit.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn extend_persistent_ttl(e: &Env, key: &DataKey) {
+    e.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+/// Remove a vote-scoped key from both stores: persistent (canonical location)
+/// and instance (legacy location, so migrated data does not linger there).
+fn remove_vote_key(e: &Env, key: &DataKey) {
+    e.storage().persistent().remove(key);
+    e.storage().instance().remove(key);
+}
+
+// ── ActiveDispute ───────────────────────────────────────────────────────────
+
+fn read_active_dispute(e: &Env, creator: &Address) -> Option<u64> {
+    let key = DataKey::ActiveDispute(creator.clone());
+    if let Some(id) = e.storage().persistent().get::<DataKey, u64>(&key) {
+        extend_persistent_ttl(e, &key);
+        return Some(id);
+    }
+    e.storage().instance().get(&key)
+}
+
+fn write_active_dispute(e: &Env, creator: &Address, dispute_id: u64) {
+    let key = DataKey::ActiveDispute(creator.clone());
+    e.storage().persistent().set(&key, &dispute_id);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── DisputeVotes ────────────────────────────────────────────────────────────
+
+fn read_votes(e: &Env, dispute_id: u64) -> Map<u32, i128> {
+    let key = DataKey::DisputeVotes(dispute_id);
+    if let Some(votes) = e
+        .storage()
+        .persistent()
+        .get::<DataKey, Map<u32, i128>>(&key)
+    {
+        extend_persistent_ttl(e, &key);
+        return votes;
+    }
+    e.storage()
+        .instance()
+        .get(&key)
+        .unwrap_or_else(|| Map::new(e))
+}
+
+fn write_votes(e: &Env, dispute_id: u64, votes: &Map<u32, i128>) {
+    let key = DataKey::DisputeVotes(dispute_id);
+    e.storage().persistent().set(&key, votes);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── VoterCounter ─────────────────────────────────────────────────────────────
+
+fn read_voter_count(e: &Env, dispute_id: u64) -> u32 {
+    let key = DataKey::VoterCounter(dispute_id);
+    if let Some(count) = e.storage().persistent().get::<DataKey, u32>(&key) {
+        extend_persistent_ttl(e, &key);
+        return count;
+    }
+    e.storage().instance().get(&key).unwrap_or(0)
+}
+
+fn write_voter_count(e: &Env, dispute_id: u64, count: u32) {
+    let key = DataKey::VoterCounter(dispute_id);
+    e.storage().persistent().set(&key, &count);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── VoterCasted ─────────────────────────────────────────────────────────────
+
+fn has_voted_flag(e: &Env, dispute_id: u64, voter: &Address) -> bool {
+    let key = DataKey::VoterCasted(dispute_id, voter.clone());
+    if e.storage().persistent().has(&key) {
+        extend_persistent_ttl(e, &key);
+        return true;
+    }
+    e.storage().instance().has(&key)
+}
+
+fn mark_voted(e: &Env, dispute_id: u64, voter: &Address) {
+    let key = DataKey::VoterCasted(dispute_id, voter.clone());
+    e.storage().persistent().set(&key, &true);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── DisputeVoters ───────────────────────────────────────────────────────────
+
+fn read_voters(e: &Env, dispute_id: u64) -> Vec<Address> {
+    let key = DataKey::DisputeVoters(dispute_id);
+    if let Some(voters) = e.storage().persistent().get::<DataKey, Vec<Address>>(&key) {
+        extend_persistent_ttl(e, &key);
+        return voters;
+    }
+    e.storage()
+        .instance()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(e))
+}
+
+fn push_voter(e: &Env, dispute_id: u64, voter: &Address) {
+    let key = DataKey::DisputeVoters(dispute_id);
+    let mut voters = read_voters(e, dispute_id);
+    voters.push_back(voter.clone());
+    e.storage().persistent().set(&key, &voters);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── RoundOneVoter ───────────────────────────────────────────────────────────
+
+fn has_round_one_voter(e: &Env, dispute_id: u64, voter: &Address) -> bool {
+    let key = DataKey::RoundOneVoter(dispute_id, voter.clone());
+    if e.storage().persistent().has(&key) {
+        extend_persistent_ttl(e, &key);
+        return true;
+    }
+    e.storage().instance().has(&key)
+}
+
+fn mark_round_one_voter(e: &Env, dispute_id: u64, voter: &Address) {
+    let key = DataKey::RoundOneVoter(dispute_id, voter.clone());
+    e.storage().persistent().set(&key, &true);
+    extend_persistent_ttl(e, &key);
+    e.storage().instance().remove(&key);
+}
+
+// ── Bulk cleanup ────────────────────────────────────────────────────────────
+
+/// Drop every vote-scoped key for `dispute_id` from persistent storage and from
+/// legacy instance storage. `VoterCasted` / `RoundOneVoter` are cleared for
+/// every voter recorded in the dispute's voter list — including arbitrators
+/// later unregistered — so stale flags never block future voting rounds.
+fn clear_dispute_vote_state(e: &Env, dispute_id: u64) {
+    remove_vote_key(e, &DataKey::DisputeVotes(dispute_id));
+    remove_vote_key(e, &DataKey::VoterCounter(dispute_id));
+
+    let voters = read_voters(e, dispute_id);
+    for voter in voters.iter() {
+        remove_vote_key(e, &DataKey::VoterCasted(dispute_id, voter.clone()));
+        remove_vote_key(e, &DataKey::RoundOneVoter(dispute_id, voter));
+    }
+    remove_vote_key(e, &DataKey::DisputeVoters(dispute_id));
+}
+
+/// Default upper bound on the number of registered arbitrators.
+const DEFAULT_MAX_ARBITRATORS: u32 = 200;
+
+/// Return the current arbitrator count from instance storage.
+fn arbitrator_count(e: &Env) -> u32 {
+    e.storage()
+        .instance()
+        .get(&DataKey::ArbitratorCount)
+        .unwrap_or(0)
+}
+
+/// Read the live weight for an arbitrator from persistent storage, falling
+/// back to the legacy instance key so pre-migration entries still work.
+fn read_arbitrator_weight(e: &Env, addr: &Address) -> Option<i128> {
+    let pkey = DataKey::ArbitratorWeight(addr.clone());
+    if let Some(w) = e.storage().persistent().get::<_, i128>(&pkey) {
+        extend_persistent_ttl(e, &pkey);
+        return Some(w);
+    }
+    // Legacy instance key written before the indexed layout was introduced.
+    e.storage()
+        .instance()
+        .get::<DataKey, i128>(&DataKey::Arbitrator(addr.clone()))
+}
+
+/// Return true if the address has an active registration (new or legacy).
+fn is_registered(e: &Env, addr: &Address) -> bool {
+    e.storage()
+        .persistent()
+        .has(&DataKey::ArbitratorWeight(addr.clone()))
+        || e.storage()
+            .instance()
+            .has(&DataKey::Arbitrator(addr.clone()))
+}
 
 fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), ArbitrationError> {
     // Prevent a creator from re-entering the dispute lifecycle while an
@@ -115,7 +348,7 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
     // after a prior resolved/cancelled state or storage drift). Treat that as a
     // recoverable stale state instead of permanently locking the creator out.
     let key = DataKey::ActiveDispute(creator.clone());
-    let Some(active_id) = e.storage().instance().get::<DataKey, u64>(&key) else {
+    let Some(active_id) = read_active_dispute(e, creator) else {
         return Ok(());
     };
 
@@ -124,48 +357,42 @@ fn require_no_ongoing_dispute(e: &Env, creator: &Address) -> Result<(), Arbitrat
         .instance()
         .get::<DataKey, Dispute>(&DataKey::Dispute(active_id))
     else {
-        e.storage().instance().remove(&key);
+        remove_vote_key(e, &key);
         return Ok(());
     };
 
     if matches!(
         dispute.status,
-        DisputeStatus::Open | DisputeStatus::Voting | DisputeStatus::Resolving
+        DisputeStatus::Open
+            | DisputeStatus::Voting
+            | DisputeStatus::Resolving
+            | DisputeStatus::Appealed
     ) {
         return Err(ArbitrationError::OngoingDispute);
     }
 
-    e.storage().instance().remove(&key);
+    remove_vote_key(e, &key);
     Ok(())
 }
 
 fn clear_active_dispute(e: &Env, creator: &Address) {
-    e.storage()
-        .instance()
-        .remove(&DataKey::ActiveDispute(creator.clone()));
+    remove_vote_key(e, &DataKey::ActiveDispute(creator.clone()));
 }
 
 /// Capture a frozen snapshot of all currently registered arbitrators and their
 /// voting weights for `dispute_id` in persistent storage.
 ///
-/// Storing the snapshot in persistent storage keeps instance storage bounded
-/// across disputes. Gas cost scales linearly (`O(N)`) with the number of
-/// registered arbitrators in `ArbitratorRegistry`.
+/// Iterates the indexed ArbitratorAt keys so the cost is bounded by the
+/// configured MaxArbitrators cap rather than by the unbounded legacy Vec.
 fn snapshot_arbitrator_weights(e: &Env, dispute_id: u64) {
-    let registry: Vec<Address> = e
-        .storage()
-        .instance()
-        .get(&DataKey::ArbitratorRegistry)
-        .unwrap_or_else(|| Vec::new(e));
-
+    let count = arbitrator_count(e);
     let mut snapshot: Map<Address, i128> = Map::new(e);
-    for addr in registry.iter() {
-        if let Some(weight) = e
-            .storage()
-            .instance()
-            .get::<DataKey, i128>(&DataKey::Arbitrator(addr.clone()))
-        {
-            snapshot.set(addr, weight);
+    for i in 0..count {
+        let at_key = DataKey::ArbitratorAt(i);
+        if let Some(addr) = e.storage().persistent().get::<_, Address>(&at_key) {
+            if let Some(weight) = read_arbitrator_weight(e, &addr) {
+                snapshot.set(addr, weight);
+            }
         }
     }
 
@@ -188,6 +415,12 @@ fn get_effective_voter_weight(
     dispute_id: u64,
     voter: &Address,
 ) -> Result<i128, ArbitrationError> {
+    // Unregistered arbitrators cannot cast new votes, even if they still appear
+    // in the dispute's frozen weight snapshot from before they were removed.
+    if !is_registered(e, voter) {
+        return Err(ArbitrationError::NotArbitrator);
+    }
+
     let snapshot_key = DataKey::DisputeWeightSnapshot(dispute_id);
     if let Some(snapshot) = e
         .storage()
@@ -203,10 +436,7 @@ fn get_effective_voter_weight(
             .get(voter.clone())
             .ok_or(ArbitrationError::NotArbitrator)
     } else {
-        e.storage()
-            .instance()
-            .get::<DataKey, i128>(&DataKey::Arbitrator(voter.clone()))
-            .ok_or(ArbitrationError::NotArbitrator)
+        read_arbitrator_weight(e, voter).ok_or(ArbitrationError::NotArbitrator)
     }
 }
 
@@ -252,30 +482,63 @@ impl CredenceArbitration {
             return Err(ArbitrationError::WeightNotPositive);
         }
 
-        e.storage()
-            .instance()
-            .set(&DataKey::Arbitrator(arbitrator.clone()), &weight);
-
-        // Update the arbitrator registry list
-        let mut registry: Vec<Address> = e
+        let already_indexed = e
             .storage()
-            .instance()
-            .get(&DataKey::ArbitratorRegistry)
-            .unwrap_or_else(|| Vec::new(&e));
+            .persistent()
+            .has(&DataKey::ArbitratorIndex(arbitrator.clone()));
+        // Also accept updates for entries that exist only in legacy instance storage.
+        let already_legacy = !already_indexed
+            && e.storage()
+                .instance()
+                .has(&DataKey::Arbitrator(arbitrator.clone()));
 
-        let mut exists = false;
-        for addr in registry.iter() {
-            if addr == arbitrator {
-                exists = true;
-                break;
+        if !already_indexed && !already_legacy {
+            // New entry — enforce the cap.
+            let count = arbitrator_count(&e);
+            let max: u32 = e
+                .storage()
+                .instance()
+                .get(&DataKey::MaxArbitrators)
+                .unwrap_or(DEFAULT_MAX_ARBITRATORS);
+            if count >= max {
+                return Err(ArbitrationError::ArbitratorCapReached);
             }
-        }
-        if !exists {
-            registry.push_back(arbitrator.clone());
+
+            // Append to the index.
+            let at_key = DataKey::ArbitratorAt(count);
+            e.storage().persistent().set(&at_key, &arbitrator);
+            extend_persistent_ttl(&e, &at_key);
+
+            let idx_key = DataKey::ArbitratorIndex(arbitrator.clone());
+            e.storage().persistent().set(&idx_key, &count);
+            extend_persistent_ttl(&e, &idx_key);
+
             e.storage()
                 .instance()
-                .set(&DataKey::ArbitratorRegistry, &registry);
+                .set(&DataKey::ArbitratorCount, &(count + 1));
+        } else if already_indexed {
+            // Bump TTL on existing index keys so long-lived arbitrators don't expire.
+            let idx_key = DataKey::ArbitratorIndex(arbitrator.clone());
+            extend_persistent_ttl(&e, &idx_key);
+            if let Some(slot) = e
+                .storage()
+                .persistent()
+                .get::<_, u32>(&DataKey::ArbitratorIndex(arbitrator.clone()))
+            {
+                let at_key = DataKey::ArbitratorAt(slot);
+                extend_persistent_ttl(&e, &at_key);
+            }
         }
+
+        // Store weight in persistent storage (new canonical location).
+        let w_key = DataKey::ArbitratorWeight(arbitrator.clone());
+        e.storage().persistent().set(&w_key, &weight);
+        extend_persistent_ttl(&e, &w_key);
+        // Remove the legacy instance key if it exists so is_registered doesn't
+        // double-count after a migration update.
+        e.storage()
+            .instance()
+            .remove(&DataKey::Arbitrator(arbitrator.clone()));
 
         e.events().publish(
             (Symbol::new(&e, "arbitrator_registered"), arbitrator),
@@ -301,26 +564,46 @@ impl CredenceArbitration {
             .ok_or(ArbitrationError::NotInitialized)?;
         admin.require_auth();
 
+        // Remove the persistent weight key (new canonical location).
+        let w_key = DataKey::ArbitratorWeight(arbitrator.clone());
+        e.storage().persistent().remove(&w_key);
+        // Also remove any legacy instance weight key.
         e.storage()
             .instance()
             .remove(&DataKey::Arbitrator(arbitrator.clone()));
 
-        // Update the arbitrator registry list with removal compaction
-        let registry: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&DataKey::ArbitratorRegistry)
-            .unwrap_or_else(|| Vec::new(&e));
+        // Swap-and-pop from the indexed layout.
+        let idx_key = DataKey::ArbitratorIndex(arbitrator.clone());
+        if let Some(removed_at) = e.storage().persistent().get::<DataKey, u32>(&idx_key) {
+            let count = arbitrator_count(&e);
+            let last = count - 1;
 
-        let mut new_registry = Vec::new(&e);
-        for addr in registry.iter() {
-            if addr != arbitrator {
-                new_registry.push_back(addr);
+            if removed_at < last {
+                // Move the tail entry into the freed slot.
+                let last_at_key = DataKey::ArbitratorAt(last);
+                if let Some(moved) = e
+                    .storage()
+                    .persistent()
+                    .get::<DataKey, Address>(&last_at_key)
+                {
+                    let target_key = DataKey::ArbitratorAt(removed_at);
+                    e.storage().persistent().set(&target_key, &moved);
+                    extend_persistent_ttl(&e, &target_key);
+
+                    let moved_idx_key = DataKey::ArbitratorIndex(moved);
+                    e.storage().persistent().set(&moved_idx_key, &removed_at);
+                    extend_persistent_ttl(&e, &moved_idx_key);
+                }
             }
+
+            e.storage()
+                .persistent()
+                .remove(&DataKey::ArbitratorAt(last));
+            e.storage().persistent().remove(&idx_key);
+            e.storage().instance().set(&DataKey::ArbitratorCount, &last);
         }
-        e.storage()
-            .instance()
-            .set(&DataKey::ArbitratorRegistry, &new_registry);
+        // If the address was legacy-only (no ArbitratorIndex entry), the
+        // weight removal above is sufficient; no index update is needed.
 
         e.events()
             .publish((Symbol::new(&e, "arbitrator_unregistered"), arbitrator), ());
@@ -328,7 +611,8 @@ impl CredenceArbitration {
     }
 
     /// Create a new dispute. Status starts as Open, then immediately transitions
-    /// to Voting (voting period begins at creation).
+    /// to Voting (voting period begins at creation). `duration` must be between
+    /// [`MIN_VOTING_DURATION`] and [`MAX_VOTING_DURATION`], inclusive.
     pub fn create_dispute(
         e: Env,
         creator: Address,
@@ -338,6 +622,7 @@ impl CredenceArbitration {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         creator.require_auth();
+        require_valid_duration(duration)?;
 
         require_no_ongoing_dispute(&e, &creator)?;
 
@@ -370,9 +655,7 @@ impl CredenceArbitration {
 
         e.storage().instance().set(&DataKey::Dispute(id), &dispute);
         bump_instance_ttl(&e);
-        e.storage()
-            .instance()
-            .set(&DataKey::ActiveDispute(creator.clone()), &id);
+        write_active_dispute(&e, &creator, id);
         snapshot_arbitrator_weights(&e, id);
 
         let creator_dispute_count_key = DataKey::CreatorDisputeCount(creator.clone());
@@ -455,11 +738,7 @@ impl CredenceArbitration {
         // Creator may only cancel before any votes are cast and within the voting window.
         // Admin retains a moderation override to cancel a Voting dispute at any time.
         if role == symbol_short!("creator") {
-            let voter_count: u32 = e
-                .storage()
-                .instance()
-                .get(&DataKey::VoterCounter(dispute_id))
-                .unwrap_or(0);
+            let voter_count: u32 = read_voter_count(&e, dispute_id);
             let now = e.ledger().timestamp();
             if voter_count != 0 || now > dispute.voting_end {
                 return Err(ArbitrationError::CancelNotAllowed);
@@ -476,6 +755,9 @@ impl CredenceArbitration {
             .instance()
             .set(&DataKey::Dispute(dispute_id), &dispute);
         bump_instance_ttl(&e);
+        // Cancelled is terminal for voting: drop the vote-scoped keys so they
+        // do not linger in storage after the dispute is closed.
+        clear_dispute_vote_state(&e, dispute_id);
 
         e.events().publish(
             (Symbol::new(&e, "dispute_cancelled"), dispute_id),
@@ -527,47 +809,32 @@ impl CredenceArbitration {
         }
 
         // Round-two: reject arbitrators who voted in round one.
-        if dispute.status == DisputeStatus::Appealed {
-            let round_one_key = DataKey::RoundOneVoter(dispute_id, voter.clone());
-            if e.storage().instance().has(&round_one_key) {
-                return Err(ArbitrationError::ArbitratorVotedInRoundOne);
-            }
+        if dispute.status == DisputeStatus::Appealed && has_round_one_voter(&e, dispute_id, &voter)
+        {
+            return Err(ArbitrationError::ArbitratorVotedInRoundOne);
         }
 
-        let voter_casted_key = DataKey::VoterCasted(dispute_id, voter.clone());
-        if e.storage().instance().has(&voter_casted_key) {
+        if has_voted_flag(&e, dispute_id, &voter) {
             return Err(ArbitrationError::AlreadyVoted);
         }
-        e.storage().instance().set(&voter_casted_key, &true);
+        mark_voted(&e, dispute_id, &voter);
 
         // Record the voter so reopen_dispute can clear VoterCasted for every
         // actual voter — including arbitrators later unregistered — rather
         // than only iterating the current registry.
-        let voters_key = DataKey::DisputeVoters(dispute_id);
-        let mut voters: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&voters_key)
-            .unwrap_or_else(|| Vec::new(&e));
-        voters.push_back(voter.clone());
-        e.storage().instance().set(&voters_key, &voters);
+        push_voter(&e, dispute_id, &voter);
 
         // Track distinct voter count for quorum
-        let voter_counter_key = DataKey::VoterCounter(dispute_id);
-        let voter_count: u32 = e.storage().instance().get(&voter_counter_key).unwrap_or(0);
-        e.storage().instance().set(
-            &voter_counter_key,
-            &voter_count
+        let voter_count: u32 = read_voter_count(&e, dispute_id);
+        write_voter_count(
+            &e,
+            dispute_id,
+            voter_count
                 .checked_add(1)
                 .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow)),
         );
 
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        let mut votes: Map<u32, i128> = e
-            .storage()
-            .instance()
-            .get(&votes_key)
-            .unwrap_or(Map::new(&e));
+        let mut votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
         let current_tally = votes.get(outcome).unwrap_or(0);
         votes.set(
@@ -576,7 +843,7 @@ impl CredenceArbitration {
                 .checked_add(weight)
                 .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow)),
         );
-        e.storage().instance().set(&votes_key, &votes);
+        write_votes(&e, dispute_id, &votes);
 
         e.events().publish(
             (Symbol::new(&e, "vote_cast"), dispute_id, voter),
@@ -641,11 +908,7 @@ impl CredenceArbitration {
         };
 
         if min_total_weight > 0 || min_voters > 0 {
-            let votes: Map<u32, i128> = e
-                .storage()
-                .instance()
-                .get(&DataKey::DisputeVotes(dispute_id))
-                .unwrap_or(Map::new(&e));
+            let votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
             let mut total_weight: i128 = 0;
             for (_, w) in votes.iter() {
@@ -654,11 +917,7 @@ impl CredenceArbitration {
                     .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
             }
 
-            let voter_count: u32 = e
-                .storage()
-                .instance()
-                .get(&DataKey::VoterCounter(dispute_id))
-                .unwrap_or(0);
+            let voter_count: u32 = read_voter_count(&e, dispute_id);
 
             let weight_met = total_weight >= min_total_weight;
             let voters_met = voter_count >= min_voters;
@@ -736,12 +995,7 @@ impl CredenceArbitration {
         }
 
         // Tally
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        let votes: Map<u32, i128> = e
-            .storage()
-            .instance()
-            .get(&votes_key)
-            .unwrap_or(Map::new(&e));
+        let votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
         let mut winning_outcome = 0u32;
         let mut max_weight: i128 = -1;
@@ -992,11 +1246,7 @@ impl CredenceArbitration {
         let min_voters: u32 = e.storage().instance().get(&DataKey::MinVoters).unwrap_or(0);
 
         if min_total_weight > 0 || min_voters > 0 {
-            let votes: Map<u32, i128> = e
-                .storage()
-                .instance()
-                .get(&DataKey::DisputeVotes(dispute_id))
-                .unwrap_or(Map::new(&e));
+            let votes: Map<u32, i128> = read_votes(&e, dispute_id);
 
             let mut total_weight: i128 = 0;
             for (_, w) in votes.iter() {
@@ -1005,11 +1255,7 @@ impl CredenceArbitration {
                     .unwrap_or_else(|| panic_with_error!(&e, ContractError::Overflow));
             }
 
-            let voter_count: u32 = e
-                .storage()
-                .instance()
-                .get(&DataKey::VoterCounter(dispute_id))
-                .unwrap_or(0);
+            let voter_count: u32 = read_voter_count(&e, dispute_id);
 
             let weight_met = total_weight >= min_total_weight;
             let voters_met = voter_count >= min_voters;
@@ -1046,6 +1292,7 @@ impl CredenceArbitration {
     }
 
     /// Appeal a dispute. Allowed only by a party (the dispute creator).
+    /// The new voting duration must be within the inclusive configured bounds.
     ///
     /// Conditions:
     /// - Status must be Resolved, Tied, or NoQuorum.
@@ -1063,6 +1310,7 @@ impl CredenceArbitration {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
         appellant.require_auth();
+        require_valid_duration(duration)?;
 
         let mut dispute: Dispute = e
             .storage()
@@ -1111,17 +1359,13 @@ impl CredenceArbitration {
         }
 
         // Snapshot round-one voters before clearing vote state.
-        let registry: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&DataKey::ArbitratorRegistry)
-            .unwrap_or_else(|| Vec::new(&e));
-        for addr in registry.iter() {
-            let voter_key = DataKey::VoterCasted(dispute_id, addr.clone());
-            if e.storage().instance().has(&voter_key) {
-                e.storage()
-                    .instance()
-                    .set(&DataKey::RoundOneVoter(dispute_id, addr), &true);
+        let arb_count = arbitrator_count(&e);
+        for i in 0..arb_count {
+            let at_key = DataKey::ArbitratorAt(i);
+            if let Some(addr) = e.storage().persistent().get::<_, Address>(&at_key) {
+                if has_voted_flag(&e, dispute_id, &addr) {
+                    mark_round_one_voter(&e, dispute_id, &addr);
+                }
             }
         }
 
@@ -1131,15 +1375,13 @@ impl CredenceArbitration {
         dispute.status = DisputeStatus::Appealed;
 
         // Reset vote state for round two.
-        e.storage()
-            .instance()
-            .remove(&DataKey::VoterCounter(dispute_id));
-        e.storage()
-            .instance()
-            .remove(&DataKey::DisputeVotes(dispute_id));
-        for addr in registry.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, addr);
-            e.storage().instance().remove(&voter_casted_key);
+        remove_vote_key(&e, &DataKey::VoterCounter(dispute_id));
+        remove_vote_key(&e, &DataKey::DisputeVotes(dispute_id));
+        for i in 0..arb_count {
+            let at_key = DataKey::ArbitratorAt(i);
+            if let Some(addr) = e.storage().persistent().get::<_, Address>(&at_key) {
+                remove_vote_key(&e, &DataKey::VoterCasted(dispute_id, addr));
+            }
         }
 
         // Set new voting window.
@@ -1156,10 +1398,7 @@ impl CredenceArbitration {
             .set(&DataKey::Dispute(dispute_id), &dispute);
 
         // Re-establish active dispute guard: the dispute is live again.
-        e.storage().instance().set(
-            &DataKey::ActiveDispute(dispute.creator.clone()),
-            &dispute_id,
-        );
+        write_active_dispute(&e, &dispute.creator, dispute_id);
 
         // Increment appeal count.
         e.storage()
@@ -1209,12 +1448,7 @@ impl CredenceArbitration {
     /// Get current total weight for an outcome.
     pub fn get_tally(e: Env, dispute_id: u64, outcome: u32) -> i128 {
         bump_instance_ttl(&e);
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        let votes: Map<u32, i128> = e
-            .storage()
-            .instance()
-            .get(&votes_key)
-            .unwrap_or(Map::new(&e));
+        let votes: Map<u32, i128> = read_votes(&e, dispute_id);
         votes.get(outcome).unwrap_or(0)
     }
 
@@ -1228,11 +1462,7 @@ impl CredenceArbitration {
     /// The arbitrator's weight as `u32` if registered, or `Error::NotArbitrator` if not.
     pub fn get_arbitrator_weight(e: Env, arbitrator: Address) -> Result<u32, Error> {
         bump_instance_ttl(&e);
-        let weight: i128 = e
-            .storage()
-            .instance()
-            .get(&DataKey::Arbitrator(arbitrator))
-            .ok_or(Error::NotArbitrator)?;
+        let weight = read_arbitrator_weight(&e, &arbitrator).ok_or(Error::NotArbitrator)?;
         Ok(weight as u32)
     }
 
@@ -1247,9 +1477,7 @@ impl CredenceArbitration {
     /// `true` if the voter has already voted, `false` otherwise.
     pub fn has_voted(e: Env, dispute_id: u64, voter: Address) -> bool {
         bump_instance_ttl(&e);
-        e.storage()
-            .instance()
-            .has(&DataKey::VoterCasted(dispute_id, voter))
+        has_voted_flag(&e, dispute_id, &voter)
     }
 
     /// Get a paginated list of registered arbitrator addresses.
@@ -1265,7 +1493,7 @@ impl CredenceArbitration {
     /// 2. `Some(next_cursor)` if more results remain, or `None` if pagination is complete.
     ///
     /// # Errors
-    /// Returns [`ArbitrationError::CursorOutOfRange`] when `cursor >= registry_len`.
+    /// Returns [`ArbitrationError::CursorOutOfRange`] when `cursor >= count`.
     /// This prevents callers from synthesising a completed-scan response without
     /// actually scanning any entries.
     pub fn get_arbitrators_page(
@@ -1274,15 +1502,9 @@ impl CredenceArbitration {
         limit: u32,
     ) -> Result<(Vec<Address>, Option<u32>), ArbitrationError> {
         bump_instance_ttl(&e);
-        let registry: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&DataKey::ArbitratorRegistry)
-            .unwrap_or_else(|| Vec::new(&e));
+        let count = arbitrator_count(&e);
 
-        let registry_len = registry.len();
-
-        if cursor >= registry_len {
+        if cursor >= count {
             return Err(ArbitrationError::CursorOutOfRange);
         }
 
@@ -1295,17 +1517,150 @@ impl CredenceArbitration {
             limit.min(MAX_ITER_HARD_CAP)
         };
 
-        let end = (cursor + effective_limit).min(registry_len);
+        let end = (cursor + effective_limit).min(count);
         let mut page = Vec::new(&e);
         for i in cursor..end {
-            if let Some(addr) = registry.get(i) {
+            let at_key = DataKey::ArbitratorAt(i);
+            if let Some(addr) = e.storage().persistent().get::<_, Address>(&at_key) {
+                extend_persistent_ttl(&e, &at_key);
                 page.push_back(addr);
             }
         }
 
-        let next_cursor = if end >= registry_len { None } else { Some(end) };
-
+        let next_cursor = if end >= count { None } else { Some(end) };
         Ok((page, next_cursor))
+    }
+
+    /// Set the maximum number of arbitrators that may be registered at once.
+    ///
+    /// Only callable by admin. The cap applies to new registrations; existing
+    /// registrations are not removed when the cap is lowered.
+    pub fn set_max_arbitrators(e: Env, admin: Address, max: u32) -> Result<(), ArbitrationError> {
+        bump_instance_ttl(&e);
+        pausable::require_not_paused(&e);
+        let stored_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(ArbitrationError::NotInitialized)?;
+        admin.require_auth();
+        if admin != stored_admin {
+            return Err(ArbitrationError::NotAdmin);
+        }
+        e.storage().instance().set(&DataKey::MaxArbitrators, &max);
+        Ok(())
+    }
+
+    /// Return the current maximum arbitrator cap.
+    pub fn get_max_arbitrators(e: Env) -> u32 {
+        bump_instance_ttl(&e);
+        e.storage()
+            .instance()
+            .get(&DataKey::MaxArbitrators)
+            .unwrap_or(DEFAULT_MAX_ARBITRATORS)
+    }
+
+    /// One-shot, bounded, admin-only migration of legacy arbitrator entries.
+    ///
+    /// Reads up to `max_entries` addresses from the legacy `ArbitratorRegistry`
+    /// Vec (instance storage) starting at `start`, and for each one that has
+    /// not yet been indexed, writes `ArbitratorAt` / `ArbitratorIndex` /
+    /// `ArbitratorWeight` to persistent storage.
+    ///
+    /// Call repeatedly with incrementing `start` values until the returned
+    /// `next` is `None`, which signals that the full legacy registry has been
+    /// processed.
+    ///
+    /// Returns `(migrated_count, next_start)`:
+    /// - `migrated_count` — number of entries actually written in this batch.
+    /// - `next_start` — `Some(offset)` if more legacy entries remain, `None`
+    ///   when the entire legacy Vec has been visited.
+    pub fn migrate_arbitrator_registry(
+        e: Env,
+        admin: Address,
+        start: u32,
+        max_entries: u32,
+    ) -> Result<(u32, Option<u32>), ArbitrationError> {
+        bump_instance_ttl(&e);
+        let stored_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(ArbitrationError::NotInitialized)?;
+        admin.require_auth();
+        if admin != stored_admin {
+            return Err(ArbitrationError::NotAdmin);
+        }
+
+        let legacy: Vec<Address> = e
+            .storage()
+            .instance()
+            .get(&DataKey::ArbitratorRegistry)
+            .unwrap_or_else(|| Vec::new(&e));
+
+        let legacy_len = legacy.len();
+        if legacy_len == 0 || start >= legacy_len {
+            return Ok((0, None));
+        }
+
+        let cap: u32 = max_entries.min(200);
+        let end = (start.saturating_add(cap)).min(legacy_len);
+        let mut migrated: u32 = 0;
+
+        for i in start..end {
+            if let Some(addr) = legacy.get(i) {
+                // Skip if already indexed.
+                if e.storage()
+                    .persistent()
+                    .has(&DataKey::ArbitratorIndex(addr.clone()))
+                {
+                    continue;
+                }
+                // Read legacy weight.
+                let weight: i128 = match e
+                    .storage()
+                    .instance()
+                    .get::<DataKey, i128>(&DataKey::Arbitrator(addr.clone()))
+                {
+                    Some(w) => w,
+                    None => continue,
+                };
+
+                // Check cap before writing.
+                let count = arbitrator_count(&e);
+                let max_cap: u32 = e
+                    .storage()
+                    .instance()
+                    .get(&DataKey::MaxArbitrators)
+                    .unwrap_or(DEFAULT_MAX_ARBITRATORS);
+                if count >= max_cap {
+                    return Err(ArbitrationError::ArbitratorCapReached);
+                }
+
+                let at_key = DataKey::ArbitratorAt(count);
+                e.storage().persistent().set(&at_key, &addr);
+                extend_persistent_ttl(&e, &at_key);
+
+                let idx_key = DataKey::ArbitratorIndex(addr.clone());
+                e.storage().persistent().set(&idx_key, &count);
+                extend_persistent_ttl(&e, &idx_key);
+
+                let w_key = DataKey::ArbitratorWeight(addr.clone());
+                e.storage().persistent().set(&w_key, &weight);
+                extend_persistent_ttl(&e, &w_key);
+
+                // Remove legacy instance weight key now that it's been migrated.
+                e.storage().instance().remove(&DataKey::Arbitrator(addr));
+
+                e.storage()
+                    .instance()
+                    .set(&DataKey::ArbitratorCount, &(count + 1));
+                migrated += 1;
+            }
+        }
+
+        let next = if end >= legacy_len { None } else { Some(end) };
+        Ok((migrated, next))
     }
 
     /// Get a paginated list of dispute IDs created by an address.
@@ -1435,6 +1790,9 @@ impl CredenceArbitration {
         e.storage()
             .persistent()
             .remove(&DataKey::DisputeWeightSnapshot(dispute_id));
+        // Archived is terminal for voting: drop the vote-scoped keys so they do
+        // not linger in storage after the dispute is filed away.
+        clear_dispute_vote_state(&e, dispute_id);
         e.events().publish(
             (Symbol::new(&e, "dispute_archived"), dispute_id),
             from as u32,
@@ -1447,7 +1805,8 @@ impl CredenceArbitration {
     }
 
     /// Reopen an archived dispute, moving it back to Voting status.
-    /// Only callable by admin. Voting period must be set fresh via duration parameter.
+    /// Only callable by admin. The fresh voting period must use a duration
+    /// within the inclusive configured bounds.
     pub fn reopen_dispute(
         e: Env,
         admin: Address,
@@ -1462,6 +1821,7 @@ impl CredenceArbitration {
             .get(&DataKey::Admin)
             .ok_or(ArbitrationError::NotInitialized)?;
         admin.require_auth();
+        require_valid_duration(duration)?;
         if admin != stored_admin {
             return Err(ArbitrationError::NotAdmin);
         }
@@ -1490,34 +1850,10 @@ impl CredenceArbitration {
         // clears this marker, so a reopened dispute would otherwise leave the
         // creator free to open a second concurrent dispute, defeating the
         // one-active-dispute-per-creator invariant enforced by create_dispute.
-        e.storage().instance().set(
-            &DataKey::ActiveDispute(dispute.creator.clone()),
-            &dispute_id,
-        );
+        write_active_dispute(&e, &dispute.creator, dispute_id);
 
-        // Clear vote tracking data for the reopened dispute
-        let voter_counter_key = DataKey::VoterCounter(dispute_id);
-        e.storage().instance().remove(&voter_counter_key);
-        let votes_key = DataKey::DisputeVotes(dispute_id);
-        e.storage().instance().remove(&votes_key);
-
-        // Clear VoterCasted entries for every voter who actually cast a vote.
-        // Iterating the registry would miss arbitrators who were unregistered
-        // after voting and later re-registered, leaving stale AlreadyVoted
-        // markers that permanently block them from voting again.
-        let voters_key = DataKey::DisputeVoters(dispute_id);
-        let voters: Vec<Address> = e
-            .storage()
-            .instance()
-            .get(&voters_key)
-            .unwrap_or_else(|| Vec::new(&e));
-        for voter in voters.iter() {
-            let voter_casted_key = DataKey::VoterCasted(dispute_id, voter.clone());
-            e.storage().instance().remove(&voter_casted_key);
-            // Also clear round-one voter markers so the reopened dispute starts clean.
-            let round_one_key = DataKey::RoundOneVoter(dispute_id, voter);
-            e.storage().instance().remove(&round_one_key);
-        }
+        // Clear vote tracking data for the reopened dispute.
+        clear_dispute_vote_state(&e, dispute_id);
 
         // Refresh the frozen arbitrator weight snapshot for the new voting period
         snapshot_arbitrator_weights(&e, dispute_id);
@@ -1528,7 +1864,6 @@ impl CredenceArbitration {
         e.storage()
             .instance()
             .remove(&DataKey::ResolvedAt(dispute_id));
-        e.storage().instance().remove(&voters_key);
         e.events().publish(
             (Symbol::new(&e, "dispute_reopened"), dispute_id),
             from as u32,
@@ -1606,7 +1941,37 @@ mod test_events_schema;
 #[cfg(test)]
 mod test_creator_disputes;
 
+#[cfg(test)]
 mod test_appeal;
 #[cfg(test)]
 mod test_dispute_count;
+#[cfg(test)]
 mod test_unregister;
+#[cfg(test)]
+mod test_vote_storage;
+
+#[cfg(test)]
+mod test_arbitrator_registry;
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+
+    #[test]
+    fn voting_duration_boundaries_are_inclusive() {
+        assert_eq!(
+            require_valid_duration(0),
+            Err(ArbitrationError::InvalidDuration)
+        );
+        assert_eq!(
+            require_valid_duration(MIN_VOTING_DURATION - 1),
+            Err(ArbitrationError::InvalidDuration)
+        );
+        assert!(require_valid_duration(MIN_VOTING_DURATION).is_ok());
+        assert!(require_valid_duration(MAX_VOTING_DURATION).is_ok());
+        assert_eq!(
+            require_valid_duration(MAX_VOTING_DURATION + 1),
+            Err(ArbitrationError::InvalidDuration)
+        );
+    }
+}

@@ -89,23 +89,32 @@ After the second call, the contract updates its owner and clears the pending own
 
 ## Related pattern: bond admin transfer
 
-The bond contract uses a direct dual-auth transfer that requires both the current admin and the new admin to authorize the operation. This is a different pattern from the admin contract's owner rotation:
+The admin contract uses a pending-owner handoff with an explicit second-step acceptance (described above). The `fixed_duration_bond` contract follows the same two-step pattern via `propose_admin` / `accept_admin`.
 
-- The admin contract uses a pending-owner handoff with an explicit second-step acceptance.
-- The bond contract uses a dual-auth call where the transfer is accepted in the same operation by the old and new admin pair.
+The main `credence_bond` contract uses a dual-auth call where the transfer is accepted in the same operation by the old and new admin pair. That difference is useful when reviewing the codebase: if you are rotating ownership of the fixed-duration bond or the admin/escrow contracts, use the two-step flow. If you are changing the main bond’s operational admin, the dual-auth path is the one to inspect.
 
-That difference is useful when reviewing the codebase: if you are rotating contract-wide ownership, use the admin contract’s two-step flow. If you are changing the bond’s operational admin, the bond contract’s dual-auth path is the one to inspect.
+## Two-Step Admin Handover: Bounty Escrow, Timelock, and Fixed-Duration Bond
 
-## Two-Step Admin Handover: Bounty Escrow and Timelock
+The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`), `timelock` contract, `fixed_duration_bond` contract, and `credence_delegation` contract implement a two-step admin transfer:
 
-The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`) and `timelock` contract implement a two-step admin transfer:
+1. `propose_admin(new_admin)` (or `propose_admin(current_admin, new_admin)` in `credence_delegation`): Only the current admin can propose a replacement. Emits `admin_proposed`.
+2. `accept_admin()` (or `accept_admin(new_admin)` in `credence_delegation`): Only the pending admin address can authenticate and accept the handover. Sets `Admin = pending_admin`, clears `PendingAdmin`, and emits `admin_transferred`.
+3. `cancel_admin_proposal()` (or `cancel_admin_proposal(current_admin)` in `credence_delegation`): The current admin can cancel an active proposal at any time prior to acceptance. Clears `PendingAdmin` and emits `admin_proposal_cancelled`.
+The `bounty-escrow` contract (`contracts/bounty-escrow/src/lib.rs`), `timelock` contract, and `fixed_duration_bond` contract all implement a two-step admin transfer:
 
 1. `propose_admin(new_admin)`: Only the current admin can propose a replacement. Emits `admin_proposed`.
 2. `accept_admin()`: Only the pending admin address can authenticate and accept the handover. Sets `Admin = pending_admin`, clears `PendingAdmin`, and emits `admin_transferred`.
 3. `cancel_admin_proposal()`: The current admin can cancel an active proposal at any time prior to acceptance. Clears `PendingAdmin` and emits `admin_proposal_cancelled`.
 4. `get_pending_admin()`: View returning `Option<Address>` (or `Option<PendingAdmin>` for timelock) with the current pending candidate.
 
-This ensures privileged escrow administration cannot be captured in a single transaction or sent to an invalid or unauthenticated key.
+For backward compatibility, `fixed_duration_bond` also exposes `transfer_admin(new_admin)` and `Governable::set_admin(new_admin)`. Both now delegate to `propose_admin` — they create a proposal rather than transferring immediately. The new admin must still call `accept_admin` to finalise the handover.
+
+This ensures privileged escrow and bond administration cannot be captured in a single transaction or sent to an invalid or unauthenticated key.
+
+`credence_delegation` also implements `interfaces::governable::Governable`.
+`get_admin()` returns the active admin and `set_admin(new_admin)` starts a
+proposal; the pending admin must still call `accept_admin(new_admin)` to
+complete the handover.
 
 ## Operational checklist
 

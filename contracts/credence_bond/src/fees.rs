@@ -24,9 +24,9 @@
 //! the inclusive range; this matches the convention used by
 //! [`crate::parameters`] for `protocol_fee_bps` / `attestation_fee_bps`.
 
-use soroban_sdk::{Address, Env};
+use soroban_sdk::{Address, Env, Symbol};
 
-use crate::events;
+use crate::{events, math};
 
 // ============================================================================
 // Governance bounds (issue #1027)

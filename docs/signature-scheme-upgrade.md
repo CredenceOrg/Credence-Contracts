@@ -31,12 +31,42 @@ The registry is **admin-controlled**, emits audit events, and maintains **full b
 
 ## Implementation
 
+### Canonical delegated-action digest
+
+For Secp256r1 and MLDSA44, each relayer entrypoint now accepts a separate
+`signature: Bytes` argument. The signature is not stored in
+`DelegatedActionPayload`, avoiding a self-referential signed object. The
+contract computes a 32-byte SHA-256 digest and passes that digest and the
+signature bytes to the registered verifier. Ed25519 remains on Soroban's
+`require_auth()` path and is unaffected.
+
+The digest is SHA-256 over the XDR serialization of a Soroban `Vec<Val>` with
+these fields, in order:
+
+1. `signature_domain: String` (must be `"CredenceDelegation"`)
+2. stable domain tag (`Delegate = 0`, `RevokeDelegation = 1`, `RevokeAttestation = 2`, as `u32`)
+3. `owner: Address`
+4. `target: Address`
+5. `contract_id: Address`
+6. `nonce: u64`
+7. `scheme: u32`
+8. `ledger_number: u32`
+9. stable delegation type (`Attestation = 0`, `Management = 1`, as `u32`)
+10. `expires_at: u64`, only for `execute_delegated_delegate`
+
+The delegation type is included because it changes the authority granted or
+revoked. Empty signatures for non-Ed25519 schemes fail with
+`VerificationFailed`. The digest's pinned test vector is in
+`contracts/credence_delegation/src/domain.rs` and is reproduced in
+[LEASE_SIGNATURES.md](LEASE_SIGNATURES.md); the ABI version is
+`CONTRACT_SPEC_VERSION = 3`.
+
 ### Scheme Tag Encoding
 
-Scheme tags are **wire-stable** and encoded as `u8` values in `DelegatedActionPayload.scheme`:
+Scheme tags are **wire-stable** `u32` values in `DelegatedActionPayload.scheme`:
 
 ```rust
-#[repr(u8)]
+#[repr(u32)]
 pub enum SchemeTag {
     Ed25519 = 0,      // Default, backwards-compatible
     Secp256r1 = 1,    // NIST P-256 ECDSA
@@ -57,7 +87,7 @@ DelegatedActionPayload {
     target: Address,
     contract_id: Address,
     nonce: u64,
-    scheme: u8,          // ← Wire-encoded: must never change
+    scheme: u32,         // Wire-encoded: must never change
 }
 ```
 
@@ -76,7 +106,7 @@ Schemes are registered in persistent storage keyed by their tag value:
 enum DataKey {
     // ...
     /// Maps scheme tag (0=Ed25519, 1=Secp256r1, 2=MLDSA44) to verifier address
-    Verifier(u8),
+    Verifier(u32),
 }
 ```
 
@@ -93,7 +123,7 @@ Each registration:
 1. **Legacy Decoding**: When a `DelegatedActionPayload` is deserialized, if the `scheme` field is absent or contains an unrecognized value, it defaults to Ed25519:
    ```rust
    pub fn decode_scheme_safe(payload: &DelegatedActionPayload) -> SchemeTag {
-       match SchemeTag::try_from_u8(payload.scheme) {
+       match SchemeTag::try_from_u32(payload.scheme) {
            Some(scheme) => scheme,
            None => SchemeTag::default_scheme(),  // Ed25519
        }
@@ -113,7 +143,7 @@ pub struct DelegatedActionPayload {
     pub target: Address,        // Address the action targets
     pub contract_id: Address,   // This contract (chain/deployment context)
     pub nonce: u64,             // Monotonic replay counter
-    pub scheme: u8,             // NEW: Signature scheme (default Ed25519 if absent)
+    pub scheme: u32,            // NEW: Signature scheme (default Ed25519 if absent)
 }
 ```
 
@@ -129,13 +159,12 @@ pub fn verify_delegated_signature(
     owner: &Address,
     message: &Bytes,
     signature: &Bytes,
-    scheme: u8,
+    scheme: u32,
 ) {
-    match SchemeTag::try_from_u8(scheme) {
+    match SchemeTag::try_from_u32(scheme) {
         Some(SchemeTag::Ed25519) => {
-            // Ed25519: Already verified by Soroban's auth engine
-            // via owner.require_auth() at the call site.
-            // No additional verification needed.
+            // The dispatcher enforces Soroban auth for Ed25519.
+            owner.require_auth();
         }
         Some(SchemeTag::Secp256r1) | Some(SchemeTag::MLDSA44) => {
             // Post-quantum schemes: Dispatch to registered verifier.
@@ -160,21 +189,24 @@ pub fn execute_delegated_delegate(
     delegation_type: DelegationType,
     expires_at: u64,
     payload: DelegatedActionPayload,
+    signature: Bytes,
 ) -> Delegation {
     pausable::require_not_paused(&e);
-    owner.require_auth();  // Soroban auth engine (Ed25519 implicit verification)
 
     // Domain-separated payload verification
     domain::verify_payload(&e, &payload, DomainTag::Delegate, &owner, &delegate);
 
-    // Scheme validation (rejects unknown schemes)
+    // The dispatcher requires owner auth for Ed25519 and forwards the
+    // canonical digest and relayer-supplied signature for other schemes.
     let scheme = domain::decode_scheme_safe(&payload);
+    let digest =
+        domain::delegated_action_digest(&e, &payload, &delegation_type, Some(expires_at));
     verifier::verify_delegated_signature(
         &e,
         &owner,
-        &message_hash,      // Serialized payload hash
-        &signature_bytes,   // Provided by relayer
-        scheme.to_u8(),
+        &digest,
+        &signature,         // Separate argument supplied by the relayer
+        scheme.to_u32(),
     );
 
     // Nonce and state changes...
@@ -186,7 +218,7 @@ pub fn execute_delegated_delegate(
 ### Register a Verifier
 
 ```rust
-pub fn register_verifier(e: Env, admin: Address, scheme: u8, verifier_id: Address)
+pub fn register_verifier(e: Env, admin: Address, scheme: u32, verifier_id: Address)
 ```
 
 **Requirements:**
@@ -202,7 +234,7 @@ pub fn register_verifier(e: Env, admin: Address, scheme: u8, verifier_id: Addres
 ### Query Verifier
 
 ```rust
-pub fn get_verifier(e: Env, scheme: u8) -> Option<Address>
+pub fn get_verifier(e: Env, scheme: u32) -> Option<Address>
 ```
 
 Returns the registered verifier address for a scheme, or `None` if not registered.
@@ -251,7 +283,7 @@ The `scheme` field is part of the signed payload, so changing schemes for the sa
 
 ### Unit Tests
 
-- `test_scheme_tag_from_u8`: Encoding/decoding of scheme tags
+- `test_scheme_tag_from_u32`: Encoding/decoding of scheme tags
 - `test_unknown_scheme_rejection`: Unknown schemes are rejected
 - `test_default_scheme_ed25519`: Ed25519 is the backwards-compatible default
 - `test_ed25519_backwards_compatible`: Legacy payloads work without migration

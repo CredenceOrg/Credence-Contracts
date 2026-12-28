@@ -90,23 +90,84 @@ get_contract_limit_kb() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# is_contract_crate: return 0 when the crate at $REPO_ROOT/contracts/<name>
-# declares crate-type = ["cdylib"] (i.e. it is a deployable Soroban contract).
-# Non-contract helper crates (testutils, etc.) return 1.
+# manifest_metadata: print "<package_name>\t<cdylib:0|1>\t<wasm_name>" for a
+# manifest.  wasm_name is the explicit [lib].name when set, otherwise the
+# package name with hyphens replaced by underscores (Cargo's default).
+# Exits non-zero when the manifest has no [package] name.
 # ─────────────────────────────────────────────────────────────────────────────
-is_contract_crate() {
-  local pkg="$1"
-  # Search both contracts/ and crates/ subdirectories.
+manifest_metadata() {
+  awk '
+    function trim(v) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      return v
+    }
+    function unquote(v) {
+      v = trim(v)
+      sub(/[[:space:]]*#.*$/, "", v)
+      v = trim(v)
+      first = substr(v, 1, 1)
+      last = substr(v, length(v), 1)
+      if ((first == "\"" && last == "\"") || (first == "\047" && last == "\047")) {
+        v = substr(v, 2, length(v) - 2)
+      }
+      return v
+    }
+    BEGIN { section = ""; pkg = ""; libname = ""; cdylib = 0 }
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next
+      if (line ~ /^[[:space:]]*\[/) {
+        if (line ~ /^[[:space:]]*\[package\]/) section = "package"
+        else if (line ~ /^[[:space:]]*\[lib\]/) section = "lib"
+        else section = ""
+        next
+      }
+      if (section == "package") {
+        if (line ~ /^[[:space:]]*name[[:space:]]*=/) {
+          val = line
+          sub(/^[^=]*=[[:space:]]*/, "", val)
+          pkg = unquote(val)
+        }
+      } else if (section == "lib") {
+        if (line ~ /^[[:space:]]*name[[:space:]]*=/) {
+          val = line
+          sub(/^[^=]*=[[:space:]]*/, "", val)
+          libname = unquote(val)
+        } else if (line ~ /^[[:space:]]*crate-type[[:space:]]*=/) {
+          if (line ~ /cdylib/) cdylib = 1
+        }
+      }
+    }
+    END {
+      if (pkg == "") exit 1
+      if (cdylib && libname == "") {
+        libname = pkg
+        gsub(/-/, "_", libname)
+      }
+      printf "%s\t%d\t%s\n", pkg, cdylib, libname
+    }
+  ' "$1"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# find_package_manifest: print the path of the Cargo.toml whose [package] name
+# is $1.  Gated entries are package names, which can differ from directory
+# names (e.g. credence_arbitration lives in contracts/arbitration).  Scans the
+# manifests under contracts/ and crates/.  Returns 1 when not found.
+# ─────────────────────────────────────────────────────────────────────────────
+find_package_manifest() {
+  local pkg="$1" search_dir manifest meta name
   for search_dir in "$REPO_ROOT/contracts" "$REPO_ROOT/crates"; do
-    local cargo_toml="$search_dir/$pkg/Cargo.toml"
-    if [[ -f "$cargo_toml" ]]; then
-      if grep -q 'cdylib' "$cargo_toml" 2>/dev/null; then
+    [[ -d "$search_dir" ]] || continue
+    while IFS= read -r manifest; do
+      meta="$(manifest_metadata "$manifest" 2>/dev/null)" || continue
+      name="${meta%%$'\t'*}"
+      if [[ "$name" == "$pkg" ]]; then
+        printf '%s\n' "$manifest"
         return 0
       fi
-      return 1
-    fi
+    done < <(find "$search_dir" -type f -name Cargo.toml 2>/dev/null | sort)
   done
-  # Package not found in either directory — skip silently.
   return 1
 }
 
@@ -131,15 +192,26 @@ if [[ -n "$GATED_FILE" ]]; then
     [[ "$pkg" =~ ^[[:space:]]*# ]] && continue
     [[ -z "${pkg// }" ]] && continue
 
-    # Only check crates that actually produce a deployable wasm (cdylib).
-    if ! is_contract_crate "$pkg"; then
+    # Resolve the package name to its manifest.  Gated entries are [package]
+    # names, so do not assume the directory name matches.
+    manifest="$(find_package_manifest "$pkg" || true)"
+    if [[ -z "$manifest" ]]; then
       echo "[SKIP] ${pkg}: not a cdylib contract crate"
       continue
     fi
 
-    # Wasm artifact name: Cargo replaces hyphens with underscores.
-    local_pkg="${pkg//-/_}"
-    expected_wasm="$WASM_DIR/${local_pkg}.wasm"
+    meta="$(manifest_metadata "$manifest")"
+    is_cdylib="$(printf '%s\n' "$meta" | cut -f2)"
+    # Only check crates that actually produce a deployable wasm (cdylib).
+    if [[ "$is_cdylib" != "1" ]]; then
+      echo "[SKIP] ${pkg}: not a cdylib contract crate"
+      continue
+    fi
+
+    # Wasm artifact name: explicit [lib].name when set, otherwise the package
+    # name with hyphens replaced by underscores (Cargo's default).
+    wasm_name="$(printf '%s\n' "$meta" | cut -f3)"
+    expected_wasm="$WASM_DIR/${wasm_name}.wasm"
 
     if [[ ! -f "$expected_wasm" ]]; then
       echo "[MISSING] ${pkg}: expected wasm not found at ${expected_wasm}"

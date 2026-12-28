@@ -38,14 +38,14 @@
 #![cfg(test)]
 
 use crate::*;
-use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{Address, Env};
 
 // ── helpers ────────────────────────────────────────────────────────────────────
 
 fn deploy() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -77,7 +77,7 @@ fn add_n_operators(
 #[test]
 fn uninitialized_returns_empty() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
 
     // Call get_all_admins *before* initialize — must return [] not panic.
     #[allow(deprecated)]
@@ -88,7 +88,7 @@ fn uninitialized_returns_empty() {
 /// After a successful initialization the list contains exactly the super admin.
 #[test]
 fn initialized_sole_admin_in_list() {
-    let (e, client, super_admin) = deploy();
+    let (_e, client, super_admin) = deploy();
     #[allow(deprecated)]
     let list = client.get_all_admins();
     assert_eq!(list.len(), 1);
@@ -430,7 +430,7 @@ fn retry_after_stale_epoch_produces_correct_result() {
 /// the epoch — retrying a read after a failed write is safe.
 #[test]
 fn failed_mutation_does_not_affect_list() {
-    let (e, client, super_admin) = deploy();
+    let (_e, client, super_admin) = deploy();
     let epoch_before = client.get_config_epoch();
     let count_before = client.get_admin_count();
 
@@ -575,7 +575,7 @@ fn large_list_order_is_deterministic() {
 #[test]
 fn get_all_admins_requires_no_auth() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
 
@@ -594,7 +594,7 @@ fn get_all_admins_requires_no_auth() {
 #[test]
 fn get_all_admins_page_requires_no_auth() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
 

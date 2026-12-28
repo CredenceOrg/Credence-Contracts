@@ -16,8 +16,8 @@ motivates this entrypoint, see:
   - [`docs/credence-bond.md`](./credence-bond.md) — bond lifecycle overview
   - [`docs/slashing.md`](./slashing.md) — how `slash` and `bond_slashed_v2`
     events relate to liquidation
-  - [`docs/liquidation_scanner.md`](./liquidation_scanner.md) — paginated
-    scanner that surfaces liquidation candidates to keepers (companion work)
+  - [`contracts/credence_bond/src/liquidation_scanner.rs`](../contracts/credence_bond/src/liquidation_scanner.rs) —
+    paginated scanner that surfaces liquidation candidates to keepers
 
 ---
 
@@ -164,6 +164,47 @@ cannot roll back the state transition. The order is:
 5. Best-effort on-token sweep
 6. Event emission
 7. Lock release, return final bond
+
+---
+
+## Keeper scan flow
+
+Keepers can discover eligible bonds through the bounded
+`scan_liquidation_candidates(keeper, cursor, limit, generation)` entrypoint.
+The keeper must authorize each call. The `limit` is capped at 200 positions,
+and results include liquidation candidates, `next_cursor`, `done`,
+`registry_size`, and the active registry `generation`.
+
+Start a scan with `cursor = 0`. For each continuation page, pass the previous
+result's `next_cursor` and `generation`. The contract records the next cursor
+for the keeper; `get_keeper_cursor(keeper)` exposes that value, and
+`get_bond_holder_count()` returns the number of active registered holders.
+When `done` is true, the returned cursor is zero and a new pass can start at
+zero.
+
+The generation is a monotonic snapshot token that changes whenever active
+holder membership changes. If a bond is created, withdrawn, or liquidated
+during a multi-page scan, continuation with the old generation is rejected;
+restart from cursor zero to scan the new registry snapshot. Top-ups do not
+change membership. Batch-created bonds are included in the registry.
+
+The scan returns bonds eligible under the same rules as `liquidate`: fully
+slashed bonds and expired fixed-duration bonds. Candidate discovery is a
+separate read/scan operation; keepers must still call `liquidate` and handle
+its authorization and eligibility checks.
+
+```text
+cursor = 0
+generation = 0
+loop:
+  page = scan_liquidation_candidates(keeper, cursor, 200, generation)
+  generation = page.generation
+  for candidate in page.candidates:
+    liquidate(admin, candidate.identity)
+  if page.done:
+    break
+  cursor = page.next_cursor
+```
 
 ---
 

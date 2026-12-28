@@ -1,12 +1,13 @@
 # Makefile — local CI mirror for Credence Contracts
 #
-# Mirrors the five jobs in .github/workflows/contracts-ci.yml exactly:
+# Mirrors the CI jobs in .github/workflows/contracts-ci.yml, plus local script checks:
 #   fmt          cargo fmt --all -- --check  (whole workspace)
 #   test         cargo test -p <pkg> --locked  (each gated package)
 #   clippy       cargo clippy -p <pkg> --all-targets --locked -- -D warnings
 #   wasm         wasm32v1-none release build + size-budget check (contract crates)
 #   panic-check  python3 scripts/check_no_panic.py
-#   ci-local     runs all five in the same order as CI
+#   scripts-check repo script checks (gated packages, SDK pin, and script tests)
+#   ci-local     runs all checks in the same order as CI
 #
 # Package names are read from scripts/ci-gated-packages.txt (comment and blank
 # lines stripped) — the single source of truth shared with the workflow.
@@ -18,6 +19,7 @@
 #   make clippy            # clippy only
 #   make wasm              # WASM build + size check only
 #   make panic-check       # bare-panic ratchet only
+#   make scripts-check     # repository script checks only
 #   make fmt-fix           # auto-fix formatting
 #
 # Prerequisites: a working `cargo` installation with the `rustfmt`, `clippy`
@@ -34,7 +36,7 @@ GATED_PKGS := $(shell grep -v '^\s*\#' $(PACKAGES_FILE) | grep -v '^\s*$$' | sed
 # is not a WASM contract — matches the CI `[[ "$pkg" == "testutils" ]] && continue`).
 WASM_PKGS := $(filter-out testutils,$(GATED_PKGS))
 
-.PHONY: fmt fmt-fix test clippy wasm panic-check ci-local
+.PHONY: fmt fmt-fix test clippy wasm panic-check scripts-check ci-local
 
 # ---------------------------------------------------------------------------
 # fmt — whole-workspace formatting check
@@ -81,7 +83,7 @@ wasm:
 		cargo build -p "$$pkg" --target wasm32v1-none --release --locked || exit 1; \
 	done
 	@echo "==> Checking WASM size budgets"
-	WASM_DIR=target/wasm32v1-none/release bash scripts/check_wasm_size.sh
+	GATED_FILE=$(PACKAGES_FILE) WASM_DIR=target/wasm32v1-none/release bash scripts/check_wasm_size.sh
 
 # ---------------------------------------------------------------------------
 # panic-check — bare-panic ratchet
@@ -91,8 +93,19 @@ panic-check:
 	python3 scripts/check_no_panic.py
 
 # ---------------------------------------------------------------------------
-# ci-local — run all five checks in CI order
+# scripts-check — repository script checks
 # ---------------------------------------------------------------------------
-ci-local: fmt test clippy wasm panic-check
+scripts-check:
+	@echo "==> python3 scripts/check_gated_packages.py"
+	python3 scripts/check_gated_packages.py
+	@echo "==> python3 scripts/check_soroban_sdk_pin.py"
+	python3 scripts/check_soroban_sdk_pin.py
+	@echo "==> python3 -m unittest discover -s scripts/tests -v"
+	python3 -m unittest discover -s scripts/tests -v
+
+# ---------------------------------------------------------------------------
+# ci-local — run all checks in CI order
+# ---------------------------------------------------------------------------
+ci-local: fmt test clippy wasm panic-check scripts-check
 	@echo ""
-	@echo "✓ ci-local passed: fmt, test, clippy, wasm, panic-check all green."
+	@echo "✓ ci-local passed: fmt, test, clippy, wasm, panic-check, scripts-check all green."

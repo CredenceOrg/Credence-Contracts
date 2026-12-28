@@ -125,7 +125,8 @@ mod hostile_token {
                 .get(&Symbol::new(&e, RECIPIENT))
                 .unwrap();
             let args = if method == Symbol::new(&e, "collect_fees") {
-                Vec::from_array(&e, [account.into_val(&e), recipient.into_val(&e)])
+                // collect_fees now only takes admin; recipient is no longer a parameter.
+                Vec::from_array(&e, [account.into_val(&e)])
             } else {
                 Vec::from_array(&e, [account.into_val(&e)])
             };
@@ -197,7 +198,7 @@ fn hostile_token_reentry_into_withdraw_is_rejected() {
     let contract_before = setup.token.balance(&setup.contract);
     arm(&setup, "withdraw", &setup.owner);
 
-    let withdrawn = setup.client.withdraw(&setup.owner);
+    let withdrawn = setup.client.withdraw(&setup.owner, &bond.id);
 
     assert_reentry_rejected(&setup.token);
     assert!(!withdrawn.active);
@@ -219,7 +220,7 @@ fn hostile_token_reentry_into_withdraw_early_is_rejected() {
     let contract_before = setup.token.balance(&setup.contract);
     arm(&setup, "withdraw_early", &setup.owner);
 
-    let withdrawn = setup.client.withdraw_early(&setup.owner);
+    let withdrawn = setup.client.withdraw_early(&setup.owner, &bond.id);
 
     assert_reentry_rejected(&setup.token);
     assert!(!withdrawn.active);
@@ -241,16 +242,15 @@ fn hostile_token_reentry_into_collect_fees_is_rejected() {
         .set_fee_config(&setup.admin, &fee_treasury, &1_000);
     setup.client.create_bond(&setup.owner, &1_000, &100);
     let contract_before = setup.token.balance(&setup.contract);
+    // The recipient arg is passed to arm() but is no longer forwarded in collect_fees.
     arm(&setup, "collect_fees", &recipient);
 
-    let fees = setup.client.collect_fees(&setup.admin, &recipient);
+    let fees = setup.client.collect_fees(&setup.admin);
 
     assert_reentry_rejected(&setup.token);
     assert_eq!(fees, 100);
-    assert_eq!(setup.token.balance(&recipient), fees);
+    // Fees go to the configured fee_treasury, not recipient.
+    assert_eq!(setup.token.balance(&fee_treasury), fees);
     assert_eq!(setup.token.balance(&setup.contract), contract_before - fees);
-    assert!(setup
-        .client
-        .try_collect_fees(&setup.admin, &recipient)
-        .is_err());
+    assert!(setup.client.try_collect_fees(&setup.admin).is_err());
 }

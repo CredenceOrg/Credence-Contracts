@@ -108,7 +108,7 @@ mod tests {
         let client = CredenceTreasuryClient::new(&e, &contract_id);
         let admin = Address::generate(&e);
         let token_admin = Address::generate(&e);
-        let token_id = e.register_stellar_asset_contract(token_admin);
+        let token_id = e.register_stellar_asset_contract_v2(token_admin).address();
 
         e.mock_all_auths();
         client.initialize(&admin, &token_id);
@@ -394,7 +394,6 @@ mod tests {
             // Re-add signer — must be a no-op (Inv6: no duplicate inflation).
             client.add_signer(&signer);
 
-            let total_signers = 1 + extra_signer_count; // original + extras, no double-count
             // Threshold is still 1 (set during setup); a withdrawal must still succeed.
             let recipient = Address::generate(&e);
             let pid = client.propose_withdrawal(&signer, &recipient, &1_000);

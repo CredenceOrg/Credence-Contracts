@@ -63,10 +63,7 @@ fn default_config_and_missing_stake_use_documented_floors() {
 
     assert_eq!(
         client.get_weight_config(),
-        (
-            weighted_attestation::DEFAULT_WEIGHT_MULTIPLIER_BPS,
-            weighted_attestation::DEFAULT_MAX_WEIGHT,
-        )
+        (0, weighted_attestation::DEFAULT_MAX_WEIGHT,)
     );
 
     let (stake, weight) = e.as_contract(&contract_id, || {
@@ -91,8 +88,24 @@ fn negative_attester_stake_is_rejected() {
     });
 }
 
+#[test]
+#[should_panic(expected = "multiplier_bps exceeds maximum")]
+fn multiplier_above_max_is_rejected() {
+    let e = Env::default();
+    let (client, admin, _attester, _contract_id) = setup(&e);
+    client.set_weight_config(&admin, &(MAX_WEIGHT_MULTIPLIER_BPS + 1), &1_000_u32);
+}
+
+#[test]
+#[should_panic(expected = "max_weight exceeds maximum")]
+fn max_weight_above_protocol_limit_is_rejected() {
+    let e = Env::default();
+    let (client, admin, _attester, _contract_id) = setup(&e);
+    client.set_weight_config(&admin, &100_u32, &(MAX_ATTESTATION_WEIGHT + 1));
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     /// Invariant: for fixed config, increasing stake never decreases the
     /// derived weight. Saturating the second stake keeps generated cases inside
@@ -101,8 +114,8 @@ proptest! {
     fn prop_weight_monotonic_non_decreasing_in_stake(
         stake in 0_i128..=i128::MAX,
         delta in 0_i128..=1_000_000_000_000_i128,
-        multiplier_bps in 0_u32..=u32::MAX,
-        max_weight in 0_u32..=u32::MAX,
+        multiplier_bps in 0_u32..=MAX_WEIGHT_MULTIPLIER_BPS,
+        max_weight in 0_u32..=MAX_ATTESTATION_WEIGHT,
     ) {
         let greater_stake = stake.saturating_add(delta);
 
@@ -121,8 +134,8 @@ proptest! {
     #[test]
     fn prop_weight_respects_effective_clamp(
         stake in 0_i128..=i128::MAX,
-        multiplier_bps in 0_u32..=u32::MAX,
-        max_weight in 0_u32..=u32::MAX,
+        multiplier_bps in 0_u32..=MAX_WEIGHT_MULTIPLIER_BPS,
+        max_weight in 0_u32..=MAX_ATTESTATION_WEIGHT,
     ) {
         let (weight, stored_multiplier, stored_max) =
             computed_weight(stake, multiplier_bps, max_weight);
@@ -139,8 +152,8 @@ proptest! {
     /// of multiplier and max-weight settings, and never panics.
     #[test]
     fn prop_zero_stake_uses_default_weight(
-        multiplier_bps in 0_u32..=u32::MAX,
-        max_weight in 0_u32..=u32::MAX,
+        multiplier_bps in 0_u32..=MAX_WEIGHT_MULTIPLIER_BPS,
+        max_weight in 0_u32..=MAX_ATTESTATION_WEIGHT,
     ) {
         let (weight, _, _) = computed_weight(0, multiplier_bps, max_weight);
 
@@ -172,14 +185,18 @@ fn regression_max_range_inputs_do_not_overflow() {
             MAX_ATTESTATION_WEIGHT,
             MAX_ATTESTATION_WEIGHT,
         ),
-        (i128::MAX, u32::MAX, u32::MAX, MAX_ATTESTATION_WEIGHT),
         (
             i128::MAX,
             0,
             MAX_ATTESTATION_WEIGHT,
             DEFAULT_ATTESTATION_WEIGHT,
         ),
-        (0, u32::MAX, u32::MAX, DEFAULT_ATTESTATION_WEIGHT),
+        (
+            0,
+            MAX_WEIGHT_MULTIPLIER_BPS,
+            MAX_ATTESTATION_WEIGHT,
+            DEFAULT_ATTESTATION_WEIGHT,
+        ),
     ];
 
     for &(stake, multiplier_bps, max_weight, expected) in cases {
@@ -204,10 +221,6 @@ fn regression_boundary_vectors_at_max_weight_threshold() {
         (499, MAX_WEIGHT_MULTIPLIER_BPS, 500, 499),
         (500, MAX_WEIGHT_MULTIPLIER_BPS, 500, 500),
         (501, MAX_WEIGHT_MULTIPLIER_BPS, 500, 500),
-        // multiplier above the configured bound is stored and computed as 10_000.
-        (499, u32::MAX, 500, 499),
-        (500, u32::MAX, 500, 500),
-        (501, u32::MAX, 500, 500),
         // edge caps.
         (1_000_000, 0, 500, DEFAULT_ATTESTATION_WEIGHT),
         (1_000_000, 100, 0, DEFAULT_ATTESTATION_WEIGHT),

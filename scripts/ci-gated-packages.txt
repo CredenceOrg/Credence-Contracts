@@ -16,3 +16,4 @@
 # timelock
 dispute_resolution
 testutils
+fixed_duration_bond

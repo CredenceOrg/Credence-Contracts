@@ -2,7 +2,7 @@
 
 use crate::{CredenceTreasury, CredenceTreasuryClient, FundSource};
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::{contract, contractimpl, token, Address, Env, Symbol};
+use soroban_sdk::{contract, contractimpl, Address, Env, Symbol};
 
 // --- Mock Taxed Token ---
 // This token simulates "slippage" by taking a fee on every transfer.

@@ -12,7 +12,8 @@
 //!   1. Add one row to `variant_table.rs` (single source of truth).
 //!   2. Update exhaustive match arms in `src/test_errors.rs`
 //!      (`expected_is_recoverable()`, category tests, etc.).
-//!   3. Bump `ALL_VARIANTS_COUNT` below.
+//!   3. Nothing else: `tests/variant_coverage_sync.rs` checks that the table
+//!      has exactly one row per variant declared in `src/lib.rs`.
 //!
 //! [`docs/error-codes-wire.md`]: ../../../docs/error-codes-wire.md
 //! [`docs/errors.md`]: ../../../docs/errors.md
@@ -23,12 +24,12 @@
 extern crate std;
 use credence_errors::ContractError;
 
-/// Every `ContractError` variant, one row per name.
-///
-/// Included from `variant_table.rs`, the single source of truth shared with
-/// `src/test_errors.rs`. Deriving instead of maintaining a parallel list is
-/// what keeps the uniqueness, category-range, and count checks from drifting
-/// apart when a variant is added.
+// Every `ContractError` variant, one row per name.
+//
+// Included from `variant_table.rs`, the single source of truth shared with
+// `src/test_errors.rs`. Deriving instead of maintaining a parallel list is
+// what keeps the uniqueness, category-range, and count checks from drifting
+// apart when a variant is added.
 include!("../variant_table.rs");
 
 #[test]

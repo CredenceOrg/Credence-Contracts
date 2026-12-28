@@ -2,16 +2,10 @@
 /// Centralizes token configuration, allowance checks, and transfer operations.
 /// Rejects fee-on-transfer tokens where balance verification fails.
 use crate::safe_token;
-use crate::storage;
-use crate::DataKey;
 use crate::{storage, DataKey};
 use credence_errors::ContractError;
-use credence_errors::ContractError;
-use soroban_sdk::token::TokenClient;
 use soroban_sdk::token::TokenClient;
 use soroban_sdk::{contracttype, panic_with_error, Address, Env, String, Symbol};
-use soroban_sdk::{contracttype, Address, Env, String, Symbol};
-use soroban_sdk::{panic_with_error, Address, Env, String, Symbol};
 
 /// Source classification for funds leaving the bond contract.
 ///
