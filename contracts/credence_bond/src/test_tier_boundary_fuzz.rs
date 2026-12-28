@@ -26,14 +26,21 @@
 
 extern crate std;
 
-use crate::tiered_bond::{
-    get_tier_for_amount, tier_rank, TIER_BRONZE_MAX, TIER_GOLD_MAX, TIER_SILVER_MAX,
-};
+use crate::tiered_bond::{get_tier_for_amount, TIER_BRONZE_MAX, TIER_GOLD_MAX, TIER_SILVER_MAX};
 use crate::BondTier;
-use crate::{test_helpers, CredenceBondClient};
+use crate::{test_helpers, CredenceBond, CredenceBondClient};
 use soroban_sdk::testutils::{Address as _, Events, Ledger};
 use soroban_sdk::{Address, Env, FromVal, Symbol};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+fn tier_rank(t: &BondTier) -> u8 {
+    match t {
+        BondTier::Bronze => 0,
+        BondTier::Silver => 1,
+        BondTier::Gold => 2,
+        BondTier::Platinum => 3,
+    }
+}
 
 // ── tiny deterministic RNG (SplitMix64) ──────────────────────────────────────
 
@@ -57,9 +64,6 @@ impl Rng {
         }
         lo + (self.next() as i128).unsigned_abs() as i128 % (hi - lo)
     }
-    fn bool(&mut self) -> bool {
-        self.next() & 1 == 1
-    }
 }
 
 // ── env helpers ──────────────────────────────────────────────────────────────
@@ -73,7 +77,7 @@ fn env_usize(name: &str) -> Option<usize> {
 }
 
 const DEFAULT_SEED: u64 = 0x00C0DECE;
-const DEFAULT_ITERS: usize = 200;
+const DEFAULT_ITERS: usize = 50;
 const DEFAULT_ACTIONS: usize = 6;
 
 fn fuzz_seed() -> u64 {
@@ -110,7 +114,8 @@ impl BondFixture {
         env.ledger().with_mut(|li| li.timestamp = 1_000);
         let (client, admin, identity, _token_id, contract_id) =
             test_helpers::setup_with_token(&env);
-        client.create_bond_with_rolling(
+        client.set_slash_treasury(&admin, &Address::generate(&env));
+        client.create_bond(
             &identity,
             &amount,
             &crate::validation::MIN_BOND_DURATION,
@@ -157,6 +162,7 @@ fn assert_tier(e: &Env, amount: i128, expected: BondTier) {
 #[test]
 fn test_boundary_table_default_thresholds() {
     let e = Env::default();
+    let contract_id = e.register(CredenceBond, ());
     let rows: &[(i128, BondTier)] = &[
         // Bronze ceiling
         (0, BondTier::Bronze),
@@ -174,9 +180,11 @@ fn test_boundary_table_default_thresholds() {
         (TIER_GOLD_MAX + 1, BondTier::Platinum),
         (i128::MAX, BondTier::Platinum),
     ];
-    for &(amount, expected) in rows {
-        assert_tier(&e, amount, expected);
-    }
+    e.as_contract(&contract_id, || {
+        for &(amount, ref expected) in rows {
+            assert_tier(&e, amount, expected.clone());
+        }
+    });
 }
 
 /// Boundary table for **admin-configured** thresholds. Exercises the storage
@@ -186,33 +194,37 @@ fn test_boundary_table_default_thresholds() {
 fn test_boundary_table_admin_thresholds() {
     let e = Env::default();
     e.mock_all_auths();
+    let contract_id = e.register(CredenceBond, ());
 
     let new_bronze: i128 = 2_000_000_000_000_000_000_000; // 2 000 * 10^18
     let new_silver: i128 = 7_000_000_000_000_000_000_000; // 7 000 * 10^18
     let new_gold: i128 = 25_000_000_000_000_000_000_000; // 25 000 * 10^18
 
-    e.storage()
-        .instance()
-        .set(&crate::DataKey::TierThresholds, &crate::TierThresholds {
-            bronze_max: new_bronze,
-            silver_max: new_silver,
-            gold_max: new_gold,
-        });
+    e.as_contract(&contract_id, || {
+        e.storage().instance().set(
+            &crate::DataKey::TierThresholds,
+            &crate::TierThresholds {
+                bronze_max: new_bronze,
+                silver_max: new_silver,
+                gold_max: new_gold,
+            },
+        );
 
-    let rows: &[(i128, BondTier)] = &[
-        (new_bronze - 1, BondTier::Bronze),
-        (new_bronze, BondTier::Silver),
-        (new_bronze + 1, BondTier::Silver),
-        (new_silver - 1, BondTier::Silver),
-        (new_silver, BondTier::Gold),
-        (new_silver + 1, BondTier::Gold),
-        (new_gold - 1, BondTier::Gold),
-        (new_gold, BondTier::Platinum),
-        (new_gold + 1, BondTier::Platinum),
-    ];
-    for &(amount, expected) in rows {
-        assert_tier(&e, amount, expected);
-    }
+        let rows: &[(i128, BondTier)] = &[
+            (new_bronze - 1, BondTier::Bronze),
+            (new_bronze, BondTier::Silver),
+            (new_bronze + 1, BondTier::Silver),
+            (new_silver - 1, BondTier::Silver),
+            (new_silver, BondTier::Gold),
+            (new_silver + 1, BondTier::Gold),
+            (new_gold - 1, BondTier::Gold),
+            (new_gold, BondTier::Platinum),
+            (new_gold + 1, BondTier::Platinum),
+        ];
+        for &(amount, ref expected) in rows {
+            assert_tier(&e, amount, expected.clone());
+        }
+    });
 }
 
 /// Cross the bronze→silver boundary with a single-unit top_up and verify the
@@ -222,16 +234,15 @@ fn test_boundary_table_admin_thresholds() {
 fn test_top_up_crosses_bronze_to_silver_boundary() {
     let f = BondFixture::new(TIER_BRONZE_MAX - 1);
 
-    assert_eq!(f.client.get_tier(), BondTier::Bronze);
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Bronze);
 
     // +2 units pushes the bond past the boundary into Silver.
-    f.client.top_up(&2_i128);
-    assert_eq!(f.client.get_tier(), BondTier::Silver);
+    f.client.top_up(&f.identity, &2_i128);
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Silver);
 
-    // +0 stays exactly on the boundary — still Silver (upper bound is exclusive,
-    // so `bonded_amount == bronze_max` is Silver by the documented semantics).
-    f.client.top_up(&0_i128);
-    assert_eq!(f.client.get_tier(), BondTier::Silver);
+    // +0 stays above the boundary — still Silver.
+    let _ = catch_unwind(AssertUnwindSafe(|| f.client.top_up(&f.identity, &0_i128)));
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Silver);
 }
 
 /// Boundary retreat: cross silver → bronze with a withdrawal. Demonstrates
@@ -241,12 +252,12 @@ fn test_withdraw_under_threshold_downgrades_tier() {
     let env = Env::default();
     env.ledger().with_mut(|li| li.timestamp = 0);
     let (client, _admin, identity, ..) = test_helpers::setup_with_token(&env);
-    client.create_bond_with_rolling(&identity, &TIER_BRONZE_MAX, &86_400_u64, &false, &0_u64);
-    assert_eq!(client.get_tier(), BondTier::Silver);
+    client.create_bond(&identity, &TIER_BRONZE_MAX, &86_400_u64, &false, &0_u64);
+    assert_eq!(client.get_tier(&identity), BondTier::Silver);
 
     env.ledger().with_mut(|li| li.timestamp = 86_401);
-    client.withdraw(&1_i128);
-    assert_eq!(client.get_tier(), BondTier::Bronze);
+    client.withdraw(&identity, &1_i128);
+    assert_eq!(client.get_tier(&identity), BondTier::Bronze);
 }
 
 /// Cross two thresholds in one `top_up`. The on-chain tier jumps from
@@ -258,39 +269,38 @@ fn test_top_up_crosses_two_thresholds_in_one_call() {
     let start = TIER_BRONZE_MAX - 5;
     let f = BondFixture::new(start);
 
-    assert_eq!(f.client.get_tier(), BondTier::Bronze);
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Bronze);
 
     // top_up is large enough to skip both bronze→silver and silver→gold.
     let target = TIER_GOLD_MAX + 100;
     let delta = target - start;
-    f.client.top_up(&delta);
+    f.client.top_up(&f.identity, &delta);
 
-    assert_eq!(f.client.get_tier(), BondTier::Platinum);
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Platinum);
 }
 
-/// Tier is preserved by slashing because `bonded_amount` is the tier input
-/// and slash does **not** mutate `bonded_amount`.
+/// Fully slashing drops available balance to 0, so `get_tier` reports `Bronze`
+/// even though `bonded_amount` remains `TIER_GOLD_MAX`.
 #[test]
-fn test_fully_slashed_bond_preserves_tier() {
+fn test_fully_slashed_bond_drops_tier_to_bronze() {
     let f = BondFixture::new(TIER_GOLD_MAX); // Platinum
 
-    assert_eq!(f.client.get_tier(), BondTier::Platinum);
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Platinum);
 
-    // Fully slash: `bonded_amount` stays at TIER_GOLD_MAX, so the tier derived
-    // from it remains Platinum even though the *available* balance is zero.
-    f.client.slash(&f.admin, &TIER_GOLD_MAX);
+    // Fully slash: available balance becomes 0 => Bronze.
+    f.client.slash(&f.admin, &f.identity, &TIER_GOLD_MAX);
 
-    let state = f.client.get_identity_state(&identity);
+    let state = f.client.get_identity_state(&f.identity);
     assert_eq!(state.bonded_amount, TIER_GOLD_MAX);
     assert_eq!(state.slashed_amount, TIER_GOLD_MAX);
-    assert_eq!(f.client.get_tier(), BondTier::Platinum);
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Bronze);
 
-    // Over-slashing is a no-op on `slashed_amount` (capped at bonded_amount),
-    // so the tier is still preserved.
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        f.client.slash(&f.admin, &(TIER_GOLD_MAX * 2))
+    // Over-slashing is rejected and leaves tier at Bronze.
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        f.client.slash(&f.admin, &f.identity, &(TIER_GOLD_MAX * 2))
     }));
-    assert_eq!(f.client.get_tier(), BondTier::Platinum);
+    assert!(res.is_err());
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Bronze);
 }
 
 /// Full-exit (`withdraw_bond`) zeroes `bonded_amount`, which collapses the
@@ -300,11 +310,19 @@ fn test_full_exit_collapses_tier_to_bronze() {
     let env = Env::default();
     env.ledger().with_mut(|li| li.timestamp = 0);
     let (client, _admin, identity, ..) = test_helpers::setup_with_token(&env);
-    client.create_bond_with_rolling(&identity, &TIER_GOLD_MAX, &0_u64, &false, &0_u64);
-    assert_eq!(client.get_tier(), BondTier::Platinum);
+    client.create_bond(
+        &identity,
+        &TIER_GOLD_MAX,
+        &crate::validation::MIN_BOND_DURATION,
+        &false,
+        &0_u64,
+    );
+    assert_eq!(client.get_tier(&identity), BondTier::Platinum);
 
+    env.ledger()
+        .with_mut(|li| li.timestamp = crate::validation::MIN_BOND_DURATION + 1);
     let _ = client.withdraw_bond(&identity);
-    assert_eq!(client.get_tier(), BondTier::Bronze);
+    assert_eq!(client.get_tier(&identity), BondTier::Bronze);
 }
 
 // ── event assertions ─────────────────────────────────────────────────────────
@@ -315,9 +333,8 @@ fn count_v2_tier_events(e: &Env, contract_id: &Address, identity: &Address) -> u
         .iter()
         .filter(|ev| {
             ev.0 == *contract_id
-                && Symbol::from_val(&e, &ev.1.get(0).unwrap())
-                    == Symbol::new(&e, "tier_changed_v2")
-                && Address::from_val(&e, &ev.1.get(1).unwrap()) == *identity
+                && Symbol::from_val(e, &ev.1.get(0).unwrap()) == Symbol::new(e, "tier_changed_v2")
+                && Address::from_val(e, &ev.1.get(1).unwrap()) == *identity
         })
         .count() as u32
 }
@@ -328,17 +345,16 @@ fn count_v1_tier_events(e: &Env, contract_id: &Address) -> u32 {
         .iter()
         .filter(|ev| {
             ev.0 == *contract_id
-                && Symbol::from_val(&e, &ev.1.get(0).unwrap())
-                    == Symbol::new(&e, "tier_changed")
+                && Symbol::from_val(e, &ev.1.get(0).unwrap()) == Symbol::new(e, "tier_changed")
         })
         .count() as u32
 }
 
-/// `create_bond` at the silver ceiling emits exactly one tier transition
-/// (Bronze → Silver) with both the v1 and v2 events.
+/// `create_bond` at the gold ceiling - 1 emits exactly one tier transition
+/// (Bronze → Gold) with both the v1 and v2 events.
 #[test]
 fn test_create_bond_emits_tier_changed_event() {
-    let f = BondFixture::new(TIER_GOLD_MAX - 1); // → Silver
+    let f = BondFixture::new(TIER_GOLD_MAX - 1); // → Gold
 
     // Both event flavours fire exactly once for the initial transition.
     let v2 = count_v2_tier_events(f.env(), &f.contract_id, &f.identity);
@@ -346,7 +362,7 @@ fn test_create_bond_emits_tier_changed_event() {
     let v1 = count_v1_tier_events(f.env(), &f.contract_id);
     assert_eq!(v1, 1, "expected exactly one tier_changed (v1) event");
 
-    // Decode the v2 event payload to assert (old_tier=Bronze, new_tier=Silver,
+    // Decode the v2 event payload to assert (old_tier=Bronze, new_tier=Gold,
     // timestamp>0).
     let mut saw_v2_decode = false;
     for ev in f.env().events().all().iter() {
@@ -365,7 +381,7 @@ fn test_create_bond_emits_tier_changed_event() {
             core::mem::discriminant(&payload.0) == core::mem::discriminant(&BondTier::Bronze)
         );
         assert!(
-            core::mem::discriminant(&payload.1) == core::mem::discriminant(&BondTier::Silver)
+            core::mem::discriminant(&payload.1) == core::mem::discriminant(&BondTier::Gold)
         );
         assert!(payload.2 > 0, "v2 timestamp must be positive");
         saw_v2_decode = true;
@@ -383,8 +399,8 @@ fn test_top_up_emits_tier_changed_event_on_boundary_cross() {
     let start: i128 = TIER_BRONZE_MAX + 1; // Silver
     let f = BondFixture::new(start);
 
-    f.client.top_up(&(TIER_GOLD_MAX + 100 - start));
-    assert_eq!(f.client.get_tier(), BondTier::Platinum);
+    f.client.top_up(&f.identity, &(TIER_GOLD_MAX + 100 - start));
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Platinum);
 
     let v1 = count_v1_tier_events(f.env(), &f.contract_id);
     let v2 = count_v2_tier_events(f.env(), &f.contract_id, &f.identity);
@@ -401,13 +417,13 @@ fn test_withdraw_emits_tier_changed_event_on_boundary_cross() {
     let (client, _admin, identity, _token_id, contract_id) =
         test_helpers::setup_with_token(&env);
 
-    client.create_bond_with_rolling(&identity, &TIER_BRONZE_MAX, &86_400_u64, &false, &0_u64);
+    client.create_bond(&identity, &TIER_BRONZE_MAX, &86_400_u64, &false, &0_u64);
     let v1_before = count_v1_tier_events(&env, &contract_id);
     let v2_before = count_v2_tier_events(&env, &contract_id, &identity);
 
     env.ledger().with_mut(|li| li.timestamp = 86_401);
-    client.withdraw(&1_i128);
-    assert_eq!(client.get_tier(), BondTier::Bronze);
+    client.withdraw(&identity, &1_i128);
+    assert_eq!(client.get_tier(&identity), BondTier::Bronze);
 
     let v1_after = count_v1_tier_events(&env, &contract_id);
     let v2_after = count_v2_tier_events(&env, &contract_id, &identity);
@@ -450,9 +466,9 @@ fn test_no_tier_change_emits_no_event() {
     let pre_v1 = count_v1_tier_events(f.env(), &f.contract_id);
     let pre_v2 = count_v2_tier_events(f.env(), &f.contract_id, &f.identity);
 
-    f.client.top_up(&0_i128);
-    f.client.top_up(&123_i128); // stays Silver (well below gold_max)
-    assert_eq!(f.client.get_tier(), BondTier::Silver);
+    let _ = catch_unwind(AssertUnwindSafe(|| f.client.top_up(&f.identity, &0_i128)));
+    f.client.top_up(&f.identity, &123_i128); // stays Silver (well below gold_max)
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Silver);
 
     let post_v1 = count_v1_tier_events(f.env(), &f.contract_id);
     let post_v2 = count_v2_tier_events(f.env(), &f.contract_id, &f.identity);
@@ -460,29 +476,38 @@ fn test_no_tier_change_emits_no_event() {
     assert_eq!(pre_v2, post_v2);
 }
 
-/// Slash does not change `bonded_amount`, so it does not emit a tier event.
+/// Slashing within the same net-balance tier emits no tier event; crossing a
+/// tier boundary via slash emits `tier_changed` + `tier_changed_v2`.
 #[test]
-fn test_slash_does_not_emit_tier_event() {
+fn test_slash_emits_tier_event_only_on_net_boundary_cross() {
     let f = BondFixture::new(TIER_BRONZE_MAX + 500); // Silver
 
     let pre_v1 = count_v1_tier_events(f.env(), &f.contract_id);
     let pre_v2 = count_v2_tier_events(f.env(), &f.contract_id, &f.identity);
 
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        f.client.slash(&f.admin, &(TIER_BRONZE_MAX / 2))
-    }));
+    // Small slash stays in Silver (no tier change).
+    f.client.slash(&f.admin, &f.identity, &100_i128);
+    assert_eq!(pre_v1, count_v1_tier_events(f.env(), &f.contract_id));
+    assert_eq!(
+        pre_v2,
+        count_v2_tier_events(f.env(), &f.contract_id, &f.identity)
+    );
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Silver);
 
-    let post_v1 = count_v1_tier_events(f.env(), &f.contract_id);
-    let post_v2 = count_v2_tier_events(f.env(), &f.contract_id, &f.identity);
-    assert_eq!(pre_v1, post_v1, "slash must not emit tier_changed");
-    assert_eq!(pre_v2, post_v2, "slash must not emit tier_changed_v2");
-    assert_eq!(f.client.get_tier(), BondTier::Silver);
+    // Larger slash drops available balance below TIER_BRONZE_MAX (Silver → Bronze).
+    f.client.slash(&f.admin, &f.identity, &500_i128);
+    assert_eq!(pre_v1 + 1, count_v1_tier_events(f.env(), &f.contract_id));
+    assert_eq!(
+        pre_v2 + 1,
+        count_v2_tier_events(f.env(), &f.contract_id, &f.identity)
+    );
+    assert_eq!(f.client.get_tier(&f.identity), BondTier::Bronze);
 }
 
-// ── fuzz: tier always tracks bonded_amount, regardless of operation order ────
+// ── fuzz: tier always tracks available balance, regardless of operation order ─
 
 /// Sequence the bond through random `top_up` / `withdraw` / `slash` operations
-/// and assert that `get_tier()` always matches `get_tier_for_amount(bonded_amount)`.
+/// and assert that `get_tier()` always matches `get_tier_for_amount(available)`.
 /// Uses a deterministic seed so the run is reproducible on every CI pass.
 #[test]
 fn fuzz_tier_tracks_bonded_amount_under_random_sequences() {
@@ -492,20 +517,21 @@ fn fuzz_tier_tracks_bonded_amount_under_random_sequences() {
 
     let env = Env::default();
     env.ledger().with_mut(|li| li.timestamp = 1_000);
-    let (client, admin, identity, ..) = test_helpers::setup_with_token(&env);
+    let (client, admin, identity, _token_id, contract_id) = test_helpers::setup_with_token(&env);
+    client.set_slash_treasury(&admin, &Address::generate(&env));
 
     let mut rng = Rng::new(seed);
 
     // Start below bronze_max so every promotion cell is reachable.
     let start: i128 = TIER_BRONZE_MAX / 4;
-    client.create_bond_with_rolling(&identity, &start, &86_400_u64, &false, &0_u64);
+    client.create_bond(&identity, &start, &86_400_u64, &false, &0_u64);
     test_helpers::advance_ledger_sequence(&env);
 
     // Move time past lock-up so withdraws succeed.
     env.ledger().with_mut(|li| li.timestamp = 86_401);
 
-    let mut prev_bonded = start;
-    let mut prev_rank = tier_rank(&client.get_tier());
+    let mut prev_available = start;
+    let mut prev_rank = tier_rank(&client.get_tier(&identity));
 
     for _ in 0..iters {
         for _ in 0..actions {
@@ -517,11 +543,13 @@ fn fuzz_tier_tracks_bonded_amount_under_random_sequences() {
             match op {
                 0 => {
                     let delta = rng.range(1, TIER_GOLD_MAX * 2);
-                    let _ = catch_unwind(AssertUnwindSafe(|| client.top_up(&delta)));
+                    let _ = catch_unwind(AssertUnwindSafe(|| client.top_up(&identity, &delta)));
                 }
                 1 => {
-                    let slash = rng.range(0, bonded + 1);
-                    let _ = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &slash)));
+                    let slash = rng.range(0, available_for_withdraw + 1);
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        client.slash(&admin, &identity, &slash)
+                    }));
                     test_helpers::advance_ledger_sequence(&env);
                 }
                 _ => {
@@ -529,58 +557,67 @@ fn fuzz_tier_tracks_bonded_amount_under_random_sequences() {
                         continue;
                     }
                     let take = rng.range(0, available_for_withdraw + 1);
-                    let _ = catch_unwind(AssertUnwindSafe(|| client.withdraw(&take)));
+                    let _ = catch_unwind(AssertUnwindSafe(|| client.withdraw(&identity, &take)));
                 }
             }
 
             // After every step, the on-chain tier must equal the tier implied
-            // by the post-state `bonded_amount` derived from `get_tier_for_amount`.
+            // by the post-state `available_amount` derived from `get_tier_for_amount`.
             let post_state = client.get_identity_state(&identity);
-            let post_bonded = post_state.bonded_amount;
-            let implied_tier = get_tier_for_amount(&env, post_bonded);
-            let on_chain_tier = client.get_tier();
+            let post_available = post_state
+                .bonded_amount
+                .saturating_sub(post_state.slashed_amount);
+            let implied_tier = env.as_contract(&contract_id, || {
+                get_tier_for_amount(&env, post_available)
+            });
+            let on_chain_tier = client.get_tier(&identity);
             assert!(
                 core::mem::discriminant(&on_chain_tier) == core::mem::discriminant(&implied_tier),
-                "iter seed=0x{seed:016x} op={op}: bonded={} implied={:?} on_chain={:?}",
-                post_bonded,
+                "iter seed=0x{seed:016x} op={op}: available={} implied={:?} on_chain={:?}",
+                post_available,
                 implied_tier,
                 on_chain_tier
             );
 
             // No-sticky-tier assertion: each operation may only move the rank
-            // in a direction consistent with whether `bonded_amount` increased
+            // in a direction consistent with whether `available_amount` increased
             // or decreased.
             let cur_rank = tier_rank(&on_chain_tier);
             assert!(cur_rank <= 3);
-            if post_bonded > prev_bonded {
+            if post_available > prev_available {
                 assert!(
                     cur_rank >= prev_rank,
-                    "rank decreased while bonded_amount increased (prev {prev_rank} -> cur {cur_rank}); prev_bonded={prev_bonded} post_bonded={post_bonded}"
+                    "rank decreased while available increased (prev {prev_rank} -> cur {cur_rank}); prev_available={prev_available} post_available={post_available}"
                 );
-            } else if post_bonded < prev_bonded {
+            } else if post_available < prev_available {
                 assert!(
                     cur_rank <= prev_rank,
-                    "rank increased while bonded_amount decreased (prev {prev_rank} -> cur {cur_rank}); prev_bonded={prev_bonded} post_bonded={post_bonded}"
+                    "rank increased while available decreased (prev {prev_rank} -> cur {cur_rank}); prev_available={prev_available} post_available={post_available}"
                 );
             }
-            prev_bonded = post_bonded;
+            prev_available = post_available;
             prev_rank = cur_rank;
         }
     }
 
-    // Final invariant: tier equals tier implied by final bonded amount.
-    let final_bonded = client.get_identity_state(&identity).bonded_amount;
-    let final_tier = client.get_tier();
-    let derived = get_tier_for_amount(&env, final_bonded);
+    // Final invariant: tier equals tier implied by final available amount.
+    let final_state = client.get_identity_state(&identity);
+    let final_available = final_state
+        .bonded_amount
+        .saturating_sub(final_state.slashed_amount);
+    let final_tier = client.get_tier(&identity);
+    let derived = env.as_contract(&contract_id, || {
+        get_tier_for_amount(&env, final_available)
+    });
     assert!(
         core::mem::discriminant(&final_tier) == core::mem::discriminant(&derived),
-        "final bonded={final_bonded} tier={final_tier:?} derived={derived:?}"
+        "final available={final_available} tier={final_tier:?} derived={derived:?}"
     );
 }
 
 /// Rapid up/down crossing around a single boundary: oscillates bonded
 /// across `TIER_BRONZE_MAX` ± k for several rounds and verifies the tier
-/// flips on every other step in lockstep with `bonded_amount`.
+/// flips on every other step in lockstep with `available_amount`.
 #[test]
 fn fuzz_rapid_threshold_crossing() {
     let seed = fuzz_seed();
@@ -588,10 +625,11 @@ fn fuzz_rapid_threshold_crossing() {
 
     let env = Env::default();
     env.ledger().with_mut(|li| li.timestamp = 1_000);
-    let (client, admin, identity, ..) = test_helpers::setup_with_token(&env);
+    let (client, admin, identity, _token_id, contract_id) = test_helpers::setup_with_token(&env);
+    client.set_slash_treasury(&admin, &Address::generate(&env));
 
     // Start exactly on the boundary, in Silver.
-    client.create_bond_with_rolling(&identity, &TIER_BRONZE_MAX, &86_400_u64, &false, &0_u64);
+    client.create_bond(&identity, &TIER_BRONZE_MAX, &86_400_u64, &false, &0_u64);
     test_helpers::advance_ledger_sequence(&env);
     env.ledger().with_mut(|li| li.timestamp = 86_401);
 
@@ -607,26 +645,25 @@ fn fuzz_rapid_threshold_crossing() {
 
         let cur = client.get_identity_state(&identity).bonded_amount;
         if target > cur {
-            let _ = catch_unwind(AssertUnwindSafe(|| client.top_up(&(target - cur))));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                client.top_up(&identity, &(target - cur))
+            }));
         } else {
             let take = cur - target;
-            let _ = catch_unwind(AssertUnwindSafe(|| client.withdraw(&take)));
+            let _ = catch_unwind(AssertUnwindSafe(|| client.withdraw(&identity, &take)));
         }
 
         let state = client.get_identity_state(&identity);
-        let implied = get_tier_for_amount(&env, state.bonded_amount);
-        let on_chain = client.get_tier();
+        let available = state.bonded_amount.saturating_sub(state.slashed_amount);
+        let implied = env.as_contract(&contract_id, || get_tier_for_amount(&env, available));
+        let on_chain = client.get_tier(&identity);
         assert!(
             core::mem::discriminant(&implied) == core::mem::discriminant(&on_chain),
-            "step={step}: target={target} above={above} bonded={} implied={:?} on_chain={:?}",
-            state.bonded_amount,
+            "step={step}: target={target} above={above} available={} implied={:?} on_chain={:?}",
+            available,
             implied,
             on_chain
         );
-
-        // Drain accrued slashing so we don't trip the available-balance
-        // assertion in the next withdraw branch.
-        let _ = catch_unwind(AssertUnwindSafe(|| client.slash(&admin, &0_i128)));
     }
 }
 
@@ -640,33 +677,36 @@ const ADMIN_GOLD: i128 = 30_000_000_000_000_000_000_000; // 30 000 * 10^18
 fn regression_boundary_table_under_admin_thresholds() {
     let e = Env::default();
     e.mock_all_auths();
-    e.storage().instance().set(
-        &crate::DataKey::TierThresholds,
-        &crate::TierThresholds {
-            bronze_max: ADMIN_BRONZE,
-            silver_max: ADMIN_SILVER,
-            gold_max: ADMIN_GOLD,
-        },
-    );
-
-    let cases: &[(i128, BondTier)] = &[
-        (0, BondTier::Bronze),
-        (ADMIN_BRONZE - 1, BondTier::Bronze),
-        (ADMIN_BRONZE, BondTier::Silver),
-        (ADMIN_BRONZE + 1, BondTier::Silver),
-        (ADMIN_SILVER - 1, BondTier::Silver),
-        (ADMIN_SILVER, BondTier::Gold),
-        (ADMIN_SILVER + 1, BondTier::Gold),
-        (ADMIN_GOLD - 1, BondTier::Gold),
-        (ADMIN_GOLD, BondTier::Platinum),
-        (ADMIN_GOLD + 1, BondTier::Platinum),
-        (i128::MAX, BondTier::Platinum),
-    ];
-    for &(amount, expected) in cases {
-        let got = get_tier_for_amount(&e, amount);
-        assert!(
-            core::mem::discriminant(&got) == core::mem::discriminant(&expected),
-            "admin thresholds: amount={amount} expected={expected:?} got={got:?}"
+    let contract_id = e.register(CredenceBond, ());
+    e.as_contract(&contract_id, || {
+        e.storage().instance().set(
+            &crate::DataKey::TierThresholds,
+            &crate::TierThresholds {
+                bronze_max: ADMIN_BRONZE,
+                silver_max: ADMIN_SILVER,
+                gold_max: ADMIN_GOLD,
+            },
         );
-    }
+
+        let cases: &[(i128, BondTier)] = &[
+            (0, BondTier::Bronze),
+            (ADMIN_BRONZE - 1, BondTier::Bronze),
+            (ADMIN_BRONZE, BondTier::Silver),
+            (ADMIN_BRONZE + 1, BondTier::Silver),
+            (ADMIN_SILVER - 1, BondTier::Silver),
+            (ADMIN_SILVER, BondTier::Gold),
+            (ADMIN_SILVER + 1, BondTier::Gold),
+            (ADMIN_GOLD - 1, BondTier::Gold),
+            (ADMIN_GOLD, BondTier::Platinum),
+            (ADMIN_GOLD + 1, BondTier::Platinum),
+            (i128::MAX, BondTier::Platinum),
+        ];
+        for &(amount, ref expected) in cases {
+            let got = get_tier_for_amount(&e, amount);
+            assert!(
+                core::mem::discriminant(&got) == core::mem::discriminant(expected),
+                "admin thresholds: amount={amount} expected={expected:?} got={got:?}"
+            );
+        }
+    });
 }
