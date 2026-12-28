@@ -12,9 +12,9 @@ mod comprehensive_tests {
     }
 
     fn setup_with_limits(env: &Env, min_admins: u32, max_admins: u32) -> (Address, Address) {
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
 
@@ -94,9 +94,9 @@ mod comprehensive_tests {
     #[should_panic(expected = "Error(Contract, #107)")]
     fn test_initialize_rejects_min_admins_zero() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -108,9 +108,9 @@ mod comprehensive_tests {
     #[should_panic(expected = "Error(Contract, #107)")]
     fn test_initialize_rejects_min_greater_than_max() {
         let env = Env::default();
-        let contract = create_contract();
+        let _contract = create_contract();
         let super_admin = Address::generate(&env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -715,7 +715,7 @@ mod comprehensive_tests {
     #[test]
     fn test_get_all_admins_page_deterministic_order() {
         let env = Env::default();
-        let (contract_address, super_admin, admin, operator) = setup_multiple_admins(&env);
+        let (contract_address, _super_admin, _admin, _operator) = setup_multiple_admins(&env);
 
         // Two calls with same cursor should return same order
         let (page_a, _) = env.as_contract(&contract_address, || {
@@ -759,7 +759,7 @@ mod comprehensive_tests {
     #[test]
     fn test_get_admins_by_role_page_multi_page() {
         let env = Env::default();
-        let (contract_address, super_admin, admin, operator) = setup_multiple_admins(&env);
+        let (contract_address, super_admin, admin, _operator) = setup_multiple_admins(&env);
 
         // Page through all admins
         let (page_1, cursor_1) = env.as_contract(&contract_address, || {
@@ -831,7 +831,7 @@ mod comprehensive_tests {
     #[test]
     fn test_admin_role_pagination_matches_deprecated_full_list() {
         let env = Env::default();
-        let (contract_address, super_admin, admin, operator) = setup_multiple_admins(&env);
+        let (contract_address, super_admin, _admin, operator) = setup_multiple_admins(&env);
 
         // Collect super admins via pagination
         let mut all_super_admins = soroban_sdk::Vec::new(&env);

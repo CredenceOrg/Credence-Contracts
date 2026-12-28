@@ -634,8 +634,6 @@ impl TimelockContract {
         e.invoke_contract::<Val>(&op.target, &op.func, op.args.clone());
 
         // Emit post-execution event
-        e.events()
-            .publish((Symbol::new(e, "call_executed"), op_id), (op.target, op.func));
         e.events().publish(
             (Symbol::new(e, "call_executed"), op_id),
             (op.target, op.func),

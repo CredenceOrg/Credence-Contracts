@@ -12,6 +12,9 @@ pub mod pausable;
 mod test_dispute_error;
 
 #[cfg(test)]
+mod test_events_schema;
+
+#[cfg(test)]
 mod test_lifecycle;
 
 #[cfg(test)]
@@ -392,6 +395,7 @@ impl DisputeResolutionContract {
         arbitration_dispute_id: u64,
     ) -> u64 {
         bump_instance_ttl(&env);
+        pausable::require_not_paused(&env);
         creator.require_auth();
 
         // Validate the arbitration dispute on-chain before writing anything.

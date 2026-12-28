@@ -33,7 +33,7 @@ const STALE_ADMIN_EPOCH: u32 = 514;
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -67,7 +67,7 @@ fn set_sequence(env: &Env, seq: u32) {
 
 /// Returns the first sequence number of the epoch containing `seq`.
 fn epoch_start(seq: u32) -> u32 {
-    let size = u32::from(PROPOSAL_EPOCH_SIZE);
+    let size = PROPOSAL_EPOCH_SIZE;
     seq - seq % size
 }
 
@@ -93,7 +93,7 @@ fn test_admin_epoch_guard_off_by_one_epoch_fails() {
     let s1 = signers.get(0).unwrap();
     let s2 = signers.get(1).unwrap();
 
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     env.ledger().with_mut(|l| {
         l.sequence_number = epoch_boundary - 1;
     });
@@ -124,7 +124,7 @@ fn test_admin_epoch_guard_ancient_epoch_fails() {
     let id = client.pause(&s1).unwrap();
 
     env.ledger().with_mut(|l| {
-        l.sequence_number += 10 * u32::from(PROPOSAL_EPOCH_SIZE);
+        l.sequence_number += 10 * PROPOSAL_EPOCH_SIZE;
     });
 
     let res = client.try_approve_pause_proposal(&s2, &id);
@@ -136,9 +136,9 @@ fn test_admin_epoch_guard_ancient_epoch_fails() {
     ); // StaleAdminEpoch
 }
 
-/// ------------------------------------------------------------------------------
-/// Adversarial regression extensions (boundary / duplicate / retry / concurrency)
-/// ------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------
+// Adversarial regression extensions (boundary / duplicate / retry / concurrency)
+// ------------------------------------------------------------------------------
 
 /// Boundary: approval at the very last sequence of the proposal epoch still
 /// matches and must succeed.
@@ -154,7 +154,7 @@ fn test_admin_epoch_guard_last_seq_of_epoch_passes() {
     let id = client.pause(&s1).unwrap();
 
     // Last sequence of epoch 0.
-    set_sequence(&env, u32::from(PROPOSAL_EPOCH_SIZE) - 1);
+    set_sequence(&env, PROPOSAL_EPOCH_SIZE - 1);
     client.approve_pause_proposal(&s2, &id);
     client.execute_pause_proposal(&id);
     assert!(client.is_paused());
@@ -171,7 +171,7 @@ fn test_admin_epoch_guard_first_seq_of_next_epoch_fails() {
     set_sequence(&env, 0);
     let id = client.pause(&s1).unwrap();
 
-    set_sequence(&env, u32::from(PROPOSAL_EPOCH_SIZE));
+    set_sequence(&env, PROPOSAL_EPOCH_SIZE);
     let res = client.try_approve_pause_proposal(&s2, &id);
     assert!(res.is_err(), "first seq of next epoch must fail");
     let err = res.unwrap_err().unwrap();
@@ -221,12 +221,12 @@ fn test_admin_epoch_guard_retry_after_stale_rejection_fails() {
     let id = client.pause(&s1).unwrap();
 
     // First attempt at the epoch boundary fails.
-    set_sequence(&env, u32::from(PROPOSAL_EPOCH_SIZE));
+    set_sequence(&env, PROPOSAL_EPOCH_SIZE);
     let res1 = client.try_approve_pause_proposal(&s2, &id);
     assert!(res1.is_err());
 
     // Retry in a later epoch also fails deterministically.
-    set_sequence(&env, u32::from(PROPOSAL_EPOCH_SIZE) + 1);
+    set_sequence(&env, PROPOSAL_EPOCH_SIZE + 1);
     let res2 = client.try_approve_pause_proposal(&s2, &id);
     assert!(res2.is_err(), "retry in a later epoch must fail");
     let err = res2.unwrap_err().unwrap();
@@ -255,11 +255,11 @@ fn test_admin_epoch_guard_concurrent_boundary_split_fails() {
     let id = client.pause(&s1).unwrap();
 
     // Approval 1 in epoch 0 (last seq).
-    set_sequence(&env, u32::from(PROPOSAL_EPOCH_SIZE) - 1);
+    set_sequence(&env, PROPOSAL_EPOCH_SIZE - 1);
     client.approve_pause_proposal(&s2, &id);
 
     // Approval 2 in epoch 1 must be rejected as stale.
-    set_sequence(&env, u32::from(PROPOSAL_EPOCH_SIZE));
+    set_sequence(&env, PROPOSAL_EPOCH_SIZE);
     let res = client.try_approve_pause_proposal(&s1, &id);
     assert!(res.is_err(), "cross-epoch approval must fail");
     let err = res.unwrap_err().unwrap();
@@ -301,12 +301,12 @@ fn test_admin_epoch_guard_epoch_start_inclusive_passes() {
     let s2 = signers.get(1).unwrap();
 
     // Start of epoch 2.
-    let start = epoch_start(2 * u32::from(PROPOSAL_EPOCH_SIZE));
+    let start = epoch_start(2 * PROPOSAL_EPOCH_SIZE);
     set_sequence(&env, start);
     let id = client.pause(&s1).unwrap();
 
     // Still within epoch 2.
-    set_sequence(&env, start + u32::from(PROPOSAL_EPOCH_SIZE) - 1);
+    set_sequence(&env, start + PROPOSAL_EPOCH_SIZE - 1);
     client.approve_pause_proposal(&s2, &id);
     client.execute_pause_proposal(&id);
     assert!(client.is_paused());

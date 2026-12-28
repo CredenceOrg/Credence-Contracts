@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 use crate::*;
-use soroban_sdk::{testutils::Address as _, Address, Env};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    Address, Env,
+};
 
 fn setup_env() -> (Env, Address, Address) {
     let env = Env::default();
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
     let super_admin = Address::generate(&env);
 
     env.mock_all_auths();
@@ -20,7 +23,7 @@ fn setup_env() -> (Env, Address, Address) {
 #[should_panic(expected = "Error(Contract, #1)")]
 fn test_get_owner_uninitialized() {
     let env = Env::default();
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
 
     // This should panic with ContractError::NotInitialized (Error #1)
     env.as_contract(&contract_address, || {
@@ -55,52 +58,31 @@ fn test_get_owner_retry_idempotency() {
 #[test]
 fn test_get_owner_stale_state_during_transfer() {
     let (env, contract_address, super_admin) = setup_env();
-
+    let client = AdminContractClient::new(&env, &contract_address);
     let new_owner = Address::generate(&env);
-    
-    // Initiate transfer
-    env.as_contract(&contract_address, || {
-        // First add the new owner as an admin so we can transfer ownership to them
-        AdminContract::add_admin(
-            env.clone(),
-            super_admin.clone(),
-            new_owner.clone(),
-            AdminRole::SuperAdmin,
-        );
-        AdminContract::transfer_ownership(env.clone(), super_admin.clone(), new_owner.clone());
-    });
 
-    // The owner should remain stale (i.e. unchanged) until the transfer is accepted
-    let owner = env.as_contract(&contract_address, || {
-        AdminContract::get_owner(env.clone())
-    });
+    // Add the new owner as an admin so ownership can transfer to them.
+    client.add_admin(&super_admin, &new_owner, &AdminRole::SuperAdmin);
+    client.transfer_ownership(&super_admin, &new_owner);
 
-    assert_eq!(owner, super_admin);
+    // The owner remains stale (unchanged) until the transfer is accepted.
+    assert_eq!(client.get_owner(), super_admin);
 }
 
 #[test]
 fn test_get_owner_new_after_accept() {
     let (env, contract_address, super_admin) = setup_env();
-
+    let client = AdminContractClient::new(&env, &contract_address);
     let new_owner = Address::generate(&env);
 
-    env.as_contract(&contract_address, || {
-        AdminContract::add_admin(
-            env.clone(),
-            super_admin.clone(),
-            new_owner.clone(),
-            AdminRole::SuperAdmin,
-        );
-        AdminContract::transfer_ownership(env.clone(), super_admin.clone(), new_owner.clone());
-        AdminContract::accept_ownership(env.clone(), new_owner.clone());
-    });
+    client.add_admin(&super_admin, &new_owner, &AdminRole::SuperAdmin);
+    client.transfer_ownership(&super_admin, &new_owner);
+    env.ledger()
+        .with_mut(|ledger| ledger.timestamp += OWNERSHIP_TRANSFER_TIMELOCK);
+    client.accept_ownership(&new_owner);
 
-    // The owner should now be the new owner
-    let owner = env.as_contract(&contract_address, || {
-        AdminContract::get_owner(env.clone())
-    });
-
-    assert_eq!(owner, new_owner);
+    // The owner is now the new owner.
+    assert_eq!(client.get_owner(), new_owner);
 }
 
 #[test]

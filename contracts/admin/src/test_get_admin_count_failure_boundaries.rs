@@ -44,7 +44,7 @@ fn setup_with_limits(
     min_admins: u32,
     max_admins: u32,
 ) -> (AdminContractClient<'static>, Address) {
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(e, &contract_id);
     let super_admin = Address::generate(e);
     e.mock_all_auths();
@@ -77,7 +77,7 @@ fn add_admins(e: &Env, client: &AdminContractClient, caller: &Address, n: u32) -
 #[test]
 fn uninitialised_contract_reads_zero_without_auth() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
 
     e.set_auths(&[]);

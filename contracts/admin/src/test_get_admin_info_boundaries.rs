@@ -17,7 +17,7 @@ mod get_admin_info_boundaries {
 
     fn setup_contract(env: &Env) -> (Address, Address) {
         let super_admin = Address::generate(env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
 
         env.mock_all_auths();
         env.as_contract(&contract_address, || {
@@ -76,7 +76,7 @@ mod get_admin_info_boundaries {
     #[should_panic(expected = "Error(Contract, #100)")]
     fn panics_on_uninitialized_contract() {
         let env = Env::default();
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
         let stranger = Address::generate(&env);
 
         let _ = read_info(&env, &contract_address, &stranger);

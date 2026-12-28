@@ -7,9 +7,9 @@ mod zero_address_tests {
     use super::*;
     use soroban_sdk::testutils::Address as _;
 
-    fn setup_contract(env: &Env) -> (Address, Address, AdminContractClient) {
+    fn setup_contract(env: &Env) -> (Address, Address, AdminContractClient<'_>) {
         let super_admin = Address::generate(env);
-        let contract_address = env.register_contract(None, AdminContract);
+        let contract_address = env.register(AdminContract, ());
         let client = AdminContractClient::new(env, &contract_address);
 
         env.mock_all_auths();

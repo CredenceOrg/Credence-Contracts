@@ -37,35 +37,35 @@ pub struct SlashProposal {
 }
 
 fn key_next_id() -> crate::DataKey {
-    crate::DataKey::GovernanceNextProposalId
+    crate::DataKey::Governance(crate::GovernanceKey::NextProposalId)
 }
 
 fn key_proposal(id: u64) -> crate::DataKey {
-    crate::DataKey::GovernanceProposal(id)
+    crate::DataKey::Governance(crate::GovernanceKey::Proposal(id))
 }
 
 fn key_vote(proposal_id: u64, voter: Address) -> crate::DataKey {
-    crate::DataKey::GovernanceVote(proposal_id, voter)
+    crate::DataKey::Governance(crate::GovernanceKey::Vote(proposal_id, voter))
 }
 
 fn key_delegate(from: Address) -> crate::DataKey {
-    crate::DataKey::GovernanceDelegate(from)
+    crate::DataKey::Governance(crate::GovernanceKey::Delegate(from))
 }
 
 fn key_governors() -> crate::DataKey {
-    crate::DataKey::GovernanceGovernors
+    crate::DataKey::Governance(crate::GovernanceKey::Governors)
 }
 
 fn key_quorum_bps() -> crate::DataKey {
-    crate::DataKey::GovernanceQuorumBps
+    crate::DataKey::Governance(crate::GovernanceKey::QuorumBps)
 }
 
 fn key_min_governors() -> crate::DataKey {
-    crate::DataKey::GovernanceMinGovernors
+    crate::DataKey::Governance(crate::GovernanceKey::MinGovernors)
 }
 
 fn key_slash_required() -> crate::DataKey {
-    crate::DataKey::GovernanceRequiredForSlash
+    crate::DataKey::Governance(crate::GovernanceKey::RequiredForSlash)
 }
 
 /// Whether direct admin slashing is disabled and an approved governance

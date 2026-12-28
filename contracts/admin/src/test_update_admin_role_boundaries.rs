@@ -26,7 +26,7 @@ fn setup_with_limits(
 ) -> (Env, Address, Address, Address, Address) {
     let env = Env::default();
     env.ledger().set_timestamp(1_000_000);
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
     let super_admin = Address::generate(&env);
     let admin = Address::generate(&env);
     let operator = Address::generate(&env);
@@ -246,12 +246,7 @@ fn update_admin_role_rejects_demoting_last_effective_super_admin_when_others_sus
             operator.clone(),
             AdminRole::SuperAdmin,
         );
-        AdminContract::suspend_admin(
-            env.clone(),
-            super_admin.clone(),
-            admin.clone(),
-            until,
-        );
+        AdminContract::suspend_admin(env.clone(), super_admin.clone(), admin.clone(), until);
 
         AdminContract::update_admin_role(
             env.clone(),

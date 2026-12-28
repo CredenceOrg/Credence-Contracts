@@ -67,7 +67,7 @@ fn weight_capped_by_config() {
     let e = Env::default();
     let (client, admin, attester, contract_id) = setup(&e);
     client.set_attester_stake(&admin, &attester, &1_000_000_000_000i128);
-    client.set_weight_config(&admin, &100_000u32, &500u32);
+    client.set_weight_config(&admin, &10_000u32, &500u32);
     let subject = soroban_sdk::Address::generate(&e);
     let deadline = e.ledger().timestamp() + 100_000;
     let nonce = client.get_nonce(&attester);
@@ -138,10 +138,9 @@ fn set_attester_stake_negative_panics() {
 fn weight_capped_by_max_attestation_weight() {
     let e = Env::default();
     let (client, admin, attester, contract_id) = setup(&e);
-    // Use stake high enough to exceed MAX_ATTESTATION_WEIGHT but avoid overflow: 200M * 100 / 10_000 = 2M
+    // Use stake high enough to exceed MAX_ATTESTATION_WEIGHT: 200M * 100 / 10_000 = 2M
     client.set_attester_stake(&admin, &attester, &200_000_000i128);
-    let max_requested = MAX_ATTESTATION_WEIGHT + 1000u32;
-    client.set_weight_config(&admin, &100u32, &max_requested);
+    client.set_weight_config(&admin, &100u32, &MAX_ATTESTATION_WEIGHT);
     let subject = soroban_sdk::Address::generate(&e);
     let deadline = e.ledger().timestamp() + 100_000;
     let nonce = client.get_nonce(&attester);
@@ -153,7 +152,7 @@ fn weight_capped_by_max_attestation_weight() {
         &deadline,
         &nonce,
     );
-    assert!(att.weight <= MAX_ATTESTATION_WEIGHT);
+    assert_eq!(att.weight, MAX_ATTESTATION_WEIGHT);
 }
 
 #[test]
@@ -193,13 +192,12 @@ fn weight_updates_when_stake_changes() {
 }
 
 #[test]
-fn set_weight_config_caps_max_at_protocol_limit() {
+#[should_panic(expected = "max_weight exceeds maximum")]
+fn set_weight_config_rejects_max_above_protocol_limit() {
     let e = Env::default();
     let (client, admin, _attester, _contract_id) = setup(&e);
     let max_requested = MAX_ATTESTATION_WEIGHT + 5000u32;
     client.set_weight_config(&admin, &100u32, &max_requested);
-    let (_mult, max) = client.get_weight_config();
-    assert_eq!(max, MAX_ATTESTATION_WEIGHT);
 }
 
 // ---------------------------------------------------------------------------
@@ -288,7 +286,7 @@ fn weight_never_exceeds_protocol_max() {
     // Safe upper bound: u64::MAX / 10_000 to avoid overflow in bps_u64
     let safe_max_stake = (u64::MAX / 10_000) as i128;
     client.set_attester_stake(&admin, &attester, &safe_max_stake);
-    client.set_weight_config(&admin, &10_000u32, &(MAX_ATTESTATION_WEIGHT + 1));
+    client.set_weight_config(&admin, &10_000u32, &MAX_ATTESTATION_WEIGHT);
 
     let w = e.as_contract(&contract_id, || {
         weighted_attestation::compute_weight(&e, &attester)
@@ -445,20 +443,15 @@ fn regression_stored_weight_immutable_after_creation() {
     );
 }
 
-/// Regression: weight config max is silently clamped to MAX_ATTESTATION_WEIGHT
-/// and the stored config reflects the clamped value.
+/// Regression: weight config max above MAX_ATTESTATION_WEIGHT is rejected.
 #[test]
-fn regression_set_weight_config_clamps_silently() {
+#[should_panic(expected = "max_weight exceeds maximum")]
+fn regression_set_weight_config_rejects_over_limit() {
     let e = Env::default();
     let (client, admin, _attester, _contract_id) = setup(&e);
 
     let over_limit = MAX_ATTESTATION_WEIGHT + 999_999;
     client.set_weight_config(&admin, &100u32, &over_limit);
-    let (_mult, stored_max) = client.get_weight_config();
-    assert_eq!(
-        stored_max, MAX_ATTESTATION_WEIGHT,
-        "config max must be silently clamped to MAX_ATTESTATION_WEIGHT"
-    );
 }
 
 /// Regression: two different attesters with the same stake produce the same weight.
@@ -660,9 +653,7 @@ fn regression_protocol_cap_enforced_in_compute_weight() {
     let attester = soroban_sdk::Address::generate(&e);
     client.register_attester(&attester);
 
-    // set_weight_config clamps max to MAX_ATTESTATION_WEIGHT, so stored max == MAX_ATTESTATION_WEIGHT
-    let over = MAX_ATTESTATION_WEIGHT + 1;
-    client.set_weight_config(&admin, &10_000u32, &over);
+    client.set_weight_config(&admin, &10_000u32, &MAX_ATTESTATION_WEIGHT);
     // stake large enough that raw weight would exceed MAX_ATTESTATION_WEIGHT
     let safe_stake = (u64::MAX / 10_000) as i128;
     client.set_attester_stake(&admin, &attester, &safe_stake);
@@ -687,11 +678,7 @@ fn regression_default_weight_config() {
     client.initialize(&admin, &None);
 
     let (mult, max) = client.get_weight_config();
-    assert_eq!(
-        mult,
-        weighted_attestation::DEFAULT_WEIGHT_MULTIPLIER_BPS,
-        "default multiplier must be DEFAULT_WEIGHT_MULTIPLIER_BPS"
-    );
+    assert_eq!(mult, 0, "default multiplier must be 0 when unset");
     assert_eq!(
         max,
         weighted_attestation::DEFAULT_MAX_WEIGHT,
@@ -784,9 +771,9 @@ fn clamp_upper_bound_host_cap_wins_over_config_max() {
     let e = Env::default();
     let safe_stake = (u64::MAX / 10_000) as i128;
     assert_eq!(
-        weight_for(&e, safe_stake, 10_000, MAX_ATTESTATION_WEIGHT + 1),
+        weight_for(&e, safe_stake, 10_000, MAX_ATTESTATION_WEIGHT),
         MAX_ATTESTATION_WEIGHT,
-        "protocol cap must win when config_max exceeds MAX_ATTESTATION_WEIGHT"
+        "protocol cap must be enforced at MAX_ATTESTATION_WEIGHT"
     );
 }
 
