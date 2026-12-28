@@ -148,7 +148,7 @@ fn revoke_attestation_succeeds_when_attester_authorizes() {
 /// Happy path: identity advances its own nonce.
 #[test]
 fn invalidate_nonce_range_succeeds_when_identity_authorizes() {
-    let (env, _admin, owner, client) = setup();
+    let (_env, _admin, owner, client) = setup();
     let nonce_before = client.get_nonce(&owner);
     client.invalidate_nonce_range(&owner, &(nonce_before + 5));
     assert_eq!(client.get_nonce(&owner), nonce_before + 5);
@@ -161,7 +161,7 @@ fn invalidate_nonce_range_succeeds_when_identity_authorizes() {
 /// Happy path: admin sets a non-zero grace period.
 #[test]
 fn set_revocation_grace_period_succeeds_when_admin_authorizes() {
-    let (env, admin, _owner, client) = setup();
+    let (_env, admin, _owner, client) = setup();
     client.set_revocation_grace_period(&admin, &credence_math::SECONDS_PER_DAY);
     assert_eq!(
         client.get_revocation_grace_period(),

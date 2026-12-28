@@ -64,7 +64,7 @@ fn test_operator_epoch_guard_off_by_one_epoch_fails() {
     let s1 = signers.get(0).unwrap();
     let s2 = signers.get(1).unwrap();
 
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     env.ledger().with_mut(|l| {
         l.sequence_number = epoch_boundary - 1;
     });
@@ -98,7 +98,7 @@ fn test_operator_epoch_guard_ancient_epoch_fails() {
     let id = client.pause(&s1).unwrap();
 
     env.ledger().with_mut(|l| {
-        l.sequence_number += 10 * u32::from(PROPOSAL_EPOCH_SIZE);
+        l.sequence_number += 10 * PROPOSAL_EPOCH_SIZE;
     });
 
     let res = client.try_approve_pause_proposal(&s2, &id);
@@ -125,7 +125,7 @@ fn test_operator_epoch_guard_rejects_stale_execution() {
     client.approve_pause_proposal(&s2, &id);
 
     env.ledger().with_mut(|l| {
-        l.sequence_number += u32::from(PROPOSAL_EPOCH_SIZE);
+        l.sequence_number += PROPOSAL_EPOCH_SIZE;
     });
 
     let res = client.try_execute_pause_proposal(&id);
@@ -177,7 +177,7 @@ fn test_operator_epoch_guard_unpause_off_by_one_fails() {
     assert!(client.is_paused());
 
     // Now cross epoch boundary for unpause
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     env.ledger().with_mut(|l| {
         l.sequence_number = epoch_boundary - 1;
     });

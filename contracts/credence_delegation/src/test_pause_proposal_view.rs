@@ -4,6 +4,7 @@
 //! 1. The aggregated view always equals the underlying per-key storage reads.
 //! 2. The view fields track the proposal through each state transition
 //!    (propose → approve → execute), plus the never-allocated case.
+//!
 //! A final test confirms the entrypoint performs no `require_auth`.
 
 use super::*;

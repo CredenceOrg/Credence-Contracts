@@ -701,7 +701,6 @@ impl CredenceDelegation {
     pub fn set_revocation_grace_period(e: Env, admin: Address, grace_seconds: u64) {
         bump_instance_ttl(&e);
         pausable::require_not_paused(&e);
-        admin.require_auth();
         Self::require_admin(&e, &admin);
         e.storage()
             .instance()
@@ -964,7 +963,7 @@ impl CredenceDelegation {
         delegate: Address,
         delegation_type: DelegationType,
         expires_at: u64,
-        scheme: u32,
+        _scheme: u32,
     ) -> Delegation {
         let key = DataKey::Delegation(owner.clone(), delegate.clone(), delegation_type.clone());
         let d = Delegation {
@@ -990,7 +989,7 @@ impl CredenceDelegation {
         owner: Address,
         delegate: Address,
         delegation_type: DelegationType,
-        kind: &'static str,
+        _kind: &'static str,
     ) {
         let key = DataKey::Delegation(owner.clone(), delegate.clone(), delegation_type.clone());
         let mut d: Delegation = Self::load_delegation(e, &key)
@@ -1096,6 +1095,9 @@ mod test_pausable_failure_boundaries;
 mod test_pause_snapshots;
 
 #[cfg(test)]
+mod test_pause_signer_invariant;
+
+#[cfg(test)]
 mod test_proposal_id_derivation;
 
 #[cfg(test)]
@@ -1127,3 +1129,9 @@ mod test_operator_epoch_guard;
 
 #[cfg(test)]
 mod test_boundary_recovery;
+
+#[cfg(test)]
+mod test_grace_period;
+
+#[cfg(test)]
+mod test_summary;
