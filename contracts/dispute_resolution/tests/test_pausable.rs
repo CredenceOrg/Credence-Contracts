@@ -84,6 +84,23 @@ fn pause_blocks_create_resolve_and_close_but_keeps_reads_available() {
 }
 
 #[test]
+fn pause_blocks_create_arbitration_dispute() {
+    let (env, admin, client) = setup();
+    let creator = Address::generate(&env);
+    let arbitration_contract = Address::generate(&env);
+
+    client.pause(&admin);
+
+    assert_eq!(
+        client
+            .try_create_arbitration_dispute(&creator, &arbitration_contract, &1)
+            .unwrap_err()
+            .unwrap(),
+        soroban_sdk::Error::from_contract_error(DisputeError::Paused as u32)
+    );
+}
+
+#[test]
 fn pause_and_unpause_follow_signer_threshold_proposals() {
     let (env, admin, client) = setup();
     let signer_one = Address::generate(&env);

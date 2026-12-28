@@ -395,6 +395,7 @@ impl DisputeResolutionContract {
         arbitration_dispute_id: u64,
     ) -> u64 {
         bump_instance_ttl(&env);
+        pausable::require_not_paused(&env);
         creator.require_auth();
 
         // Validate the arbitration dispute on-chain before writing anything.
