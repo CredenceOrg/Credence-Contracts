@@ -1,17 +1,3 @@
-#![allow(
-    deprecated,
-    unused_imports,
-    unused_variables,
-    dead_code,
-    unused_assignments,
-    unused_mut,
-    mismatched_lifetime_syntaxes,
-    clippy::all,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::cargo,
-    clippy::restriction
-)]
 //! # Credence Contract Template
 //!
 //! Canonical starting point for new Soroban contracts in this workspace.
@@ -29,6 +15,11 @@
 //! stable discriminants. Use the shared `ContractError` catalogue only when a
 //! shared variant accurately describes the failure. Copy this crate, rename
 //! the package and struct, then extend.
+//!
+//! **Lint policy:** New contracts copied from this template must not add
+//! crate-wide `#![allow(...)]` attributes. Keep compiler and Clippy lints
+//! enabled, and use narrowly scoped item-level `#[allow(..., reason = "...")]`
+//! attributes only when justified.
 
 #![no_std]
 #![deny(clippy::float_arithmetic)]
