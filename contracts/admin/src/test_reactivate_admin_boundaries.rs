@@ -32,7 +32,7 @@ const ERR_ALREADY_ACTIVE: u32 = 405;
 fn setup() -> (Env, AdminContractClient<'static>, Address, Address, Address) {
     let e = Env::default();
     e.mock_all_auths();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     client.initialize(&super_admin, &1u32, &100u32);
@@ -175,7 +175,7 @@ fn reactivate_bumps_epoch_and_emits_event() {
     client.deactivate_admin(&super_admin, &admin);
 
     let epoch_before = client.get_config_epoch();
-    let events_before = e.events().all().len();
+    let _events_before = e.events().all().len();
 
     client.reactivate_admin(&super_admin, &admin);
     let events = e.events().all();

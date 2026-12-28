@@ -41,9 +41,9 @@ extern crate std;
 use crate::*;
 use credence_errors::Role;
 use soroban_sdk::testutils::Events as _;
-use soroban_sdk::testutils::{Address as _, Deployer as _, Ledger as _};
-use soroban_sdk::{Address, Env};
+use soroban_sdk::testutils::{Deployer as _, Ledger as _};
 use soroban_sdk::Vec as SVec;
+use soroban_sdk::{Address, Env};
 use testutils::{admin as test_admin, user};
 
 const ROLES: [AdminRole; 3] = [AdminRole::SuperAdmin, AdminRole::Admin, AdminRole::Operator];
@@ -78,9 +78,12 @@ fn setup() -> (Env, AdminContractClient<'static>, Address) {
 }
 
 /// Fresh contract with explicit `min_admins` / `max_admins` bounds.
-fn setup_with_capacity(min_admins: u32, max_admins: u32) -> (Env, AdminContractClient<'static>, Address) {
+fn setup_with_capacity(
+    min_admins: u32,
+    max_admins: u32,
+) -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let owner = test_admin(&e);
     e.mock_all_auths();
@@ -210,7 +213,9 @@ fn push_raw_role_entry(e: &Env, client: &AdminContractClient, role: AdminRole, a
             .get(&DataKey::RoleAdmins(role))
             .unwrap_or(SVec::new(e));
         list.push_back(addr.clone());
-        e.storage().instance().set(&DataKey::RoleAdmins(role), &list);
+        e.storage()
+            .instance()
+            .set(&DataKey::RoleAdmins(role), &list);
     });
 }
 
@@ -260,7 +265,9 @@ fn run_conflicting_demotions(first: AdminRole, second: AdminRole) {
 
     // A follow-up role change moves membership atomically to the new role.
     let epoch_before = client.get_config_epoch();
-    assert!(client.try_update_admin_role(&owner, &target, &first).is_ok());
+    assert!(client
+        .try_update_admin_role(&owner, &target, &first)
+        .is_ok());
     assert_eq!(membership_count(&members(&client, second), &target), 0);
     assert_eq!(membership_count(&members(&client, first), &target), 1);
     assert_eq!(client.get_config_epoch(), epoch_before + 1);
@@ -279,7 +286,7 @@ fn run_conflicting_demotions(first: AdminRole, second: AdminRole) {
 #[test]
 fn uninitialized_contract_reports_empty_role_lists_for_every_role() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
 
     for role in ROLES {
@@ -287,7 +294,10 @@ fn uninitialized_contract_reports_empty_role_lists_for_every_role() {
     }
 
     let res = client.try_get_config();
-    assert_eq!(res.unwrap_err().unwrap(), contract_err(1) /* NotInitialized */);
+    assert_eq!(
+        res.unwrap_err().unwrap(),
+        contract_err(1) /* NotInitialized */
+    );
 }
 
 /// A freshly initialized contract reports the SuperAdmin and nothing else. The
@@ -296,7 +306,11 @@ fn uninitialized_contract_reports_empty_role_lists_for_every_role() {
 fn initialized_contract_reports_only_the_initial_super_admin() {
     let (_e, client, owner) = setup();
 
-    assert_same_members(&members(&client, AdminRole::SuperAdmin), &SVec::from_array(&client.env, [owner]), "SuperAdmin");
+    assert_same_members(
+        &members(&client, AdminRole::SuperAdmin),
+        &SVec::from_array(&client.env, [owner]),
+        "SuperAdmin",
+    );
     assert_eq!(members(&client, AdminRole::Admin).len(), 0);
     assert_eq!(members(&client, AdminRole::Operator).len(), 0);
 }
@@ -317,7 +331,10 @@ fn role_emptied_by_removal_is_reported_empty() {
     // sticky, and the survivor set was not corrupted.
     client.add_admin(&owner, &admin, &AdminRole::Admin);
     assert_eq!(members(&client, AdminRole::Admin).len(), 1);
-    assert_eq!(membership_count(&members(&client, AdminRole::Admin), &admin), 1);
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Admin), &admin),
+        1
+    );
     assert_role_index_consistent(&client, &std::vec![owner, admin]);
     drop(e);
 }
@@ -344,7 +361,10 @@ fn dangling_role_entry_is_reported_and_never_panics() {
     let epoch_before = client.get_config_epoch();
     let res = client.try_remove_admin(&owner, &ghost);
     assert_eq!(res.unwrap_err().unwrap(), contract_err(ERR_NOT_ADMIN));
-    assert_eq!(membership_count(&members(&client, AdminRole::Operator), &ghost), 1);
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Operator), &ghost),
+        1
+    );
     assert_eq!(client.get_config_epoch(), epoch_before);
 }
 
@@ -408,11 +428,19 @@ fn reported_value_is_independent_of_pause_state_and_clock() {
     assert_same_members(&members(&client, AdminRole::Operator), &baseline, "paused");
 
     advance(&e, 10 * 365 * 24 * 3_600);
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "far future");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "far future",
+    );
 
     client.unpause(&all[0]);
     assert!(!client.is_paused());
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "unpaused");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "unpaused",
+    );
     assert_role_index_consistent(&client, &all);
 }
 
@@ -426,11 +454,23 @@ fn reported_value_does_not_depend_on_the_caller() {
     let baseline = members(&client, AdminRole::Operator);
 
     e.set_auths(&[]); // disables auth mocking entirely
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "unauthenticated");
-    assert_same_members(&members(&client, AdminRole::SuperAdmin), &members(&client, AdminRole::SuperAdmin), "unauthenticated super");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "unauthenticated",
+    );
+    assert_same_members(
+        &members(&client, AdminRole::SuperAdmin),
+        &members(&client, AdminRole::SuperAdmin),
+        "unauthenticated super",
+    );
 
     e.mock_all_auths();
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "as operator caller");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "as operator caller",
+    );
     assert!(client.has_role_at_least(&operator, &AdminRole::Operator));
 }
 
@@ -456,7 +496,10 @@ fn read_requires_no_authorization_but_writes_do() {
 
     e.mock_all_auths();
     client.add_admin(&owner, &newcomer, &AdminRole::Operator);
-    assert_eq!(membership_count(&members(&client, AdminRole::Operator), &newcomer), 1);
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Operator), &newcomer),
+        1
+    );
     assert_eq!(client.get_config_epoch(), 1);
 }
 
@@ -476,8 +519,15 @@ fn rejected_escalation_leaves_the_role_index_untouched() {
     let res = client.try_add_admin(&operator, &newcomer, &AdminRole::SuperAdmin);
     assert_eq!(res.unwrap_err().unwrap(), contract_err(ERR_NOT_ADMIN));
 
-    assert_same_members(&members(&client, AdminRole::SuperAdmin), &before, "after rejected escalation");
-    assert_eq!(membership_count(&members(&client, AdminRole::Operator), &newcomer), 0);
+    assert_same_members(
+        &members(&client, AdminRole::SuperAdmin),
+        &before,
+        "after rejected escalation",
+    );
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Operator), &newcomer),
+        0
+    );
     assert_eq!(client.get_config_epoch(), epoch_before);
     assert_eq!(e.events().all().len(), events_before);
     assert_role_index_consistent(&client, &all);
@@ -531,8 +581,15 @@ fn every_rejected_mutation_is_lossless_for_the_role_index() {
     assert!(res.is_err());
 
     // Not one rejection moved the index, the epoch, or the event stream.
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "after rejections");
-    assert_eq!(membership_count(&members(&client, AdminRole::Admin), &overflow), 0);
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "after rejections",
+    );
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Admin), &overflow),
+        0
+    );
     assert_eq!(client.get_config_epoch(), epoch_before);
     assert_eq!(e.events().all().len(), events_before);
 
@@ -540,7 +597,10 @@ fn every_rejected_mutation_is_lossless_for_the_role_index() {
     // the refusals were transient and left no stuck state.
     client.remove_admin(&owner, &second);
     client.add_admin(&owner, &overflow, &AdminRole::Admin);
-    assert_eq!(membership_count(&members(&client, AdminRole::Admin), &overflow), 1);
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Admin), &overflow),
+        1
+    );
 }
 
 /// While the contract is paused, mutations to the index are refused and the
@@ -563,20 +623,25 @@ fn paused_contract_refuses_membership_changes_but_still_reports_them() {
     let res = client.try_remove_admin(&all[0], &all[1]);
     assert_eq!(res.unwrap_err().unwrap(), contract_err(ERR_CONTRACT_PAUSED));
 
-    assert_same_members(&members(&client, AdminRole::Admin), &baseline, "while paused");
+    assert_same_members(
+        &members(&client, AdminRole::Admin),
+        &baseline,
+        "while paused",
+    );
     assert_eq!(client.get_config_epoch(), epoch_paused);
     assert!(epoch_paused > epoch_before);
 
     // Unpausing restores the write path and the index converges.
     client.unpause(&all[0]);
     client.add_admin(&all[0], &newcomer, &AdminRole::Admin);
-    assert_eq!(membership_count(&members(&client, AdminRole::Admin), &newcomer), 1);
-    assert_role_index_consistent(&client, &std::vec![
-        all[0].clone(),
-        all[1].clone(),
-        all[2].clone(),
-        newcomer,
-    ]);
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Admin), &newcomer),
+        1
+    );
+    assert_role_index_consistent(
+        &client,
+        &std::vec![all[0].clone(), all[1].clone(), all[2].clone(), newcomer,],
+    );
     drop(e);
 }
 
@@ -593,12 +658,20 @@ fn deactivated_member_stays_in_the_role_index() {
     let baseline = members(&client, AdminRole::Admin);
 
     client.deactivate_admin(&all[0], &admin);
-    assert_same_members(&members(&client, AdminRole::Admin), &baseline, "deactivated");
+    assert_same_members(
+        &members(&client, AdminRole::Admin),
+        &baseline,
+        "deactivated",
+    );
     assert_eq!(client.is_admin(&admin), Role::User);
     assert!(!client.has_role_at_least(&admin, &AdminRole::Operator));
 
     client.reactivate_admin(&all[0], &admin);
-    assert_same_members(&members(&client, AdminRole::Admin), &baseline, "reactivated");
+    assert_same_members(
+        &members(&client, AdminRole::Admin),
+        &baseline,
+        "reactivated",
+    );
     assert_eq!(client.is_admin(&admin), Role::Admin);
     assert!(client.has_role_at_least(&admin, &AdminRole::Admin));
     assert_role_index_consistent(&client, &all);
@@ -617,15 +690,27 @@ fn suspended_member_stays_in_the_role_index_across_the_expiry_boundary() {
     let until = e.ledger().timestamp() + 100;
     client.suspend_admin(&all[0], &operator, &until);
 
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "suspended");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "suspended",
+    );
     assert!(!client.has_role_at_least(&operator, &AdminRole::Operator));
 
     advance(&e, 99); // one second before expiry
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "one second before expiry");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "one second before expiry",
+    );
     assert!(!client.has_role_at_least(&operator, &AdminRole::Operator));
 
     advance(&e, 1); // exactly at `suspended_until` — effective again
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "at expiry");
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "at expiry",
+    );
     assert!(client.has_role_at_least(&operator, &AdminRole::Operator));
 
     // The self-expiring clock moved the epoch exactly once; the reads did not.
@@ -651,8 +736,14 @@ fn promotion_moves_membership_atomically_without_duplicating() {
     client.update_admin_role(&all[0], &target, &AdminRole::Admin);
 
     assert_eq!(client.get_config_epoch(), epoch_before + 1);
-    assert_eq!(membership_count(&members(&client, AdminRole::Operator), &target), 0);
-    assert_eq!(membership_count(&members(&client, AdminRole::Admin), &target), 1);
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Operator), &target),
+        0
+    );
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Admin), &target),
+        1
+    );
 
     // The untouched lists are byte-for-byte what they were.
     let mut expected_operators = SVec::new(&client.env);
@@ -666,7 +757,10 @@ fn promotion_moves_membership_atomically_without_duplicating() {
         &expected_operators,
         "Operator list after promotion",
     );
-    assert_eq!(members(&client, AdminRole::Admin).len(), admins_before.len() + 1);
+    assert_eq!(
+        members(&client, AdminRole::Admin).len(),
+        admins_before.len() + 1
+    );
     assert_eq!(client.get_admin_role(&target), AdminRole::Admin);
     assert_role_index_consistent(&client, &all);
     drop(e);
@@ -687,8 +781,15 @@ fn same_role_update_is_an_idempotent_no_op() {
         assert_eq!(info.role, AdminRole::Operator);
     }
 
-    assert_same_members(&members(&client, AdminRole::Operator), &baseline, "after repeated no-op");
-    assert_eq!(membership_count(&members(&client, AdminRole::Operator), &operator), 1);
+    assert_same_members(
+        &members(&client, AdminRole::Operator),
+        &baseline,
+        "after repeated no-op",
+    );
+    assert_eq!(
+        membership_count(&members(&client, AdminRole::Operator), &operator),
+        1
+    );
     assert_eq!(client.get_config_epoch(), epoch_before);
     assert_eq!(e.events().all().len(), events_before);
     assert_role_index_consistent(&client, &all);
@@ -774,13 +875,17 @@ fn stale_read_is_detectable_via_config_epoch_and_recovers_on_re_read() {
 /// observes the same set.
 #[test]
 fn paginated_walk_reproduces_the_deprecated_list() {
-    let (e, client, all) = setup_populated(4);
+    let (e, client, _all) = setup_populated(4);
     let full = members(&client, AdminRole::Operator);
     assert_eq!(full.len(), 5);
 
     for page_size in [1, 2, 3, 5, 10] {
         let walked = walk_role_pages(&client, AdminRole::Operator, page_size);
-        assert_same_members(&walked, &full, &std::format!("Operator, page_size={page_size}"));
+        assert_same_members(
+            &walked,
+            &full,
+            &std::format!("Operator, page_size={page_size}"),
+        );
     }
 
     // `limit = 0` falls back to the hard cap, and a cursor past the end is a

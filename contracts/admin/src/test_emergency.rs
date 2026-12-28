@@ -27,7 +27,7 @@ use soroban_sdk::{Address, Env};
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -182,8 +182,7 @@ fn emergency_pause_blocks_accept_ownership() {
     client.transfer_ownership(&super_admin, &new_owner);
 
     // Advance past the timelock
-    e.ledger()
-        .with_mut(|li| li.timestamp = li.timestamp + 86_401);
+    e.ledger().with_mut(|li| li.timestamp += 86_401);
 
     client.pause(&super_admin);
     client.accept_ownership(&new_owner);
@@ -244,7 +243,7 @@ fn emergency_pause_does_not_block_pause_signer_management() {
 #[should_panic]
 fn emergency_pause_requires_admin_auth() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -391,7 +390,7 @@ fn emergency_pause_preserves_deactivation_state() {
 
 #[test]
 fn emergency_pause_unpause_always_works_even_when_paused() {
-    let (e, client, super_admin) = setup();
+    let (_e, client, super_admin) = setup();
 
     // First pause
     client.pause(&super_admin);
@@ -412,7 +411,7 @@ fn emergency_pause_unpause_always_works_even_when_paused() {
 
 #[test]
 fn emergency_pause_state_preserved_after_reads() {
-    let (e, client, super_admin) = setup();
+    let (_e, client, super_admin) = setup();
 
     client.pause(&super_admin);
     assert!(client.is_paused());
@@ -436,7 +435,7 @@ fn emergency_pause_state_preserved_after_reads() {
 
 #[test]
 fn emergency_pause_idempotent() {
-    let (e, client, super_admin) = setup();
+    let (_e, client, super_admin) = setup();
 
     client.pause(&super_admin);
     assert!(client.is_paused());
@@ -452,7 +451,7 @@ fn emergency_pause_idempotent() {
 
 #[test]
 fn emergency_unpause_idempotent() {
-    let (e, client, super_admin) = setup();
+    let (_e, client, super_admin) = setup();
 
     // Unpause when not paused should be a no-op (not an error)
     client.unpause(&super_admin);

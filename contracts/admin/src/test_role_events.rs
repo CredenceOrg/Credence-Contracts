@@ -39,7 +39,7 @@ use soroban_sdk::{
 /// Register a fresh contract and initialise it with `super_admin` as
 /// the sole SuperAdmin, min=1 max=100.
 fn setup(env: &Env) -> (Address, Address) {
-    let contract = env.register_contract(None, AdminContract);
+    let contract = env.register(AdminContract, ());
     let super_admin = Address::generate(env);
     env.mock_all_auths();
     env.as_contract(&contract, || {
@@ -470,7 +470,7 @@ fn expect_panic<F: FnOnce() + std::panic::UnwindSafe>(f: F) -> bool {
 fn unauthorized_add_admin_emits_no_role_event() {
     let env = Env::default();
     let (contract, super_admin) = setup(&env);
-    let admin = with_admin(&env, &contract, &super_admin);
+    let _admin = with_admin(&env, &contract, &super_admin);
     let impostor = Address::generate(&env);
     let target = Address::generate(&env);
 

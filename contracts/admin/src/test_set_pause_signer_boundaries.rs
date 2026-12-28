@@ -57,7 +57,7 @@ const ZERO_STRKEY: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
     e.mock_all_auths();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     client.initialize(&super_admin, &1u32, &100u32);
@@ -202,7 +202,7 @@ fn sps_auth_super_admin_succeeds() {
     let signer = Address::generate(&e);
 
     let epoch_before = client.get_config_epoch();
-    let events_before = e.events().all().len();
+    let _events_before = e.events().all().len();
 
     client.set_pause_signer(&super_admin, &signer, &true);
     let events = e.events().all();
@@ -323,7 +323,7 @@ fn sps_invalid_contract_address_as_signer_rejected() {
         "contract self-address enable must return InvalidAdminAddress"
     );
 
-    assert_invariants(&e, &client, &[contract_addr.clone()]);
+    assert_invariants(&e, &client, core::slice::from_ref(&contract_addr));
     assert_eq!(client.get_config_epoch(), epoch_before);
     assert_eq!(e.events().all().len(), events_before);
 }
@@ -331,7 +331,7 @@ fn sps_invalid_contract_address_as_signer_rejected() {
 /// Contract address is rejected for disable too (no partial storage state).
 #[test]
 fn sps_invalid_contract_address_disable_rejected() {
-    let (e, client, super_admin) = setup();
+    let (_e, client, super_admin) = setup();
     let contract_addr = client.address.clone();
 
     let epoch_before = client.get_config_epoch();
@@ -431,7 +431,7 @@ fn sps_idempotent_retry_does_not_duplicate_event() {
     let signer = Address::generate(&e);
 
     client.set_pause_signer(&super_admin, &signer, &true);
-    let events_after_first = e.events().all().len();
+    let _events_after_first = e.events().all().len();
 
     // Simulate a retry (same arguments, same result).
     client.set_pause_signer(&super_admin, &signer, &true);
@@ -697,7 +697,7 @@ fn sps_event_emitted_iff_state_changes() {
     let (e, client, super_admin) = setup();
     let signer = Address::generate(&e);
 
-    let events_baseline = e.events().all().len();
+    let _events_baseline = e.events().all().len();
 
     client.set_pause_signer(&super_admin, &signer, &true); // +1 event
     assert_eq!(e.events().all().len(), 1);
@@ -721,7 +721,7 @@ fn sps_event_not_emitted_on_rejection() {
     let signer = Address::generate(&e);
     let stranger = Address::generate(&e);
 
-    let events_baseline = e.events().all().len();
+    let _events_baseline = e.events().all().len();
 
     // Invalid address
     let _ = client.try_set_pause_signer(&super_admin, &zero, &true);
@@ -851,9 +851,9 @@ fn sps_lifecycle_signer_round_trip_reenable() {
 
     for _ in 0..3 {
         client.set_pause_signer(&super_admin, &signer, &true);
-        assert_invariants(&e, &client, &[signer.clone()]);
+        assert_invariants(&e, &client, core::slice::from_ref(&signer));
         client.set_pause_signer(&super_admin, &signer, &false);
-        assert_invariants(&e, &client, &[signer.clone()]);
+        assert_invariants(&e, &client, core::slice::from_ref(&signer));
     }
 }
 
@@ -1001,7 +1001,7 @@ fn sps_regression_epoch_advance_does_not_affect_proposal_staleness() {
     client.set_pause_signer(&super_admin, &s1, &true);
     client.set_pause_threshold(&super_admin, &1u32);
 
-    let epoch_boundary = u32::from(PROPOSAL_EPOCH_SIZE);
+    let epoch_boundary = PROPOSAL_EPOCH_SIZE;
     e.ledger()
         .with_mut(|l| l.sequence_number = epoch_boundary - 1);
 

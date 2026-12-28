@@ -15,10 +15,7 @@
 
 use crate::*;
 use soroban_sdk::testutils::Events as _;
-use soroban_sdk::{
-    testutils::{Address as _, Ledger},
-    Address, Env,
-};
+use soroban_sdk::{testutils::Ledger, Address, Env};
 use testutils::{admin as test_admin, user};
 
 // ---------------------------------------------------------------------------
@@ -27,7 +24,7 @@ use testutils::{admin as test_admin, user};
 
 fn setup_env() -> (Env, Address, Address) {
     let env = Env::default();
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
     let super_admin = test_admin(&env);
     env.mock_all_auths();
     env.as_contract(&contract_address, || {
@@ -543,7 +540,7 @@ fn deactivate_admin_rejected_call_does_not_advance_epoch() {
     add_admin(&env, &contract, &super_admin, &admin, AdminRole::Admin);
 
     // Capture epoch after the add_admin call.
-    let epoch_before = env.as_contract(&contract, || AdminContract::get_config_epoch(env.clone()));
+    let _epoch_before = env.as_contract(&contract, || AdminContract::get_config_epoch(env.clone()));
 
     // Attempt a same-rank lateral deactivation (will panic).
     let second_admin = test_admin(&env);
@@ -558,8 +555,8 @@ fn deactivate_admin_rejected_call_does_not_advance_epoch() {
         env.as_contract(&contract, || AdminContract::get_config_epoch(env.clone()));
 
     // Wrap the rejected call; epoch must equal epoch_after_add.
-    let env2 = env.clone();
-    let contract2 = contract.clone();
+    let _env2 = env.clone();
+    let _contract2 = contract.clone();
     let admin_clone = admin.clone();
     let second_clone = second_admin.clone();
 
@@ -753,7 +750,7 @@ fn suspend_admin_rejected_when_re_suspension_shortens_window() {
 #[should_panic(expected = "Error(Contract, #601)")]
 fn add_admin_rejected_when_max_admin_cap_is_reached() {
     let env = Env::default();
-    let contract = env.register_contract(None, AdminContract);
+    let contract = env.register(AdminContract, ());
     let super_admin = test_admin(&env);
     env.mock_all_auths();
 
@@ -1041,9 +1038,11 @@ fn update_admin_role_round_trip_preserves_role_list_integrity() {
 
     // target must appear exactly once in the Operator list and not at all in Admin.
     let op_list: soroban_sdk::Vec<Address> = env.as_contract(&contract, || {
+        #[allow(deprecated)]
         AdminContract::get_admins_by_role(env.clone(), AdminRole::Operator)
     });
     let admin_list: soroban_sdk::Vec<Address> = env.as_contract(&contract, || {
+        #[allow(deprecated)]
         AdminContract::get_admins_by_role(env.clone(), AdminRole::Admin)
     });
 

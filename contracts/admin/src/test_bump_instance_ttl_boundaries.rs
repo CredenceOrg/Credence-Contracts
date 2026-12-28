@@ -17,7 +17,7 @@
 //! * **monotonic**  — never shrink the instance TTL (`extend_ttl` only grows it);
 //! * **idempotent** — a second call in the same state changes nothing;
 //! * **side-effect free** — no storage entries added/removed, no event, and no
-//!                   config-epoch advance (the retry contract in `lib.rs`).
+//!   config-epoch advance (the retry contract in `lib.rs`).
 
 #![cfg(test)]
 
@@ -29,7 +29,7 @@ use soroban_sdk::{Address, Env};
 
 fn setup() -> (Env, AdminContractClient<'static>, Address) {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
     let client = AdminContractClient::new(&e, &contract_id);
     let super_admin = Address::generate(&e);
     e.mock_all_auths();
@@ -55,7 +55,7 @@ fn stored_signer_count(e: &Env, client: &AdminContractClient) -> u32 {
 #[test]
 fn bump_never_shrinks_ttl_and_is_idempotent() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
 
     e.as_contract(&contract_id, || {
         let before = e.storage().instance().get_ttl();
@@ -77,7 +77,7 @@ fn bump_never_shrinks_ttl_and_is_idempotent() {
 #[test]
 fn bump_does_not_add_or_remove_instance_entries() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
 
     e.as_contract(&contract_id, || {
         let before = e.storage().instance().all().len();
@@ -93,7 +93,7 @@ fn bump_does_not_add_or_remove_instance_entries() {
 #[test]
 fn bump_keeps_instance_live_across_ledger_advances() {
     let e = Env::default();
-    let contract_id = e.register_contract(None, AdminContract);
+    let contract_id = e.register(AdminContract, ());
 
     e.as_contract(&contract_id, || {
         crate::bump_instance_ttl(&e);

@@ -2,7 +2,7 @@ use crate::*;
 use soroban_sdk::{testutils::Address as _, Address, Env};
 
 fn setup(env: &Env) -> (Address, Address) {
-    let contract_address = env.register_contract(None, AdminContract);
+    let contract_address = env.register(AdminContract, ());
     let super_admin = Address::generate(env);
     env.mock_all_auths();
     env.as_contract(&contract_address, || {
