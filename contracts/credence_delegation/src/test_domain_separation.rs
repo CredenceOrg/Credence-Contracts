@@ -738,7 +738,7 @@ fn happy_path_delegated_revoke_attestation() {
 
 #[test]
 fn test_direct_path_nonce_reconciliation_and_invalidation() {
-    let (e, client, contract_id) = setup();
+    let (e, client, _contract_id) = setup();
     let owner = Address::generate(&e);
     let delegate = Address::generate(&e);
     let expiry = e.ledger().timestamp() + 86_400;

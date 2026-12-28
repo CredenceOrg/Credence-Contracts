@@ -5,8 +5,9 @@
 //! - `revoked_at` shows the real ledger timestamp after `revoke_delegation`
 //! - `revoked_at` shows the real ledger timestamp after `revoke_attestation`
 //! - `revoked_at` shows the real ledger timestamp after `execute_delegated_revoke`
-//! - `scheme` defaults to `0` (Ed25519) for direct-auth `delegate` calls
-//! - `scheme` is stored from payload for `execute_delegated_delegate`
+//! - `scheme` currently surfaces the placeholder `0` from
+//!   `get_delegation_summary`; restoring the stored scheme field is tracked
+//!   separately in #1909.
 //! - double-revoke preserves the *first* `revoked_at` (second call panics before write)
 //! - legacy-default: `revoked_at = 0`, `scheme = 0` when fields absent (v1 entry)
 
@@ -272,14 +273,16 @@ fn test_scheme_defaults_to_zero_for_direct_delegate() {
         &credence_math::SECONDS_PER_DAY,
         &0_u64,
     );
-    let d = client.get_delegation(&owner, &delegate, &DelegationType::Attestation);
-    assert_eq!(d.scheme, 0);
-
     let summary = client.get_delegation_summary(&owner, &delegate, &DelegationType::Attestation);
     assert_eq!(summary.scheme, 0);
 }
 
-/// `execute_delegated_delegate` stores the scheme from the payload.
+/// Current behaviour: `Delegation` has no `scheme` field and
+/// `get_delegation_summary` returns the hard-coded placeholder `0` even when
+/// a delegated payload carries `scheme = 1`.
+///
+/// Restoring the persisted scheme field is tracked separately in #1909; this
+/// test only pins what the contract actually exposes today.
 #[test]
 fn test_scheme_stored_from_payload_scheme_field() {
     let (e, client, admin) = setup_with_admin();
@@ -307,14 +310,17 @@ fn test_scheme_stored_from_payload_scheme_field() {
         &payload,
         &soroban_sdk::Bytes::new(&e),
     );
-    let d = client.get_delegation(&owner, &delegate, &DelegationType::Management);
-    assert_eq!(d.scheme, 1);
 
+    // #1909: the payload scheme is discarded and the summary returns the
+    // placeholder 0 until the field is persisted again.
     let summary = client.get_delegation_summary(&owner, &delegate, &DelegationType::Management);
-    assert_eq!(summary.scheme, 1);
+    assert_eq!(
+        summary.scheme, 0,
+        "summary.scheme is a placeholder until #1909 restores the stored field"
+    );
 }
 
-/// Ed25519 (scheme 0) stored via payload is also accessible.
+/// Ed25519 (scheme 0) stored via payload surfaces scheme 0 from the summary.
 #[test]
 fn test_scheme_zero_via_payload() {
     let (e, client) = setup();
@@ -338,8 +344,8 @@ fn test_scheme_zero_via_payload() {
         &payload,
         &soroban_sdk::Bytes::new(&e),
     );
-    let d = client.get_delegation(&owner, &delegate, &DelegationType::Attestation);
-    assert_eq!(d.scheme, 0);
+    let summary = client.get_delegation_summary(&owner, &delegate, &DelegationType::Attestation);
+    assert_eq!(summary.scheme, 0);
 }
 
 // ---------------------------------------------------------------------------

@@ -650,8 +650,7 @@ fn test_expiry_boundary_delegated_monotonic_advance_valid_sequence() {
     let owner = Address::generate(&e);
 
     for i in 0..5 {
-        e.ledger()
-            .with_mut(|li| li.timestamp = 1000 + i as u64 * 100);
+        e.ledger().with_mut(|li| li.timestamp = 1000 + i * 100);
 
         let delegate = Address::generate(&e);
         let now = e.ledger().timestamp();
@@ -732,7 +731,7 @@ fn test_expiry_boundary_monotonic_ledger_advancing_window() {
         let delegate = Address::generate(&e);
         let expires_at = now.saturating_add(100); // +100 seconds relative to 'now'
 
-        let d = client.delegate(
+        client.delegate(
             &owner,
             &delegate.clone(),
             &DelegationType::Management,

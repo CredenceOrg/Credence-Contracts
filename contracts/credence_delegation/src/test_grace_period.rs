@@ -4,6 +4,9 @@ use super::*;
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
 use soroban_sdk::Env;
 
+const ERR_NOT_ADMIN: u32 = 100;
+const ERR_REVOCATION_GRACE_EXPIRED: u32 = 508;
+
 fn setup() -> (Env, CredenceDelegationClient<'static>, Address) {
     let e = Env::default();
     e.mock_all_auths();
@@ -152,7 +155,6 @@ fn revoke_succeeds_within_grace_and_records_revoked_at() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #508)")]
 fn revoke_after_grace_window_rejects() {
     let (e, client, admin) = setup();
     let owner = Address::generate(&e);
@@ -172,7 +174,14 @@ fn revoke_after_grace_window_rejects() {
     e.ledger().with_mut(|li| {
         li.timestamp = expires_at + grace + 1;
     });
-    client.revoke_delegation(&owner, &delegate, &DelegationType::Management, &1_u64);
+    let err = client
+        .try_revoke_delegation(&owner, &delegate, &DelegationType::Management, &1_u64)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(
+        err,
+        soroban_sdk::Error::from_contract_error(ERR_REVOCATION_GRACE_EXPIRED)
+    );
 }
 
 #[test]
@@ -198,11 +207,14 @@ fn active_revocation_always_allowed() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #100)")]
 fn non_admin_cannot_set_grace_period() {
     let (e, client, _admin) = setup();
     let stranger = Address::generate(&e);
-    client.set_revocation_grace_period(&stranger, &60_u64);
+    let err = client
+        .try_set_revocation_grace_period(&stranger, &60_u64)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, soroban_sdk::Error::from_contract_error(ERR_NOT_ADMIN));
 }
 
 #[test]
@@ -221,7 +233,7 @@ fn admin_can_update_and_read_grace_period() {
 
 #[test]
 fn default_grace_window_provides_post_expiry_buffer() {
-    let (e, client, admin) = setup();
+    let (e, client, _admin) = setup();
     let owner = Address::generate(&e);
     let delegate = Address::generate(&e);
     let expires_at = 1000_u64;
@@ -262,7 +274,7 @@ fn default_grace_window_provides_post_expiry_buffer() {
     e.ledger().with_mut(|li| {
         li.timestamp = revoke_at;
     });
-    client.revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &2_u64);
+    client.revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &1_u64);
     let d = client.get_delegation(&owner, &delegate, &DelegationType::Attestation);
     assert!(d.revoked);
     assert_eq!(d.revoked_at, revoke_at);
@@ -271,8 +283,7 @@ fn default_grace_window_provides_post_expiry_buffer() {
     e.ledger().with_mut(|li| {
         li.timestamp = expires_at + DEFAULT_REVOCATION_GRACE_PERIOD + 1;
     });
-    let res = client
-        .try_revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &3_u64);
+    let res = client.try_revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &2_u64);
     assert!(res.is_err());
 }
 

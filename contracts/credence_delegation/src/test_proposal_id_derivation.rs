@@ -16,7 +16,7 @@ use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{vec, Address, Env, Vec};
 
 /// Number of ledgers per proposal epoch, widened to `u32` for ledger math.
-const EPOCH_SIZE: u32 = PROPOSAL_EPOCH_SIZE as u32;
+const EPOCH_SIZE: u32 = PROPOSAL_EPOCH_SIZE;
 
 fn setup() -> (Env, Address, CredenceDelegationClient<'static>) {
     let env = Env::default();

@@ -210,7 +210,7 @@ fn test_revoke_delegation_paused() {
         .is_err());
 
     client.unpause(&admin);
-    let _ = client.revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &0_u64);
+    client.revoke_delegation(&owner, &delegate, &DelegationType::Attestation, &0_u64);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn test_revoke_attestation_paused() {
         .is_err());
 
     client.unpause(&admin);
-    let _ = client.revoke_attestation(&owner, &delegate, &0_u64);
+    client.revoke_attestation(&owner, &delegate, &0_u64);
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn test_invalidate_nonce_range_paused() {
     assert!(client.try_invalidate_nonce_range(&owner, &100_u64).is_err());
 
     client.unpause(&admin);
-    let _ = client.invalidate_nonce_range(&owner, &100_u64);
+    client.invalidate_nonce_range(&owner, &100_u64);
 }
 
 #[test]
@@ -443,19 +443,19 @@ fn test_cleanup_expired_paused() {
         .is_err());
 
     client.unpause(&admin);
-    let _ = client.cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
+    client.cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
 }
 
 #[test]
 fn test_set_revocation_grace_period_paused() {
-    let (env, admin, client) = setup();
+    let (_env, admin, client) = setup();
     client.pause(&admin);
     assert!(client
         .try_set_revocation_grace_period(&admin, &100)
         .is_err());
 
     client.unpause(&admin);
-    let _ = client.set_revocation_grace_period(&admin, &100);
+    client.set_revocation_grace_period(&admin, &100);
 }
 
 #[test]
@@ -468,7 +468,7 @@ fn test_register_verifier_paused() {
         .is_err());
 
     client.unpause(&admin);
-    let _ = client.register_verifier(&admin, &0, &verifier_id);
+    client.register_verifier(&admin, &0, &verifier_id);
 }
 
 #[test]
@@ -479,7 +479,7 @@ fn test_set_pause_signer_paused() {
     assert!(client.try_set_pause_signer(&admin, &signer, &true).is_err());
 
     client.unpause(&admin);
-    let _ = client.set_pause_signer(&admin, &signer, &true);
+    client.set_pause_signer(&admin, &signer, &true);
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn test_set_pause_threshold_paused() {
     assert!(client.try_set_pause_threshold(&admin, &1).is_err());
 
     client.unpause(&admin);
-    let _ = client.set_pause_threshold(&admin, &1);
+    client.set_pause_threshold(&admin, &1);
 }
 
 #[test]
