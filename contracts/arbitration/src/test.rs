@@ -915,7 +915,8 @@ fn test_reopened_dispute_uses_fresh_voting_window() {
     let id = s.client.create_dispute(
         &s.creator,
         &String::from_str(&s.env, "fresh-window"),
-        &10u64,
+        // Must stay within the inclusive voting-duration bounds (>= 100 s).
+        &500u64,
     );
     let original_end = s.client.get_dispute(&id).voting_end;
 
