@@ -661,4 +661,126 @@ mod ownership_transfer_tests {
         });
         assert_eq!(proposed_at_after, proposed_at_before);
     }
+
+    // ── cancel_ownership_transfer (#1967) ──
+
+    #[test]
+    fn test_cancel_ownership_transfer_clears_pending_state() {
+        let env = Env::default();
+        let (contract_address, owner, candidate) = setup_multiple_super_admins(&env);
+        let client = AdminContractClient::new(&env, &contract_address);
+
+        env.mock_all_auths();
+        client.transfer_ownership(&owner, &candidate);
+        assert_eq!(client.get_pending_owner(), Some(candidate.clone()));
+        assert!(client.get_pending_owner_eligible_at().is_some());
+        let epoch_before = client.get_config_epoch();
+
+        client.cancel_ownership_transfer(&owner);
+        // Read the event log before any getter call replaces it.
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+
+        assert_eq!(client.get_pending_owner(), None);
+        assert_eq!(client.get_pending_owner_eligible_at(), None);
+        assert_eq!(client.get_owner(), owner);
+        assert_eq!(client.get_config_epoch(), epoch_before + 1);
+    }
+
+    #[test]
+    fn test_accept_after_cancel_fails_no_pending_admin() {
+        let env = Env::default();
+        let (contract_address, owner, candidate) = setup_multiple_super_admins(&env);
+        let client = AdminContractClient::new(&env, &contract_address);
+
+        env.mock_all_auths();
+        client.transfer_ownership(&owner, &candidate);
+        client.cancel_ownership_transfer(&owner);
+        env.ledger()
+            .with_mut(|ledger| ledger.timestamp += OWNERSHIP_TRANSFER_TIMELOCK);
+
+        let rejected = client.try_accept_ownership(&candidate);
+        assert_eq!(
+            rejected.unwrap_err().unwrap(),
+            soroban_sdk::Error::from_contract_error(
+                credence_errors::ContractError::NoPendingAdmin as u32
+            )
+        );
+        assert_eq!(client.get_owner(), owner);
+        assert_eq!(client.get_pending_owner(), None);
+    }
+
+    #[test]
+    fn test_non_owner_cannot_cancel_ownership_transfer() {
+        let env = Env::default();
+        let (contract_address, owner, candidate) = setup_multiple_super_admins(&env);
+        let client = AdminContractClient::new(&env, &contract_address);
+        let stranger = Address::generate(&env);
+
+        env.mock_all_auths();
+        client.transfer_ownership(&owner, &candidate);
+        let epoch_before = client.get_config_epoch();
+
+        let rejected = client.try_cancel_ownership_transfer(&stranger);
+        assert_eq!(
+            rejected.unwrap_err().unwrap(),
+            soroban_sdk::Error::from_contract_error(credence_errors::ContractError::NotAdmin as u32)
+        );
+        assert_eq!(client.get_pending_owner(), Some(candidate));
+        assert_eq!(client.get_owner(), owner);
+        assert_eq!(client.get_config_epoch(), epoch_before);
+    }
+
+    #[test]
+    fn test_cancel_ownership_transfer_with_nothing_pending_fails() {
+        let env = Env::default();
+        let (contract_address, owner, _candidate) = setup_multiple_super_admins(&env);
+        let client = AdminContractClient::new(&env, &contract_address);
+
+        env.mock_all_auths();
+        let epoch_before = client.get_config_epoch();
+        let rejected = client.try_cancel_ownership_transfer(&owner);
+        assert_eq!(
+            rejected.unwrap_err().unwrap(),
+            soroban_sdk::Error::from_contract_error(
+                credence_errors::ContractError::NoPendingAdmin as u32
+            )
+        );
+        assert_eq!(client.get_config_epoch(), epoch_before);
+    }
+
+    #[test]
+    fn test_cancel_ownership_transfer_epoch_advances_exactly_once() {
+        let env = Env::default();
+        let (contract_address, owner, candidate) = setup_multiple_super_admins(&env);
+        let client = AdminContractClient::new(&env, &contract_address);
+
+        env.mock_all_auths();
+        client.transfer_ownership(&owner, &candidate);
+        let epoch_before = client.get_config_epoch();
+
+        client.cancel_ownership_transfer(&owner);
+        assert_eq!(client.get_config_epoch(), epoch_before + 1);
+
+        let rejected = client.try_cancel_ownership_transfer(&owner);
+        assert!(rejected.is_err());
+        assert_eq!(client.get_config_epoch(), epoch_before + 1);
+    }
+
+    #[test]
+    fn test_owner_can_repropose_immediately_after_cancel() {
+        let env = Env::default();
+        let (contract_address, owner, candidate) = setup_multiple_super_admins(&env);
+        let client = AdminContractClient::new(&env, &contract_address);
+        let other = Address::generate(&env);
+
+        env.mock_all_auths();
+        client.add_admin(&owner, &other, &AdminRole::SuperAdmin);
+        client.transfer_ownership(&owner, &candidate);
+        client.cancel_ownership_transfer(&owner);
+        client.transfer_ownership(&owner, &other);
+
+        assert_eq!(client.get_pending_owner(), Some(other));
+        assert_eq!(client.get_owner(), owner);
+    }
 }
