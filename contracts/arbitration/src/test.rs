@@ -248,14 +248,17 @@ fn test_arbitrator_registry_and_pagination() {
     assert_eq!(cursor_3, None);
 
     // limit greater than cap clamps to cap (limit = 250)
-    // Register 205 arbitrators to exceed cap (200)
-    for _ in 0..205 {
+    // Raise the registry cap so we can register enough arbitrators to test the
+    // per-page hard cap (MAX_ITER_HARD_CAP = 200).
+    client.set_max_arbitrators(&admin, &300);
+    // 5 already registered; add 200 more → 205 total.
+    for _ in 0..200 {
         let arb = Address::generate(&e);
         client.register_arbitrator(&arb, &10);
     }
 
     let (page_cap, cursor_cap) = client.get_arbitrators_page(&0, &250);
-    // Page length should be capped at 200
+    // Page length is capped at the per-page hard cap (200), not by registry size.
     assert_eq!(page_cap.len(), 200);
     assert_eq!(cursor_cap, Some(200));
 

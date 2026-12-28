@@ -44,6 +44,8 @@ pub enum ArbitrationError {
     ArbitratorVotedInRoundOne = 23,
     /// Voting duration is outside the supported inclusive bounds.
     InvalidDuration = 26,
+    /// The arbitrator registry has reached its configured maximum capacity.
+    ArbitratorCapReached = 27,
 }
 
 pub fn require_transition(from: DisputeStatus, to: DisputeStatus) -> Result<(), ArbitrationError> {
