@@ -724,9 +724,9 @@ fn test_cleanup_expired_happy_path() {
     let res = client.try_cleanup_expired(&owner, &delegate, &DelegationType::Attestation);
     assert!(res.is_err());
 
-    // Advance ledger past expiry
+    // Advance ledger past expiry and default revocation grace window
     e.ledger().with_mut(|li| {
-        li.timestamp = expires_at;
+        li.timestamp = expires_at + DEFAULT_REVOCATION_GRACE_PERIOD + 1;
     });
 
     // Cleanup should succeed now
