@@ -281,6 +281,17 @@ impl BountyEscrow {
             .set(&DataKey::PauseProposalCounter, &0_u32);
     }
 
+    /// Locks `amount` tokens from `depositor` in escrow for `beneficiary` until
+    /// `expires_at`, returning the newly assigned escrow ID.
+    ///
+    /// # Errors
+    /// - `ContractError::ContractPaused` – the contract is currently paused.
+    /// - `ContractError::SelfTransferNotAllowed` – `beneficiary` equals `depositor`.
+    /// - `ContractError::InvalidRecipient` – `beneficiary` is the escrow contract itself.
+    /// - `ContractError::AmountMustBePositive` – `amount` is less than or equal to zero.
+    /// - `ContractError::InvalidEscrowExpiry` – `expires_at` is not strictly in the future.
+    /// - `ContractError::NotInitialized` – the contract has not been initialized.
+    /// - `ContractError::Overflow` – the escrow ID counter overflowed.
     pub fn lock(
         env: Env,
         depositor: Address,
@@ -291,6 +302,12 @@ impl BountyEscrow {
         bump_instance_ttl(&env);
         pausable::require_not_paused(&env);
         depositor.require_auth();
+        if beneficiary == depositor {
+            panic_with_error!(&env, ContractError::SelfTransferNotAllowed);
+        }
+        if beneficiary == env.current_contract_address() {
+            panic_with_error!(&env, ContractError::InvalidRecipient);
+        }
         if amount <= 0 {
             panic_with_error!(&env, ContractError::AmountMustBePositive);
         }
@@ -835,6 +852,53 @@ mod tests {
         let escrow = f.client.get_escrow(&id).unwrap();
         assert_eq!(escrow.status, EscrowStatus::Released);
         assert_eq!(escrow.remaining_amount, 0);
+    }
+
+    #[test]
+    fn lock_rejects_depositor_as_beneficiary() {
+        let f = setup();
+        let balance_before = f.token.balance(&f.depositor);
+        let next_id_before: u64 = f.env.as_contract(&f.client.address, || {
+            f.env.storage().instance().get(&DataKey::NextId).unwrap()
+        });
+
+        assert_eq!(
+            f.client
+                .try_lock(&f.depositor, &f.depositor, &1_000, &2_000),
+            Err(Ok(contract_error(ContractError::SelfTransferNotAllowed)))
+        );
+
+        assert_eq!(f.token.balance(&f.depositor), balance_before);
+        assert_eq!(f.token.balance(&f.client.address), 0);
+        let next_id_after: u64 = f.env.as_contract(&f.client.address, || {
+            f.env.storage().instance().get(&DataKey::NextId).unwrap()
+        });
+        assert_eq!(next_id_after, next_id_before);
+        assert!(f.client.get_escrow(&next_id_before).is_none());
+    }
+
+    #[test]
+    fn lock_rejects_contract_as_beneficiary() {
+        let f = setup();
+        let balance_before = f.token.balance(&f.depositor);
+        let contract_addr = f.client.address.clone();
+        let next_id_before: u64 = f.env.as_contract(&f.client.address, || {
+            f.env.storage().instance().get(&DataKey::NextId).unwrap()
+        });
+
+        assert_eq!(
+            f.client
+                .try_lock(&f.depositor, &contract_addr, &1_000, &2_000),
+            Err(Ok(contract_error(ContractError::InvalidRecipient)))
+        );
+
+        assert_eq!(f.token.balance(&f.depositor), balance_before);
+        assert_eq!(f.token.balance(&f.client.address), 0);
+        let next_id_after: u64 = f.env.as_contract(&f.client.address, || {
+            f.env.storage().instance().get(&DataKey::NextId).unwrap()
+        });
+        assert_eq!(next_id_after, next_id_before);
+        assert!(f.client.get_escrow(&next_id_before).is_none());
     }
 
     #[test]
