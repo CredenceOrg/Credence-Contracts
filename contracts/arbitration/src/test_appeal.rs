@@ -536,3 +536,121 @@ fn creator_can_open_new_dispute_after_round_two_resolves() {
         .create_dispute(&s.creator, &String::from_str(&s.env, "new"), &3600);
     assert_ne!(new_id, id);
 }
+
+// ════════════════════════════════════════════════════════════════════════
+//  set_quorum validation (negative weight & appeal-quorum ordering)
+// ════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn set_quorum_rejects_negative_weight() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(CredenceArbitration, ());
+    let client = CredenceArbitrationClient::new(&env, &contract_id);
+    client.initialize(&admin);
+
+    client.set_quorum(&admin, &5, &2);
+
+    let err = client.try_set_quorum(&admin, &-1, &2).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    let err = client
+        .try_set_quorum(&admin, &i128::MIN, &0)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Previous quorum configuration remains untouched.
+    assert_eq!(client.get_quorum(), (5, 2));
+}
+
+#[test]
+fn set_quorum_rejects_equal_or_exceeding_appeal_quorum() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(CredenceArbitration, ());
+    let client = CredenceArbitrationClient::new(&env, &contract_id);
+    client.initialize(&admin);
+
+    client.set_quorum(&admin, &1, &1);
+    client.set_appeal_config(&admin, &3600, &10, &5);
+
+    // Round-one weight equal to appeal weight.
+    let err = client.try_set_quorum(&admin, &10, &2).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Round-one weight exceeding appeal weight.
+    let err = client.try_set_quorum(&admin, &11, &2).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Round-one voters equal to appeal voters.
+    let err = client.try_set_quorum(&admin, &2, &5).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Round-one voters exceeding appeal voters.
+    let err = client.try_set_quorum(&admin, &2, &6).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Both equal and both exceeding.
+    let err = client.try_set_quorum(&admin, &10, &5).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    let err = client
+        .try_set_quorum(&admin, &20, &10)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Negative weight is also still rejected when appeal config is stored.
+    let err = client.try_set_quorum(&admin, &-1, &1).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Stored round-one quorum remains unchanged.
+    assert_eq!(client.get_quorum(), (1, 1));
+}
+
+#[test]
+fn set_quorum_accepts_valid_update_after_set_appeal_config() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(CredenceArbitration, ());
+    let client = CredenceArbitrationClient::new(&env, &contract_id);
+    client.initialize(&admin);
+
+    client.set_quorum(&admin, &1, &1);
+    client.set_appeal_config(&admin, &3600, &10, &5);
+
+    // Strictly below appeal quorum (boundary: 9 < 10, 4 < 5).
+    client.set_quorum(&admin, &9, &4);
+    assert_eq!(client.get_quorum(), (9, 4));
+
+    // Zero quorum is valid and strictly below appeal quorum.
+    client.set_quorum(&admin, &0, &0);
+    assert_eq!(client.get_quorum(), (0, 0));
+}
+
+#[test]
+fn set_quorum_without_appeal_config_only_checks_negative_weight() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(CredenceArbitration, ());
+    let client = CredenceArbitrationClient::new(&env, &contract_id);
+    client.initialize(&admin);
+
+    // Negative weight is still rejected when no appeal config is stored.
+    let err = client.try_set_quorum(&admin, &-1, &0).unwrap_err().unwrap();
+    assert_eq!(err, ArbitrationError::InvalidQuorum);
+
+    // Zero weight is accepted.
+    client.set_quorum(&admin, &0, &0);
+    assert_eq!(client.get_quorum(), (0, 0));
+
+    // Large values exceeding the default appeal fallback (1, 1) are accepted
+    // because no appeal config has been stored.
+    client.set_quorum(&admin, &100, &50);
+    assert_eq!(client.get_quorum(), (100, 50));
+}

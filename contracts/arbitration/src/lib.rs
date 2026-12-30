@@ -1088,6 +1088,10 @@ impl CredenceArbitration {
     /// - The number of distinct voters ≥ `min_voters`
     ///
     /// Default (0, 0) preserves the legacy behaviour with no quorum gate.
+    ///
+    /// Rejects `min_total_weight < 0` with [`ArbitrationError::InvalidQuorum`].
+    /// When an appeal configuration is stored, also rejects values that would
+    /// make round-one quorum greater than or equal to round-two appeal quorum.
     pub fn set_quorum(
         e: Env,
         admin: Address,
@@ -1104,6 +1108,27 @@ impl CredenceArbitration {
         admin.require_auth();
         if admin != stored_admin {
             return Err(ArbitrationError::NotAdmin);
+        }
+        if min_total_weight < 0 {
+            return Err(ArbitrationError::InvalidQuorum);
+        }
+        if let Some(appeal_min_total_weight) = e
+            .storage()
+            .instance()
+            .get::<DataKey, i128>(&DataKey::AppealMinTotalWeight)
+        {
+            if min_total_weight >= appeal_min_total_weight {
+                return Err(ArbitrationError::InvalidQuorum);
+            }
+        }
+        if let Some(appeal_min_voters) = e
+            .storage()
+            .instance()
+            .get::<DataKey, u32>(&DataKey::AppealMinVoters)
+        {
+            if min_voters >= appeal_min_voters {
+                return Err(ArbitrationError::InvalidQuorum);
+            }
         }
         e.storage()
             .instance()
