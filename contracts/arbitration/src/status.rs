@@ -46,6 +46,8 @@ pub enum ArbitrationError {
     InvalidDuration = 26,
     /// The arbitrator registry has reached its configured maximum capacity.
     ArbitratorCapReached = 27,
+    /// Quorum configuration is negative or violates round-two appeal ordering.
+    InvalidQuorum = 28,
 }
 
 pub fn require_transition(from: DisputeStatus, to: DisputeStatus) -> Result<(), ArbitrationError> {
@@ -152,6 +154,14 @@ mod tests {
         assert_eq!(ArbitrationError::OngoingDispute as u32, 18);
         assert_eq!(ArbitrationError::CancelNotAllowed as u32, 19);
         assert_eq!(ArbitrationError::ConflictOfInterest as u32, 20);
+        assert_eq!(ArbitrationError::NotAppealable as u32, 21);
+        assert_eq!(ArbitrationError::NotAParty as u32, 22);
+        assert_eq!(ArbitrationError::ArbitratorVotedInRoundOne as u32, 23);
+        assert_eq!(ArbitrationError::AppealWindowClosed as u32, 24);
+        assert_eq!(ArbitrationError::AlreadyAppealed as u32, 25);
+        assert_eq!(ArbitrationError::InvalidDuration as u32, 26);
+        assert_eq!(ArbitrationError::ArbitratorCapReached as u32, 27);
+        assert_eq!(ArbitrationError::InvalidQuorum as u32, 28);
     }
 
     // ============================================================================
